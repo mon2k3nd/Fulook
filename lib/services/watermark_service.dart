@@ -16,6 +16,9 @@ class WatermarkService {
 
   factory WatermarkService() => instance;
 
+  /// Normalize Vietnamese text and special typography characters for safe rendering with bitmap fonts.
+  static String normalizeVietnamese(String str) => _normalizeVietnamese(str);
+
   /// Apply watermark on image file at [imagePath], returning the stamped [File].
   Future<File> applyWatermark({
     required String imagePath,
@@ -99,8 +102,20 @@ class _WatermarkJob {
   });
 }
 
-/// Strip Vietnamese accents for clean, infallible rendering with bitmap fonts.
+/// Strip Vietnamese accents and normalize special typographic characters
+/// (smart quotes, dashes, ellipsis, bullet points, special spaces) for clean,
+/// infallible rendering with bitmap fonts.
 String _normalizeVietnamese(String str) {
+  // Normalize typography characters to safe standard ASCII
+  String result = str
+      .replaceAll('…', '...')
+      .replaceAll(RegExp(r'[–—―−‐‑]'), '-')
+      .replaceAll(RegExp(r'[“”„‟″«»]'), '"')
+      .replaceAll(RegExp(r"[‘’‚‛′‵´`']"), "'")
+      .replaceAll(RegExp(r'[•◦‣∙·]'), '-')
+      .replaceAll('\u00A0', ' ')
+      .replaceAll('\u200B', '');
+
   const vietnameseMap = {
     'a': 'áàảãạăắằẳẵặâấầẩẫậ',
     'A': 'ÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬ',
@@ -117,7 +132,6 @@ String _normalizeVietnamese(String str) {
     'y': 'ýỳỷỹỵ',
     'Y': 'ÝỲỶỸỴ',
   };
-  String result = str;
   vietnameseMap.forEach((replacement, chars) {
     for (int i = 0; i < chars.length; i++) {
       result = result.replaceAll(chars[i], replacement);

@@ -30,12 +30,22 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   Future<void> _loadPhotos() async {
     setState(() => _isLoading = true);
-    final photos = await _storageService.getSavedPhotos();
-    if (mounted) {
-      setState(() {
-        _photos = photos;
-        _isLoading = false;
-      });
+    try {
+      final photos = await _storageService.getSavedPhotos();
+      if (mounted) {
+        setState(() {
+          _photos = photos;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('GalleryScreen _loadPhotos error: $e');
+      if (mounted) {
+        setState(() {
+          _photos = [];
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -49,7 +59,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
     for (final photo in photos) {
       DateTime date;
       try {
-        date = photo.lastModifiedSync();
+        if (photo.existsSync()) {
+          date = photo.lastModifiedSync();
+        } else {
+          date = now;
+        }
       } catch (_) {
         date = now;
       }
@@ -651,12 +665,16 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
       await StorageService.instance.deletePhoto(currentFile);
       _hasDeletedAny = true;
 
+      if (!mounted) return;
       setState(() {
         _photos.removeAt(_currentIndex);
         if (_photos.isEmpty) {
           Navigator.of(context).pop(_hasDeletedAny);
         } else if (_currentIndex >= _photos.length) {
           _currentIndex = _photos.length - 1;
+          if (_pageController.hasClients) {
+            _pageController.jumpToPage(_currentIndex);
+          }
         }
       });
     }
@@ -671,9 +689,11 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
     DateTime? fileDate;
     int fileSizeBytes = 0;
     try {
-      final stat = currentFile.statSync();
-      fileDate = stat.modified;
-      fileSizeBytes = stat.size;
+      if (currentFile.existsSync()) {
+        final stat = currentFile.statSync();
+        fileDate = stat.modified;
+        fileSizeBytes = stat.size;
+      }
     } catch (_) {}
 
     final sizeStr = fileSizeBytes > 1024 * 1024

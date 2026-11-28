@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../models/settings_model.dart';
 import '../services/location_service.dart';
@@ -203,6 +204,22 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _initCameras() async {
     try {
+      // Request camera and microphone runtime permissions upfront
+      final statuses = await [
+        Permission.camera,
+        Permission.microphone,
+      ].request();
+
+      final cameraGranted = statuses[Permission.camera]?.isGranted ?? false;
+      if (!cameraGranted) {
+        if (mounted) {
+          setState(() {
+            _cameraErrorMessage = 'Cần cấp quyền máy ảnh để xem trước và chụp ảnh.';
+          });
+        }
+        return;
+      }
+
       final cameras = await availableCameras();
       if (!mounted) return;
 
@@ -271,14 +288,23 @@ class _CameraScreenState extends State<CameraScreen>
     }
 
     try {
-      // Apply preferred flash mode
-      await newController.setFlashMode(_currentFlashMode);
+      // Apply preferred flash mode safely (front cameras do not have hardware flash)
+      try {
+        await newController.setFlashMode(_currentFlashMode);
+      } catch (flashError) {
+        debugPrint('Flash mode not supported on current camera lens: $flashError');
+      }
+
       final minZ = await newController.getMinZoomLevel();
       final maxZ = await newController.getMaxZoomLevel();
       _minZoomLevel = minZ;
       // Full hardware zoom range: do not clamp maxZ to 8.0
       _maxZoomLevel = maxZ > minZ ? maxZ : minZ;
-      _currentZoomLevel = 1.0.clamp(_minZoomLevel, _maxZoomLevel);
+      // Clamp current zoom level to the new camera's limits
+      _currentZoomLevel = _currentZoomLevel.clamp(_minZoomLevel, _maxZoomLevel);
+      try {
+        await newController.setZoomLevel(_currentZoomLevel);
+      } catch (_) {}
 
       if (mounted) {
         setState(() {
@@ -309,17 +335,28 @@ class _CameraScreenState extends State<CameraScreen>
 
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
-      if (_isRecordingVideo) {
-        _stopVideoRecording();
-      }
-      controller.dispose();
-      setState(() {
-        _isCameraInitialized = false;
-      });
+      _handleAppPaused();
     } else if (state == AppLifecycleState.resumed) {
       if (_cameras.isNotEmpty) {
         _setupCameraController(_cameras[_selectedCameraIndex]);
       }
+    }
+  }
+
+  /// Safely finish video recording before disposing camera controller on app pause
+  Future<void> _handleAppPaused() async {
+    if (_isRecordingVideo) {
+      try {
+        await _stopVideoRecording();
+      } catch (e) {
+        debugPrint('Error safely stopping video on app pause: $e');
+      }
+    }
+    _controller?.dispose();
+    if (mounted) {
+      setState(() {
+        _isCameraInitialized = false;
+      });
     }
   }
 
@@ -375,6 +412,11 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _switchCamera() async {
     if (_cameras.length < 2 || _isCameraBusy || _isRecordingVideo) return;
     HapticFeedback.lightImpact();
+
+    // Cancel self-timer countdown if running when flipping camera
+    if (_countdownRemaining > 0) {
+      _cancelCountdown();
+    }
 
     _switchAnimController.forward(from: 0.0);
 
@@ -577,11 +619,18 @@ class _CameraScreenState extends State<CameraScreen>
         );
       }
     } finally {
+      _recordingTimer?.cancel();
+      _recordingTimer = null;
       if (mounted) {
         setState(() {
           _isRecordingVideo = false;
+          _recordingSeconds = 0;
           _isCameraBusy = false;
         });
+      } else {
+        _isRecordingVideo = false;
+        _recordingSeconds = 0;
+        _isCameraBusy = false;
       }
     }
   }
@@ -828,27 +877,53 @@ class _CameraScreenState extends State<CameraScreen>
               ),
             ),
             const SizedBox(height: 24),
-            ElevatedButton(
-              onPressed: () {
-                setState(() => _cameraErrorMessage = null);
-                _initCameras();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ElevatedButton(
+                  onPressed: () {
+                    setState(() => _cameraErrorMessage = null);
+                    _initCameras();
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    elevation: 0,
+                  ),
+                  child: const Text(
+                    'Thử lại',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
                 ),
-                elevation: 0,
-              ),
-              child: const Text(
-                'Thử lại',
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  fontSize: 14,
+                const SizedBox(width: 12),
+                OutlinedButton(
+                  onPressed: () async {
+                    await openAppSettings();
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: BorderSide(color: Colors.white.withValues(alpha: 0.3)),
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                  ),
+                  child: const Text(
+                    'Mở cài đặt máy',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ],
         ),
@@ -1631,6 +1706,9 @@ class _CameraScreenState extends State<CameraScreen>
     final isSelected = _cameraMode == mode;
     return GestureDetector(
       onTap: () {
+        if (_countdownRemaining > 0) {
+          _cancelCountdown();
+        }
         if (_cameraMode != mode && !_isRecordingVideo && !_isCapturing) {
           HapticFeedback.selectionClick();
           setState(() {

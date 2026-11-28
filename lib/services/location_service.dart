@@ -26,6 +26,12 @@ class LocationService {
   GpsStatus _gpsStatus = GpsStatus.searching;
   StreamSubscription<Position>? _positionSubscription;
 
+  // Throttling & lock states for reverse geocoding
+  bool _isResolvingAddress = false;
+  DateTime? _lastResolvedTime;
+  double? _lastResolvedLat;
+  double? _lastResolvedLng;
+
   final _statusController = StreamController<GpsStatus>.broadcast();
   final _positionController = StreamController<Position>.broadcast();
   final _addressController = StreamController<String?>.broadcast();
@@ -138,8 +144,32 @@ class LocationService {
   }
 
   /// Reverse geocode GPS coordinates into clean, accurate street address.
+  /// Throttled to avoid API rate limiting and excessive battery/network drain.
   /// Works with online network geocoding, with automatic fallback to offline cached address.
   Future<String?> resolveAddress(double latitude, double longitude) async {
+    // Lock guard: if a geocoding request is actively executing, return current address
+    if (_isResolvingAddress) {
+      return _currentAddress;
+    }
+
+    final now = DateTime.now();
+    final bool isAddressNull = _currentAddress == null;
+    final bool elapsed8s = _lastResolvedTime == null ||
+        now.difference(_lastResolvedTime!).inSeconds >= 8;
+    final bool movedOver30m = _lastResolvedLat == null ||
+        _lastResolvedLng == null ||
+        Geolocator.distanceBetween(latitude, longitude, _lastResolvedLat!, _lastResolvedLng!) > 30;
+
+    // Only request if address is null OR at least 8s elapsed OR user moved > 30m
+    if (!isAddressNull && !elapsed8s && !movedOver30m) {
+      return _currentAddress;
+    }
+
+    _isResolvingAddress = true;
+    _lastResolvedTime = now;
+    _lastResolvedLat = latitude;
+    _lastResolvedLng = longitude;
+
     try {
       final geocoding = Geocoding();
       final placemarks = await geocoding.placemarkFromCoordinates(
@@ -180,6 +210,8 @@ class LocationService {
       }
     } catch (e) {
       debugPrint('LocationService geocoding offline/network unavailable: $e');
+    } finally {
+      _isResolvingAddress = false;
     }
 
     // Offline fallback: check cached address
