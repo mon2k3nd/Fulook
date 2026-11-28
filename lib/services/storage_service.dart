@@ -1,0 +1,102 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:gal/gal.dart';
+
+/// Service responsible for local device storage and photo gallery synchronization.
+/// 100% offline, zero server dependency.
+class StorageService {
+  static final StorageService instance = StorageService._();
+  StorageService._();
+
+  factory StorageService() => instance;
+
+  static const String albumName = 'Fulook';
+
+  /// Get the dedicated local directory where Fulook photos are stored.
+  Future<Directory> get _photosDirectory async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final photosDir = Directory('${appDir.path}/Fulook');
+    if (!await photosDir.exists()) {
+      await photosDir.create(recursive: true);
+    }
+    return photosDir;
+  }
+
+  /// Save photo file to app directory and into the native device Photo Gallery/Album.
+  Future<File> savePhoto(File imageFile) async {
+    final dir = await _photosDirectory;
+    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+    final millis = DateTime.now().millisecond;
+    final fileName = 'FUL_${timestamp}_$millis.jpg';
+    final destinationPath = '${dir.path}/$fileName';
+
+    // Copy stamped photo to permanent app storage
+    final savedFile = await imageFile.copy(destinationPath);
+
+    // Save directly to the device native photo album using Gal
+    try {
+      await Gal.putImage(savedFile.path, album: albumName);
+    } catch (e) {
+      // Graceful fallback: file is preserved in app storage even if Gal permission is missing
+      debugPrint('StorageService: Gal.putImage warning (offline save persisted): $e');
+    }
+
+    return savedFile;
+  }
+
+  /// List all saved photos from local storage, sorted newest first.
+  Future<List<File>> getSavedPhotos() async {
+    try {
+      final dir = await _photosDirectory;
+      if (!await dir.exists()) return [];
+
+      final entities = dir.listSync();
+      final files = entities
+          .whereType<File>()
+          .where((f) {
+            final ext = f.path.toLowerCase();
+            return ext.endsWith('.jpg') || ext.endsWith('.jpeg') || ext.endsWith('.png');
+          })
+          .toList();
+
+      // Sort descending by last modified date (newest first)
+      files.sort((a, b) {
+        try {
+          return b.lastModifiedSync().compareTo(a.lastModifiedSync());
+        } catch (_) {
+          return b.path.compareTo(a.path);
+        }
+      });
+
+      return files;
+    } catch (e) {
+      debugPrint('StorageService getSavedPhotos error: $e');
+      return [];
+    }
+  }
+
+  /// Get path of the latest captured photo for thumbnail preview.
+  Future<String?> getLatestPhotoPath() async {
+    final photos = await getSavedPhotos();
+    if (photos.isNotEmpty) {
+      return photos.first.path;
+    }
+    return null;
+  }
+
+  /// Delete a photo from local app storage.
+  Future<bool> deletePhoto(File photoFile) async {
+    try {
+      if (await photoFile.exists()) {
+        await photoFile.delete();
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('StorageService deletePhoto error: $e');
+      return false;
+    }
+  }
+}

@@ -1,0 +1,221 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:image/image.dart' as img;
+import 'package:intl/intl.dart';
+import '../models/settings_model.dart';
+import 'location_service.dart';
+
+/// High performance image watermark stamping service.
+/// Uses package:image to decode raw image, bake EXIF orientation, draw clean flat
+/// typography directly onto image pixels with subtle shadow contrast, and re-encode to high quality JPEG.
+/// 100% offline, zero server required.
+class WatermarkService {
+  static final WatermarkService instance = WatermarkService._();
+  WatermarkService._();
+
+  factory WatermarkService() => instance;
+
+  /// Apply watermark on image file at [imagePath], returning the stamped [File].
+  Future<File> applyWatermark({
+    required String imagePath,
+    required SettingsModel settings,
+    Position? position,
+    DateTime? timestamp,
+  }) async {
+    final bytes = await File(imagePath).readAsBytes();
+    final stampedBytes = await applyWatermarkToBytes(
+      imageBytes: bytes,
+      settings: settings,
+      position: position,
+      timestamp: timestamp,
+    );
+
+    final outputFile = File(imagePath);
+    await outputFile.writeAsBytes(stampedBytes);
+    return outputFile;
+  }
+
+  /// Apply watermark directly on raw image bytes.
+  Future<Uint8List> applyWatermarkToBytes({
+    required Uint8List imageBytes,
+    required SettingsModel settings,
+    Position? position,
+    DateTime? timestamp,
+  }) async {
+    return compute(_stampImageIsolate, _WatermarkJob(
+      imageBytes: imageBytes,
+      settings: settings,
+      position: position != null ? _PositionDto.fromPosition(position) : null,
+      timestamp: timestamp ?? DateTime.now(),
+    ));
+  }
+}
+
+/// DTO for isolating Geolocator Position data across Isolate boundary.
+class _PositionDto {
+  final double latitude;
+  final double longitude;
+  final double altitude;
+
+  const _PositionDto({
+    required this.latitude,
+    required this.longitude,
+    required this.altitude,
+  });
+
+  factory _PositionDto.fromPosition(Position position) {
+    return _PositionDto(
+      latitude: position.latitude,
+      longitude: position.longitude,
+      altitude: position.altitude,
+    );
+  }
+}
+
+class _WatermarkJob {
+  final Uint8List imageBytes;
+  final SettingsModel settings;
+  final _PositionDto? position;
+  final DateTime timestamp;
+
+  _WatermarkJob({
+    required this.imageBytes,
+    required this.settings,
+    required this.position,
+    required this.timestamp,
+  });
+}
+
+/// Top-level isolate function for background pixel manipulation.
+Uint8List _stampImageIsolate(_WatermarkJob job) {
+  final decoded = img.decodeImage(job.imageBytes);
+  if (decoded == null) {
+    return job.imageBytes;
+  }
+
+  // Bake orientation to ensure pixels align correctly with EXIF tags
+  final image = img.bakeOrientation(decoded);
+
+  final lines = <String>[];
+  final settings = job.settings;
+
+  // 1. App name
+  if (settings.showAppName && settings.appName.trim().isNotEmpty) {
+    lines.add(settings.appName.trim().toUpperCase());
+  }
+
+  // 2. Date and Time
+  if (settings.showDateTime) {
+    final formattedDate = DateFormat('yyyy-MM-dd  HH:mm:ss').format(job.timestamp);
+    lines.add(formattedDate);
+  }
+
+  // 3. Coordinates
+  if (settings.showCoordinates) {
+    if (job.position != null) {
+      final coords = LocationService.formatCoordinatesFromLatLng(
+        job.position!.latitude,
+        job.position!.longitude,
+      );
+      lines.add(coords);
+    } else {
+      lines.add('GPS: Searching...');
+    }
+  }
+
+  // 4. Altitude
+  if (settings.showAltitude) {
+    if (job.position != null) {
+      final alt = LocationService.formatAltitudeFromNum(job.position!.altitude);
+      lines.add(alt);
+    }
+  }
+
+  if (lines.isEmpty) {
+    return Uint8List.fromList(img.encodeJpg(image, quality: 95));
+  }
+
+  // Select appropriate font size based on image resolution
+  final imgWidth = image.width;
+  final imgHeight = image.height;
+  final minDim = imgWidth < imgHeight ? imgWidth : imgHeight;
+
+  // Use bitmap fonts from package:image
+  img.BitmapFont font;
+  int lineHeight;
+  int shadowOffset;
+
+  if (minDim >= 2000) {
+    font = img.arial48;
+    lineHeight = 60;
+    shadowOffset = 3;
+  } else if (minDim >= 1000) {
+    font = img.arial24;
+    lineHeight = 34;
+    shadowOffset = 2;
+  } else {
+    font = img.arial14;
+    lineHeight = 20;
+    shadowOffset = 1;
+  }
+
+  final margin = (minDim * 0.04).round().clamp(16, 60);
+
+  // Compute text bounds
+  int maxLineWidth = 0;
+  for (final line in lines) {
+    // Each character in arial fonts has approximate width ~0.55 * font.lineHeight
+    final estWidth = (line.length * (font.lineHeight * 0.58)).round();
+    if (estWidth > maxLineWidth) {
+      maxLineWidth = estWidth;
+    }
+  }
+
+  final totalBlockHeight = lines.length * lineHeight;
+
+  // Compute origin (x, y) based on position
+  int startX;
+  int startY;
+
+  switch (settings.watermarkPosition) {
+    case WatermarkPosition.topLeft:
+      startX = margin;
+      startY = margin;
+      break;
+    case WatermarkPosition.topRight:
+      startX = imgWidth - margin - maxLineWidth;
+      startY = margin;
+      break;
+    case WatermarkPosition.bottomRight:
+      startX = imgWidth - margin - maxLineWidth;
+      startY = imgHeight - margin - totalBlockHeight;
+      break;
+    case WatermarkPosition.bottomLeft:
+      startX = margin;
+      startY = imgHeight - margin - totalBlockHeight;
+      break;
+  }
+
+  if (startX < margin) startX = margin;
+  if (startY < margin) startY = margin;
+
+  // Crisp white foreground and soft black shadow
+  final shadowColor = img.ColorRgba8(0, 0, 0, 180);
+  final textColor = img.ColorRgba8(255, 255, 255, 255);
+
+  for (int i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final y = startY + (i * lineHeight);
+
+    // Subtle 4-directional / drop shadow for maximum readability on any background
+    img.drawString(image, line, font: font, x: startX + shadowOffset, y: y + shadowOffset, color: shadowColor);
+    img.drawString(image, line, font: font, x: startX - 1, y: y, color: shadowColor);
+    img.drawString(image, line, font: font, x: startX, y: y - 1, color: shadowColor);
+
+    // Clean flat primary text
+    img.drawString(image, line, font: font, x: startX, y: y, color: textColor);
+  }
+
+  return Uint8List.fromList(img.encodeJpg(image, quality: 95));
+}
