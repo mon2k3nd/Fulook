@@ -14,6 +14,9 @@ import '../services/watermark_service.dart';
 import 'gallery_screen.dart';
 import 'settings_screen.dart';
 
+/// Operating mode for the camera: Still photos or Video recording.
+enum CameraMode { photo, video }
+
 /// Flagship native camera screen for Fulook.
 /// Provides a sleek, distraction-free viewfinder with a live watermark preview,
 /// hardware GPS lock indicator, responsive layout, tactile shutter button, and smooth transitions.
@@ -32,6 +35,15 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isCameraInitialized = false;
   bool _isCameraBusy = false;
   String? _cameraErrorMessage;
+
+  // Camera operating mode: photo or video
+  CameraMode _cameraMode = CameraMode.photo;
+
+  // Video recording state
+  bool _isRecordingVideo = false;
+  int _recordingSeconds = 0;
+  Timer? _recordingTimer;
+  late AnimationController _recordingPulseAnimController;
 
   // Flash mode state: off, auto, always
   FlashMode _currentFlashMode = FlashMode.off;
@@ -114,6 +126,12 @@ class _CameraScreenState extends State<CameraScreen>
       vsync: this,
       duration: const Duration(milliseconds: 400),
     );
+
+    // Pulse animation for video recording indicator
+    _recordingPulseAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    )..repeat(reverse: true);
 
     // Start 1-second live clock for watermark preview
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -224,15 +242,33 @@ class _CameraScreenState extends State<CameraScreen>
 
     await prevController?.dispose();
 
-    final newController = CameraController(
+    CameraController newController = CameraController(
       cameraDescription,
       ResolutionPreset.veryHigh,
-      enableAudio: false,
+      enableAudio: true,
       imageFormatGroup: ImageFormatGroup.jpeg,
     );
 
     try {
       await newController.initialize();
+    } catch (e) {
+      debugPrint('Camera initialize with enableAudio failed: $e, retrying with audio disabled');
+      try {
+        await newController.dispose();
+        newController = CameraController(
+          cameraDescription,
+          ResolutionPreset.veryHigh,
+          enableAudio: false,
+          imageFormatGroup: ImageFormatGroup.jpeg,
+        );
+        await newController.initialize();
+      } catch (fallbackError) {
+        debugPrint('Fallback camera initialize failed: $fallbackError');
+        rethrow;
+      }
+    }
+
+    try {
       // Apply preferred flash mode
       await newController.setFlashMode(_currentFlashMode);
       final minZ = await newController.getMinZoomLevel();
@@ -270,6 +306,9 @@ class _CameraScreenState extends State<CameraScreen>
 
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
+      if (_isRecordingVideo) {
+        _stopVideoRecording();
+      }
       controller.dispose();
       setState(() {
         _isCameraInitialized = false;
@@ -284,6 +323,8 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _recordingTimer?.cancel();
+    _recordingPulseAnimController.dispose();
     _clockTimer?.cancel();
     _countdownTimer?.cancel();
     _gpsStatusSub?.cancel();
@@ -328,7 +369,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   /// Flip between front and rear cameras with a subtle 180° rotation
   Future<void> _switchCamera() async {
-    if (_cameras.length < 2 || _isCameraBusy) return;
+    if (_cameras.length < 2 || _isCameraBusy || _isRecordingVideo) return;
     HapticFeedback.lightImpact();
 
     _switchAnimController.forward(from: 0.0);
@@ -376,17 +417,119 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  /// Tap shutter button: checks timer first or shoots immediately
+  /// Tap shutter button: checks timer first or shoots photo / toggles video recording
   void _onShutterTap() {
-    final timerSecs = SettingsController.instance.settings.timerSeconds;
-    if (timerSecs > 0) {
-      if (_countdownRemaining > 0) {
-        _cancelCountdown();
-        return;
+    if (_cameraMode == CameraMode.photo) {
+      final timerSecs = SettingsController.instance.settings.timerSeconds;
+      if (timerSecs > 0) {
+        if (_countdownRemaining > 0) {
+          _cancelCountdown();
+          return;
+        }
+        _startCountdown(timerSecs);
+      } else {
+        _capturePhoto();
       }
-      _startCountdown(timerSecs);
     } else {
-      _capturePhoto();
+      _toggleVideoRecording();
+    }
+  }
+
+  /// Toggle video recording start / stop
+  Future<void> _toggleVideoRecording() async {
+    if (_controller == null || !_isCameraInitialized || _isCameraBusy) return;
+
+    if (!_isRecordingVideo) {
+      await _startVideoRecording();
+    } else {
+      await _stopVideoRecording();
+    }
+  }
+
+  /// Start video recording with ticking timer
+  Future<void> _startVideoRecording() async {
+    if (_controller == null || !_isCameraInitialized || _isRecordingVideo || _isCameraBusy) {
+      return;
+    }
+
+    try {
+      HapticFeedback.heavyImpact();
+      await _controller!.startVideoRecording();
+      _recordingSeconds = 0;
+      _recordingTimer?.cancel();
+      _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (mounted) {
+          setState(() {
+            _recordingSeconds++;
+          });
+        }
+      });
+
+      setState(() {
+        _isRecordingVideo = true;
+      });
+    } catch (e) {
+      debugPrint('Error starting video recording: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Không thể bắt đầu quay video: $e'),
+            backgroundColor: const Color(0xFFE53935),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        );
+      }
+    }
+  }
+
+  /// Stop video recording and persist file
+  Future<void> _stopVideoRecording() async {
+    if (_controller == null || !_isRecordingVideo) return;
+
+    HapticFeedback.heavyImpact();
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+
+    setState(() {
+      _isCameraBusy = true;
+    });
+
+    try {
+      final XFile xfile = await _controller!.stopVideoRecording();
+      setState(() {
+        _isRecordingVideo = false;
+        _recordingSeconds = 0;
+      });
+
+      final savedVideo = await StorageService.instance.saveVideo(File(xfile.path));
+
+      if (mounted) {
+        setState(() {
+          _latestThumbnailPath = savedVideo.path;
+        });
+      }
+
+      HapticFeedback.mediumImpact();
+    } catch (e) {
+      debugPrint('Error stopping video recording: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Không thể lưu video: $e'),
+            backgroundColor: const Color(0xFFE53935),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isRecordingVideo = false;
+          _isCameraBusy = false;
+        });
+      }
     }
   }
 
@@ -488,6 +631,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   /// Open Gallery screen and refresh thumbnail upon return
   Future<void> _openGallery() async {
+    if (_isRecordingVideo) return;
     HapticFeedback.lightImpact();
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const GalleryScreen()),
@@ -497,6 +641,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   /// Open Settings screen and reload settings upon return
   Future<void> _openSettings() async {
+    if (_isRecordingVideo) return;
     HapticFeedback.lightImpact();
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const SettingsScreen()),
@@ -796,7 +941,7 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  /// Top minimalist HUD with Flash toggle, GPS pill, and Settings button
+  /// Top minimalist HUD with Flash toggle, GPS pill / Recording timer pill, and Settings button
   Widget _buildTopHud() {
     return Positioned(
       top: 0,
@@ -822,36 +967,95 @@ class _CameraScreenState extends State<CameraScreen>
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            // Left Controls: Flash, Timer, Grid
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildFlashButton(),
-                const SizedBox(width: 8),
-                _buildTimerButton(),
-                const SizedBox(width: 8),
-                _buildGridButton(),
-              ],
-            ),
+            // Left Controls: Flash, Timer, Grid (hidden during video recording)
+            _isRecordingVideo
+                ? const SizedBox(width: 44)
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildFlashButton(),
+                      const SizedBox(width: 8),
+                      _buildTimerButton(),
+                      const SizedBox(width: 8),
+                      _buildGridButton(),
+                    ],
+                  ),
 
-            // Hardware GPS Status Pill
-            _buildGpsIndicatorPill(),
+            // Center: Video Recording Timer Pill or GPS Status Indicator Pill
+            _isRecordingVideo
+                ? _buildRecordingTimerPill()
+                : _buildGpsIndicatorPill(),
 
-            // Right Controls: Quick Note, Settings
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildNoteButton(),
-                const SizedBox(width: 8),
-                _buildIconButton(
-                  icon: Icons.tune_rounded,
-                  tooltip: 'Cài đặt',
-                  onPressed: _openSettings,
-                ),
-              ],
-            ),
+            // Right Controls: Quick Note, Settings (hidden during video recording)
+            _isRecordingVideo
+                ? const SizedBox(width: 44)
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildNoteButton(),
+                      const SizedBox(width: 8),
+                      _buildIconButton(
+                        icon: Icons.tune_rounded,
+                        tooltip: 'Cài đặt',
+                        onPressed: _openSettings,
+                      ),
+                    ],
+                  ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Video recording timer pill with pulsing red dot and mm:ss time display
+  Widget _buildRecordingTimerPill() {
+    final minutes = (_recordingSeconds ~/ 60).toString().padLeft(2, '0');
+    final seconds = (_recordingSeconds % 60).toString().padLeft(2, '0');
+    final timeStr = '$minutes:$seconds';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: const Color(0xFFFF3B30).withValues(alpha: 0.6),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FadeTransition(
+            opacity: _recordingPulseAnimController,
+            child: Container(
+              width: 10,
+              height: 10,
+              decoration: const BoxDecoration(
+                color: Color(0xFFFF3B30),
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: Color(0xFFFF3B30),
+                    blurRadius: 6,
+                    spreadRadius: 1,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            timeStr,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              fontFamily: 'monospace',
+              letterSpacing: 1.0,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1185,7 +1389,7 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  /// Bottom flagship control bar: Thumbnail / Shutter / Camera Switch
+  /// Bottom flagship control bar: Mode Slider, Thumbnail, Shutter Button, Switch Camera
   Widget _buildBottomControlBar() {
     return Positioned(
       bottom: 0,
@@ -1193,8 +1397,8 @@ class _CameraScreenState extends State<CameraScreen>
       right: 0,
       child: Container(
         padding: EdgeInsets.only(
-          bottom: MediaQuery.of(context).padding.bottom + 20,
-          top: 24,
+          bottom: MediaQuery.of(context).padding.bottom + 16,
+          top: 16,
           left: 36,
           right: 36,
         ),
@@ -1208,67 +1412,150 @@ class _CameraScreenState extends State<CameraScreen>
             ],
           ),
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.center,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            // Left: Recent photo thumbnail
-            _buildThumbnailButton(),
+            // Mode selector: ẢNH | VIDEO
+            _buildModeSelector(),
+            const SizedBox(height: 18),
 
-            // Center: Tactile circular shutter button
-            _buildShutterButton(),
+            // Controls row: Thumbnail, Shutter Button, Switch Camera
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Left: Recent photo / video thumbnail
+                _buildThumbnailButton(),
 
-            // Right: Camera switch button
-            _buildCameraSwitchButton(),
+                // Center: Tactile circular shutter button (Photo / Video transform)
+                _buildShutterButton(),
+
+                // Right: Camera flip switch button
+                _buildCameraSwitchButton(),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
-  /// Recent photo thumbnail button linking to GalleryScreen
+  /// Photo / Video mode slider/selector above shutter button (native style: "ẢNH" & "VIDEO")
+  Widget _buildModeSelector() {
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 200),
+      opacity: _isRecordingVideo ? 0.0 : 1.0,
+      child: IgnorePointer(
+        ignoring: _isRecordingVideo,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _buildModeOption(CameraMode.photo, 'ẢNH'),
+            const SizedBox(width: 20),
+            _buildModeOption(CameraMode.video, 'VIDEO'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Mode selection button pill with active indicator and tactile haptic feedback
+  Widget _buildModeOption(CameraMode mode, String label) {
+    final isSelected = _cameraMode == mode;
+    return GestureDetector(
+      onTap: () {
+        if (_cameraMode != mode && !_isRecordingVideo && !_isCapturing) {
+          HapticFeedback.selectionClick();
+          setState(() {
+            _cameraMode = mode;
+          });
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.white.withValues(alpha: 0.15) : Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isSelected ? const Color(0xFFFFD600) : Colors.white60,
+            fontSize: 13,
+            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+            letterSpacing: 1.2,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Recent photo or video thumbnail button linking to GalleryScreen
   Widget _buildThumbnailButton() {
     final hasThumbnail = _latestThumbnailPath != null &&
         File(_latestThumbnailPath!).existsSync();
+    final isVideo = _latestThumbnailPath != null &&
+        StorageService.isVideo(_latestThumbnailPath!);
 
-    return GestureDetector(
-      onTap: _openGallery,
-      child: Container(
-        width: 52,
-        height: 52,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.25),
-            width: 1.5,
+    return Opacity(
+      opacity: _isRecordingVideo ? 0.3 : 1.0,
+      child: IgnorePointer(
+        ignoring: _isRecordingVideo,
+        child: GestureDetector(
+          onTap: _openGallery,
+          child: Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.25),
+                width: 1.5,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: hasThumbnail
+                ? (isVideo
+                    ? Container(
+                        color: const Color(0xFF1C1C1E),
+                        child: const Center(
+                          child: Icon(
+                            Icons.videocam_rounded,
+                            color: Colors.white,
+                            size: 26,
+                          ),
+                        ),
+                      )
+                    : Image.file(
+                        File(_latestThumbnailPath!),
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => const Icon(
+                          Icons.photo_library_outlined,
+                          color: Colors.white70,
+                          size: 24,
+                        ),
+                      ))
+                : const Icon(
+                    Icons.photo_library_outlined,
+                    color: Colors.white70,
+                    size: 24,
+                  ),
           ),
         ),
-        clipBehavior: Clip.antiAlias,
-        child: hasThumbnail
-            ? Image.file(
-                File(_latestThumbnailPath!),
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => const Icon(
-                  Icons.photo_library_outlined,
-                  color: Colors.white70,
-                  size: 24,
-                ),
-              )
-            : const Icon(
-                Icons.photo_library_outlined,
-                color: Colors.white70,
-                size: 24,
-              ),
       ),
     );
   }
 
   /// Tactile flagship circular shutter button
+  /// In photo mode: white circular button
+  /// In video mode: idle red circle; recording red rounded square
   Widget _buildShutterButton() {
+    final isVideoMode = _cameraMode == CameraMode.video;
+
     return GestureDetector(
       onTapDown: (_) {
-        if (!_isCapturing) {
+        if (!_isCapturing && !_isCameraBusy) {
           setState(() => _isShutterPressed = true);
           HapticFeedback.lightImpact();
         }
@@ -1296,24 +1583,39 @@ class _CameraScreenState extends State<CameraScreen>
               width: 4,
             ),
           ),
-          padding: const EdgeInsets.all(4),
-          child: Container(
-            decoration: BoxDecoration(
-              color: _isCapturing ? Colors.white70 : Colors.white,
-              shape: BoxShape.circle,
-            ),
-            child: _isCapturing
-                ? const Center(
-                    child: SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.8,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.black87),
-                      ),
+          padding: const EdgeInsets.all(5),
+          child: Center(
+            child: isVideoMode
+                ? AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeInOutCubic,
+                    width: _isRecordingVideo ? 32 : 62,
+                    height: _isRecordingVideo ? 32 : 62,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF3B30),
+                      borderRadius: BorderRadius.circular(_isRecordingVideo ? 8 : 31),
                     ),
                   )
-                : null,
+                : Container(
+                    width: 62,
+                    height: 62,
+                    decoration: BoxDecoration(
+                      color: _isCapturing ? Colors.white70 : Colors.white,
+                      shape: BoxShape.circle,
+                    ),
+                    child: _isCapturing
+                        ? const Center(
+                            child: SizedBox(
+                              width: 28,
+                              height: 28,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.8,
+                                valueColor: AlwaysStoppedAnimation<Color>(Colors.black87),
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
           ),
         ),
       ),
@@ -1322,17 +1624,23 @@ class _CameraScreenState extends State<CameraScreen>
 
   /// Camera flip switch button with 180° rotation
   Widget _buildCameraSwitchButton() {
-    return RotationTransition(
-      turns: Tween<double>(begin: 0.0, end: 0.5).animate(
-        CurvedAnimation(
-          parent: _switchAnimController,
-          curve: Curves.easeInOutCubic,
+    return Opacity(
+      opacity: _isRecordingVideo ? 0.3 : 1.0,
+      child: IgnorePointer(
+        ignoring: _isRecordingVideo,
+        child: RotationTransition(
+          turns: Tween<double>(begin: 0.0, end: 0.5).animate(
+            CurvedAnimation(
+              parent: _switchAnimController,
+              curve: Curves.easeInOutCubic,
+            ),
+          ),
+          child: _buildIconButton(
+            icon: Icons.flip_camera_ios_rounded,
+            tooltip: 'Đổi máy ảnh',
+            onPressed: _switchCamera,
+          ),
         ),
-      ),
-      child: _buildIconButton(
-        icon: Icons.flip_camera_ios_rounded,
-        tooltip: 'Đổi máy ảnh',
-        onPressed: _switchCamera,
       ),
     );
   }

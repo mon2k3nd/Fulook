@@ -1,7 +1,9 @@
-import 'dart:typed_data';
+import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
 import 'package:image/image.dart' as img;
 
@@ -116,6 +118,70 @@ void main() {
       expect(decoded, isNotNull);
       expect(decoded!.width, 800);
       expect(decoded.height, 600);
+    });
+  });
+
+  group('StorageService Video Tests', () {
+    test('isVideo and isVideoFile helper accurately identifies video formats', () {
+      expect(StorageService.isVideo('path/to/video.mp4'), isTrue);
+      expect(StorageService.isVideo('path/to/video.MOV'), isTrue);
+      expect(StorageService.isVideo('path/to/video.mov'), isTrue);
+      expect(StorageService.isVideo('path/to/video.MP4'), isTrue);
+      expect(StorageService.isVideo('path/to/photo.jpg'), isFalse);
+      expect(StorageService.isVideo('path/to/photo.jpeg'), isFalse);
+      expect(StorageService.isVideo('path/to/photo.png'), isFalse);
+      expect(StorageService.isVideo('path/to/file.txt'), isFalse);
+      expect(StorageService.isVideo(''), isFalse);
+
+      final dummyVideo = File('test_clip.mp4');
+      final dummyPhoto = File('test_photo.jpg');
+      expect(StorageService.isVideoFile(dummyVideo), isTrue);
+      expect(StorageService.isVideoFile(dummyPhoto), isFalse);
+    });
+
+    test('saveVideo saves file into Fulook directory with VID_ prefix', () async {
+      final tempDir = await Directory.systemTemp.createTemp('fulook_test_');
+      try {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'getApplicationDocumentsDirectory') {
+              return tempDir.path;
+            }
+            return null;
+          },
+        );
+
+        final rawVideoFile = File('${tempDir.path}/raw_capture.mp4');
+        await rawVideoFile.writeAsString('DUMMY_MP4_VIDEO_BYTES');
+
+        final saved = await StorageService.instance.saveVideo(rawVideoFile);
+
+        expect(await saved.exists(), isTrue);
+        expect(saved.path, contains('Fulook'));
+        expect(saved.path, contains('VID_'));
+        expect(saved.path.endsWith('.mp4'), isTrue);
+        expect(StorageService.isVideo(saved.path), isTrue);
+        expect(StorageService.isVideoFile(saved), isTrue);
+
+        // Verify retrieval via getSavedPhotos
+        final list = await StorageService.instance.getSavedPhotos();
+        final normalizedSavedPath = saved.path.replaceAll('\\', '/');
+        expect(
+          list.any((f) => f.path.replaceAll('\\', '/') == normalizedSavedPath),
+          isTrue,
+        );
+
+        // Verify deletion
+        final deleted = await StorageService.instance.deletePhoto(saved);
+        expect(deleted, isTrue);
+        expect(await saved.exists(), isFalse);
+      } finally {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
     });
   });
 }

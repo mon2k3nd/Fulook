@@ -46,7 +46,38 @@ class StorageService {
     return savedFile;
   }
 
-  /// List all saved photos from local storage, sorted newest first.
+  /// Save recorded video file to app directory and into the native device Photo Gallery/Album.
+  Future<File> saveVideo(File videoFile) async {
+    final dir = await _photosDirectory;
+    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+    final millis = DateTime.now().millisecond;
+    final fileName = 'VID_${timestamp}_$millis.mp4';
+    final destinationPath = '${dir.path}/$fileName';
+
+    // Copy video to permanent app storage
+    final savedFile = await videoFile.copy(destinationPath);
+
+    // Save directly to the device native video album using Gal
+    try {
+      await Gal.putVideo(savedFile.path, album: albumName);
+    } catch (e) {
+      // Graceful fallback: file is preserved in app storage even if Gal permission is missing
+      debugPrint('StorageService: Gal.putVideo warning (offline save persisted): $e');
+    }
+
+    return savedFile;
+  }
+
+  /// Helper to check if a file path is a video (.mp4 or .mov).
+  static bool isVideo(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.mp4') || lower.endsWith('.mov');
+  }
+
+  /// Helper to check if a file is a video.
+  static bool isVideoFile(File file) => isVideo(file.path);
+
+  /// List all saved photos and videos from local storage, sorted newest first.
   Future<List<File>> getSavedPhotos() async {
     try {
       final dir = await _photosDirectory;
@@ -57,7 +88,11 @@ class StorageService {
           .whereType<File>()
           .where((f) {
             final ext = f.path.toLowerCase();
-            return ext.endsWith('.jpg') || ext.endsWith('.jpeg') || ext.endsWith('.png');
+            return ext.endsWith('.jpg') ||
+                ext.endsWith('.jpeg') ||
+                ext.endsWith('.png') ||
+                ext.endsWith('.mp4') ||
+                ext.endsWith('.mov');
           })
           .toList();
 
