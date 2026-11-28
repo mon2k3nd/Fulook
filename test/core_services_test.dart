@@ -17,6 +17,12 @@ void main() {
       expect(settings.showCoordinates, isTrue);
       expect(settings.showAltitude, isTrue);
       expect(settings.showAddress, isTrue);
+      expect(settings.showHeading, isTrue);
+      expect(settings.showAccuracy, isTrue);
+      expect(settings.showGrid, isFalse);
+      expect(settings.timerSeconds, 0);
+      expect(settings.showCustomNote, isFalse);
+      expect(settings.customNote, '');
       expect(settings.watermarkPosition, WatermarkPosition.bottomLeft);
     });
 
@@ -69,6 +75,15 @@ void main() {
     test('formats altitude correctly', () {
       final formatted = LocationService.formatAltitudeFromNum(15.4);
       expect(formatted, 'Alt: 15m');
+    });
+
+    test('formats heading and accuracy correctly', () {
+      final heading = LocationService.formatHeading(135.0);
+      expect(heading, contains('135°'));
+      expect(heading, contains('SE'));
+
+      final accuracy = LocationService.formatAccuracy(3.4);
+      expect(accuracy, '±3m');
     });
   });
 

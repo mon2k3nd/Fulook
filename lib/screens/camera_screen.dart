@@ -72,6 +72,10 @@ class _CameraScreenState extends State<CameraScreen>
   double _maxZoomLevel = 1.0;
   double _baseScale = 1.0;
 
+  // Self-timer countdown state
+  int _countdownRemaining = 0;
+  Timer? _countdownTimer;
+
   @override
   void initState() {
     super.initState();
@@ -281,6 +285,7 @@ class _CameraScreenState extends State<CameraScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
+    _countdownTimer?.cancel();
     _gpsStatusSub?.cancel();
     _positionSub?.cancel();
     _addressSub?.cancel();
@@ -369,6 +374,49 @@ class _CameraScreenState extends State<CameraScreen>
         if (mounted) setState(() {});
       } catch (_) {}
     }
+  }
+
+  /// Tap shutter button: checks timer first or shoots immediately
+  void _onShutterTap() {
+    final timerSecs = SettingsController.instance.settings.timerSeconds;
+    if (timerSecs > 0) {
+      if (_countdownRemaining > 0) {
+        _cancelCountdown();
+        return;
+      }
+      _startCountdown(timerSecs);
+    } else {
+      _capturePhoto();
+    }
+  }
+
+  void _startCountdown(int seconds) {
+    setState(() => _countdownRemaining = seconds);
+    HapticFeedback.mediumImpact();
+
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_countdownRemaining <= 1) {
+        t.cancel();
+        setState(() => _countdownRemaining = 0);
+        _capturePhoto();
+      } else {
+        setState(() => _countdownRemaining--);
+        HapticFeedback.lightImpact();
+      }
+    });
+  }
+
+  void _cancelCountdown() {
+    _countdownTimer?.cancel();
+    if (mounted) {
+      setState(() => _countdownRemaining = 0);
+    }
+    HapticFeedback.lightImpact();
   }
 
   /// Main shutter capture routine:
@@ -475,20 +523,26 @@ class _CameraScreenState extends State<CameraScreen>
                   // 1. Live Camera Viewfinder & Tap Focus
                   _buildCameraViewfinder(constraints),
 
-                  // 2. Live On-screen Watermark Preview Overlay
+                  // 2. Rule of thirds grid
+                  _buildRuleOfThirdsGrid(),
+
+                  // 3. Live On-screen Watermark Preview Overlay
                   _buildLiveWatermarkPreview(),
 
-                  // 3. Tap-to-focus indicator ring
+                  // 4. Tap-to-focus indicator ring
                   _buildFocusRing(),
 
-                  // 4. Top Minimalist HUD (Flash toggle, GPS indicator, Settings button)
+                  // 5. Top Minimalist HUD (Flash toggle, GPS indicator, Settings button)
                   _buildTopHud(),
 
-                  // 5. Bottom Control Bar (Thumbnail, Shutter Button, Switch Camera)
+                  // 6. Bottom Control Bar (Thumbnail, Shutter Button, Switch Camera)
                   _buildBottomControlBar(),
 
-                  // 6. Mechanical Shutter Blink Flash Overlay
+                  // 7. Mechanical Shutter Blink Flash Overlay
                   _buildShutterFlashOverlay(),
+
+                  // 8. Self-timer Countdown Overlay
+                  _buildCountdownOverlay(),
                 ],
               );
             },
@@ -659,6 +713,17 @@ class _CameraScreenState extends State<CameraScreen>
         lines.add(addr.trim());
       }
     }
+    if (settings.showHeading && _currentPosition != null && _currentPosition!.heading >= 0) {
+      final h = LocationService.formatHeading(_currentPosition!.heading);
+      if (h.isNotEmpty) lines.add('Hướng: $h');
+    }
+    if (settings.showAccuracy && _currentPosition != null && _currentPosition!.accuracy > 0) {
+      final a = LocationService.formatAccuracy(_currentPosition!.accuracy);
+      if (a.isNotEmpty) lines.add('Sai số: $a');
+    }
+    if (settings.showCustomNote && settings.customNote.trim().isNotEmpty) {
+      lines.add('Ghi chú: ${settings.customNote.trim()}');
+    }
 
     if (lines.isEmpty) return const SizedBox.shrink();
 
@@ -757,17 +822,33 @@ class _CameraScreenState extends State<CameraScreen>
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            // Flash Mode Toggle Button
-            _buildFlashButton(),
+            // Left Controls: Flash, Timer, Grid
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildFlashButton(),
+                const SizedBox(width: 8),
+                _buildTimerButton(),
+                const SizedBox(width: 8),
+                _buildGridButton(),
+              ],
+            ),
 
             // Hardware GPS Status Pill
             _buildGpsIndicatorPill(),
 
-            // Settings Screen Button
-            _buildIconButton(
-              icon: Icons.tune_rounded,
-              tooltip: 'Settings',
-              onPressed: _openSettings,
+            // Right Controls: Quick Note, Settings
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildNoteButton(),
+                const SizedBox(width: 8),
+                _buildIconButton(
+                  icon: Icons.tune_rounded,
+                  tooltip: 'Settings',
+                  onPressed: _openSettings,
+                ),
+              ],
             ),
           ],
         ),
@@ -801,6 +882,191 @@ class _CameraScreenState extends State<CameraScreen>
       iconColor: iconColor,
       tooltip: 'Flash: ${_currentFlashMode.name}',
       onPressed: _toggleFlash,
+    );
+  }
+
+  /// Self-timer button with 0s/3s/5s/10s cycle
+  Widget _buildTimerButton() {
+    final timerSecs = SettingsController.instance.settings.timerSeconds;
+    IconData icon = Icons.timer_off_outlined;
+    Color color = Colors.white70;
+    String label = '';
+
+    if (timerSecs == 3) {
+      icon = Icons.timer_3_outlined;
+      color = const Color(0xFFFFD600);
+      label = '3s';
+    } else if (timerSecs == 5) {
+      icon = Icons.timer_outlined;
+      color = const Color(0xFFFFD600);
+      label = '5s';
+    } else if (timerSecs == 10) {
+      icon = Icons.timer_10_outlined;
+      color = const Color(0xFFFFD600);
+      label = '10s';
+    }
+
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        final current = SettingsController.instance.settings.timerSeconds;
+        int next;
+        if (current == 0) {
+          next = 3;
+        } else if (current == 3) {
+          next = 5;
+        } else if (current == 5) {
+          next = 10;
+        } else {
+          next = 0;
+        }
+        SettingsController.instance.updateSettings(timerSeconds: next);
+      },
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.35),
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: timerSecs > 0 ? const Color(0xFFFFD600) : Colors.white.withValues(alpha: 0.12),
+            width: timerSecs > 0 ? 1.2 : 0.8,
+          ),
+        ),
+        child: Center(
+          child: timerSecs > 0
+              ? Text(
+                  label,
+                  style: const TextStyle(
+                    color: Color(0xFFFFD600),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                )
+              : Icon(icon, color: color, size: 20),
+        ),
+      ),
+    );
+  }
+
+  /// Rule-of-thirds grid toggle button
+  Widget _buildGridButton() {
+    final showGrid = SettingsController.instance.settings.showGrid;
+    return _buildIconButton(
+      icon: showGrid ? Icons.grid_on_rounded : Icons.grid_off_rounded,
+      iconColor: showGrid ? const Color(0xFFFFD600) : Colors.white70,
+      tooltip: showGrid ? 'Tắt lưới' : 'Bật lưới 3x3',
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        SettingsController.instance.updateSettings(showGrid: !showGrid);
+      },
+    );
+  }
+
+  /// Quick note button to edit survey project label
+  Widget _buildNoteButton() {
+    final note = SettingsController.instance.settings.customNote;
+    final hasNote = SettingsController.instance.settings.showCustomNote && note.isNotEmpty;
+    return _buildIconButton(
+      icon: Icons.edit_note_rounded,
+      iconColor: hasNote ? const Color(0xFF00E676) : Colors.white70,
+      tooltip: 'Ghi chú khảo sát',
+      onPressed: _showQuickNoteDialog,
+    );
+  }
+
+  /// Modal bottom sheet to quickly enter or edit survey notes
+  void _showQuickNoteDialog() {
+    HapticFeedback.lightImpact();
+    final controller = TextEditingController(text: SettingsController.instance.settings.customNote);
+    bool enableNote = SettingsController.instance.settings.showCustomNote;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF161618),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      isScrollControlled: true,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Ghi chú khảo sát / Dự án',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: enableNote,
+                        activeTrackColor: const Color(0xFF00E676),
+                        activeThumbColor: Colors.white,
+                        onChanged: (val) {
+                          setModalState(() => enableNote = val);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: controller,
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: 'VD: Khảo sát công trình, Kiểm tra vị trí...',
+                      hintStyle: const TextStyle(color: Color(0xFF636366), fontSize: 13),
+                      filled: true,
+                      fillColor: const Color(0xFF222226),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () {
+                        SettingsController.instance.updateSettings(
+                          customNote: controller.text.trim(),
+                          showCustomNote: enableNote,
+                        );
+                        Navigator.pop(ctx);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF00E676),
+                        foregroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      child: const Text('Lưu ghi chú', style: TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1006,7 +1272,7 @@ class _CameraScreenState extends State<CameraScreen>
       onTapUp: (_) {
         if (_isShutterPressed) {
           setState(() => _isShutterPressed = false);
-          _capturePhoto();
+          _onShutterTap();
         }
       },
       onTapCancel: () {
@@ -1080,6 +1346,112 @@ class _CameraScreenState extends State<CameraScreen>
               color: Colors.white.withValues(alpha: opacity),
             );
           },
+        ),
+      ),
+    );
+  }
+
+  /// Rule-of-thirds grid line overlay
+  Widget _buildRuleOfThirdsGrid() {
+    if (!SettingsController.instance.settings.showGrid) return const SizedBox.shrink();
+
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Column(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                  Expanded(child: Container(decoration: BoxDecoration(border: Border.all(color: Colors.white24, width: 0.5)))),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Self-timer visual countdown overlay
+  Widget _buildCountdownOverlay() {
+    if (_countdownRemaining <= 0) return const SizedBox.shrink();
+
+    return Positioned.fill(
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.55),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 128,
+                height: 128,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFFFFD600), width: 3),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFFFD600).withValues(alpha: 0.4),
+                      blurRadius: 20,
+                      spreadRadius: 2,
+                    ),
+                  ],
+                ),
+                child: Center(
+                  child: Text(
+                    '$_countdownRemaining',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 68,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -1,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 28),
+              TextButton.icon(
+                onPressed: _cancelCountdown,
+                icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
+                label: const Text(
+                  'Hủy hẹn giờ',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.22),
+                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -277,6 +277,37 @@ class LocationService {
     return 'Alt: ${altitude.round()}m';
   }
 
+  /// Format compass heading / direction, e.g. "124° SE (Dong Nam)".
+  static String formatHeading(double? heading) {
+    if (heading == null || heading < 0) return '';
+    final deg = heading.round() % 360;
+    String dir;
+    if (deg >= 337.5 || deg < 22.5) {
+      dir = 'N (Bac)';
+    } else if (deg < 67.5) {
+      dir = 'NE (Dong Bac)';
+    } else if (deg < 112.5) {
+      dir = 'E (Dong)';
+    } else if (deg < 157.5) {
+      dir = 'SE (Dong Nam)';
+    } else if (deg < 202.5) {
+      dir = 'S (Nam)';
+    } else if (deg < 247.5) {
+      dir = 'SW (Tay Nam)';
+    } else if (deg < 292.5) {
+      dir = 'W (Tay)';
+    } else {
+      dir = 'NW (Tay Bac)';
+    }
+    return '$deg° $dir';
+  }
+
+  /// Format GPS fix accuracy, e.g. "±3m".
+  static String formatAccuracy(double? accuracy) {
+    if (accuracy == null || accuracy <= 0) return '';
+    return '±${accuracy.round()}m';
+  }
+
   void dispose() {
     _positionSubscription?.cancel();
     _statusController.close();

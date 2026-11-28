@@ -46,6 +46,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     bool? showCoordinates,
     bool? showAltitude,
     bool? showAddress,
+    bool? showHeading,
+    bool? showAccuracy,
+    bool? showGrid,
+    int? timerSeconds,
+    bool? showCustomNote,
+    String? customNote,
     WatermarkPosition? watermarkPosition,
   }) {
     HapticFeedback.selectionClick();
@@ -56,6 +62,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       showCoordinates: showCoordinates,
       showAltitude: showAltitude,
       showAddress: showAddress,
+      showHeading: showHeading,
+      showAccuracy: showAccuracy,
+      showGrid: showGrid,
+      timerSeconds: timerSeconds,
+      showCustomNote: showCustomNote,
+      customNote: customNote,
       watermarkPosition: watermarkPosition,
     );
   }
@@ -562,6 +574,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: Icons.location_on_outlined,
             onChanged: (val) {
               _updateSettings(showAddress: val);
+            },
+          ),
+          _buildDivider(),
+
+          // Compass Heading Switch Tile
+          _buildSwitchTile(
+            title: 'Hướng la bàn (Compass Heading)',
+            subtitle: 'Góc phương vị & Hướng nhìn (Bắc, Nam, Đông, Tây)',
+            value: settings.showHeading,
+            icon: Icons.explore_outlined,
+            onChanged: (val) {
+              _updateSettings(showHeading: val);
+            },
+          ),
+          _buildDivider(),
+
+          // GPS Accuracy Switch Tile
+          _buildSwitchTile(
+            title: 'Độ chính xác GPS (Accuracy)',
+            subtitle: 'Sai số định vị thực tế (±mét)',
+            value: settings.showAccuracy,
+            icon: Icons.gps_fixed_rounded,
+            onChanged: (val) {
+              _updateSettings(showAccuracy: val);
+            },
+          ),
+          _buildDivider(),
+
+          // Grid Lines Switch Tile
+          _buildSwitchTile(
+            title: 'Lưới bố cục 3x3 (Rule of Thirds)',
+            subtitle: 'Căn chỉnh đường chân trời và công trình khi chụp',
+            value: settings.showGrid,
+            icon: Icons.grid_on_rounded,
+            onChanged: (val) {
+              _updateSettings(showGrid: val);
             },
           ),
         ],

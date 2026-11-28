@@ -31,6 +31,12 @@ class SettingsModel {
   final bool showCoordinates;
   final bool showAltitude;
   final bool showAddress;
+  final bool showHeading;
+  final bool showAccuracy;
+  final bool showGrid;
+  final int timerSeconds;
+  final bool showCustomNote;
+  final String customNote;
   final WatermarkPosition watermarkPosition;
 
   const SettingsModel({
@@ -40,6 +46,12 @@ class SettingsModel {
     this.showCoordinates = true,
     this.showAltitude = true,
     this.showAddress = true,
+    this.showHeading = true,
+    this.showAccuracy = true,
+    this.showGrid = false,
+    this.timerSeconds = 0,
+    this.showCustomNote = false,
+    this.customNote = '',
     this.watermarkPosition = WatermarkPosition.bottomLeft,
   });
 
@@ -49,6 +61,12 @@ class SettingsModel {
   static const String _keyShowCoordinates = 'fulook_show_coordinates';
   static const String _keyShowAltitude = 'fulook_show_altitude';
   static const String _keyShowAddress = 'fulook_show_address';
+  static const String _keyShowHeading = 'fulook_show_heading';
+  static const String _keyShowAccuracy = 'fulook_show_accuracy';
+  static const String _keyShowGrid = 'fulook_show_grid';
+  static const String _keyTimerSeconds = 'fulook_timer_seconds';
+  static const String _keyShowCustomNote = 'fulook_show_custom_note';
+  static const String _keyCustomNote = 'fulook_custom_note';
   static const String _keyWatermarkPosition = 'fulook_watermark_position';
 
   SettingsModel copyWith({
@@ -58,6 +76,12 @@ class SettingsModel {
     bool? showCoordinates,
     bool? showAltitude,
     bool? showAddress,
+    bool? showHeading,
+    bool? showAccuracy,
+    bool? showGrid,
+    int? timerSeconds,
+    bool? showCustomNote,
+    String? customNote,
     WatermarkPosition? watermarkPosition,
   }) {
     return SettingsModel(
@@ -67,6 +91,12 @@ class SettingsModel {
       showCoordinates: showCoordinates ?? this.showCoordinates,
       showAltitude: showAltitude ?? this.showAltitude,
       showAddress: showAddress ?? this.showAddress,
+      showHeading: showHeading ?? this.showHeading,
+      showAccuracy: showAccuracy ?? this.showAccuracy,
+      showGrid: showGrid ?? this.showGrid,
+      timerSeconds: timerSeconds ?? this.timerSeconds,
+      showCustomNote: showCustomNote ?? this.showCustomNote,
+      customNote: customNote ?? this.customNote,
       watermarkPosition: watermarkPosition ?? this.watermarkPosition,
     );
   }
@@ -79,6 +109,12 @@ class SettingsModel {
       'showCoordinates': showCoordinates,
       'showAltitude': showAltitude,
       'showAddress': showAddress,
+      'showHeading': showHeading,
+      'showAccuracy': showAccuracy,
+      'showGrid': showGrid,
+      'timerSeconds': timerSeconds,
+      'showCustomNote': showCustomNote,
+      'customNote': customNote,
       'watermarkPosition': watermarkPosition.name,
     };
   }
@@ -91,6 +127,12 @@ class SettingsModel {
       showCoordinates: map['showCoordinates'] as bool? ?? true,
       showAltitude: map['showAltitude'] as bool? ?? true,
       showAddress: map['showAddress'] as bool? ?? true,
+      showHeading: map['showHeading'] as bool? ?? true,
+      showAccuracy: map['showAccuracy'] as bool? ?? true,
+      showGrid: map['showGrid'] as bool? ?? false,
+      timerSeconds: map['timerSeconds'] as int? ?? 0,
+      showCustomNote: map['showCustomNote'] as bool? ?? false,
+      customNote: map['customNote'] as String? ?? '',
       watermarkPosition: WatermarkPosition.values.firstWhere(
         (e) => e.name == map['watermarkPosition'],
         orElse: () => WatermarkPosition.bottomLeft,
@@ -120,6 +162,12 @@ class SettingsModel {
         showCoordinates: prefs.getBool(_keyShowCoordinates) ?? true,
         showAltitude: prefs.getBool(_keyShowAltitude) ?? true,
         showAddress: prefs.getBool(_keyShowAddress) ?? true,
+        showHeading: prefs.getBool(_keyShowHeading) ?? true,
+        showAccuracy: prefs.getBool(_keyShowAccuracy) ?? true,
+        showGrid: prefs.getBool(_keyShowGrid) ?? false,
+        timerSeconds: prefs.getInt(_keyTimerSeconds) ?? 0,
+        showCustomNote: prefs.getBool(_keyShowCustomNote) ?? false,
+        customNote: prefs.getString(_keyCustomNote) ?? '',
         watermarkPosition: position,
       );
     } catch (_) {
@@ -137,6 +185,12 @@ class SettingsModel {
       await prefs.setBool(_keyShowCoordinates, showCoordinates);
       await prefs.setBool(_keyShowAltitude, showAltitude);
       await prefs.setBool(_keyShowAddress, showAddress);
+      await prefs.setBool(_keyShowHeading, showHeading);
+      await prefs.setBool(_keyShowAccuracy, showAccuracy);
+      await prefs.setBool(_keyShowGrid, showGrid);
+      await prefs.setInt(_keyTimerSeconds, timerSeconds);
+      await prefs.setBool(_keyShowCustomNote, showCustomNote);
+      await prefs.setString(_keyCustomNote, customNote);
       await prefs.setString(_keyWatermarkPosition, watermarkPosition.name);
     } catch (_) {}
   }
@@ -152,6 +206,12 @@ class SettingsModel {
           showCoordinates == other.showCoordinates &&
           showAltitude == other.showAltitude &&
           showAddress == other.showAddress &&
+          showHeading == other.showHeading &&
+          showAccuracy == other.showAccuracy &&
+          showGrid == other.showGrid &&
+          timerSeconds == other.timerSeconds &&
+          showCustomNote == other.showCustomNote &&
+          customNote == other.customNote &&
           watermarkPosition == other.watermarkPosition;
 
   @override
@@ -162,6 +222,12 @@ class SettingsModel {
       showCoordinates.hashCode ^
       showAltitude.hashCode ^
       showAddress.hashCode ^
+      showHeading.hashCode ^
+      showAccuracy.hashCode ^
+      showGrid.hashCode ^
+      timerSeconds.hashCode ^
+      showCustomNote.hashCode ^
+      customNote.hashCode ^
       watermarkPosition.hashCode;
 }
 
@@ -195,6 +261,12 @@ class SettingsController extends ChangeNotifier {
     bool? showCoordinates,
     bool? showAltitude,
     bool? showAddress,
+    bool? showHeading,
+    bool? showAccuracy,
+    bool? showGrid,
+    int? timerSeconds,
+    bool? showCustomNote,
+    String? customNote,
     WatermarkPosition? watermarkPosition,
   }) async {
     final updated = _settings.copyWith(
@@ -204,6 +276,12 @@ class SettingsController extends ChangeNotifier {
       showCoordinates: showCoordinates,
       showAltitude: showAltitude,
       showAddress: showAddress,
+      showHeading: showHeading,
+      showAccuracy: showAccuracy,
+      showGrid: showGrid,
+      timerSeconds: timerSeconds,
+      showCustomNote: showCustomNote,
+      customNote: customNote,
       watermarkPosition: watermarkPosition,
     );
     await update(updated);

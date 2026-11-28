@@ -61,11 +61,15 @@ class _PositionDto {
   final double latitude;
   final double longitude;
   final double altitude;
+  final double heading;
+  final double accuracy;
 
   const _PositionDto({
     required this.latitude,
     required this.longitude,
     required this.altitude,
+    required this.heading,
+    required this.accuracy,
   });
 
   factory _PositionDto.fromPosition(Position position) {
@@ -73,6 +77,8 @@ class _PositionDto {
       latitude: position.latitude,
       longitude: position.longitude,
       altitude: position.altitude,
+      heading: position.heading,
+      accuracy: position.accuracy,
     );
   }
 }
@@ -189,7 +195,29 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
     }
   }
 
-  // 5. Accurate Address
+  // 5. Compass Heading
+  if (settings.showHeading && job.position != null && job.position!.heading >= 0) {
+    final headingStr = LocationService.formatHeading(job.position!.heading);
+    if (headingStr.isNotEmpty) {
+      lines.add('Huong: $headingStr');
+    }
+  }
+
+  // 6. GPS Accuracy
+  if (settings.showAccuracy && job.position != null && job.position!.accuracy > 0) {
+    final accStr = LocationService.formatAccuracy(job.position!.accuracy);
+    if (accStr.isNotEmpty) {
+      lines.add('Sai so: $accStr');
+    }
+  }
+
+  // 7. Custom Project Note
+  if (settings.showCustomNote && settings.customNote.trim().isNotEmpty) {
+    final note = _normalizeVietnamese(settings.customNote.trim());
+    lines.addAll(_wrapText('Ghi chu: $note', 42));
+  }
+
+  // 8. Accurate Address
   if (settings.showAddress && job.address != null && job.address!.trim().isNotEmpty) {
     final cleanAddr = _normalizeVietnamese(job.address!.trim());
     lines.addAll(_wrapText(cleanAddr, 42));
