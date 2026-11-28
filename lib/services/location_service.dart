@@ -39,7 +39,10 @@ class LocationService {
   Position? get currentPosition => _currentPosition;
   String? get currentAddress => _currentAddress;
   GpsStatus get gpsStatus => _gpsStatus;
-  bool get isGpsLocked => _gpsStatus == GpsStatus.locked && _currentPosition != null;
+  bool get isGpsLocked =>
+      _gpsStatus == GpsStatus.locked &&
+      _currentPosition != null &&
+      (_currentPosition!.accuracy > 0 && _currentPosition!.accuracy <= 100);
 
   Stream<GpsStatus> get statusStream => _statusController.stream;
   Stream<Position> get positionStream => _positionController.stream;
@@ -97,7 +100,11 @@ class LocationService {
     ).listen(
       (Position position) {
         _currentPosition = position;
-        _updateStatus(GpsStatus.locked);
+        if (position.accuracy > 0 && position.accuracy <= 100) {
+          _updateStatus(GpsStatus.locked);
+        } else {
+          _updateStatus(GpsStatus.searching);
+        }
         _positionController.add(position);
         resolveAddress(position.latitude, position.longitude);
       },
@@ -265,7 +272,11 @@ class LocationService {
 
       if (position.latitude != 0.0 || position.longitude != 0.0) {
         _currentPosition = position;
-        _updateStatus(GpsStatus.locked);
+        if (position.accuracy > 0 && position.accuracy <= 100) {
+          _updateStatus(GpsStatus.locked);
+        } else {
+          _updateStatus(GpsStatus.searching);
+        }
         _positionController.add(position);
         resolveAddress(position.latitude, position.longitude);
       }
@@ -334,9 +345,10 @@ class LocationService {
     return '$deg° $dir';
   }
 
-  /// Format GPS fix accuracy, e.g. "±3m".
+  /// Format GPS fix accuracy, e.g. "±3m" or "Sai số: >1km".
   static String formatAccuracy(double? accuracy) {
     if (accuracy == null || accuracy <= 0) return '';
+    if (accuracy >= 1000) return 'Sai số: >1km';
     return '±${accuracy.round()}m';
   }
 

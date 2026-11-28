@@ -86,6 +86,9 @@ void main() {
 
       final accuracy = LocationService.formatAccuracy(3.4);
       expect(accuracy, '±3m');
+
+      final highInaccuracy = LocationService.formatAccuracy(50000.0);
+      expect(highInaccuracy, 'Sai số: >1km');
     });
   });
 

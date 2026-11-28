@@ -204,14 +204,9 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _initCameras() async {
     try {
-      // Request camera and microphone runtime permissions upfront
-      final statuses = await [
-        Permission.camera,
-        Permission.microphone,
-      ].request();
-
-      final cameraGranted = statuses[Permission.camera]?.isGranted ?? false;
-      if (!cameraGranted) {
+      // Request camera permission independently so microphone does not block camera preview
+      final cameraStatus = await Permission.camera.request();
+      if (!cameraStatus.isGranted) {
         if (mounted) {
           setState(() {
             _cameraErrorMessage = 'Cần cấp quyền máy ảnh để xem trước và chụp ảnh.';
@@ -548,6 +543,9 @@ class _CameraScreenState extends State<CameraScreen>
     }
 
     try {
+      // Request microphone permission for video audio
+      await Permission.microphone.request();
+
       HapticFeedback.heavyImpact();
       await _controller!.startVideoRecording();
       _recordingSeconds = 0;
@@ -754,6 +752,11 @@ class _CameraScreenState extends State<CameraScreen>
 
   @override
   Widget build(BuildContext context) {
+    // If camera cannot be accessed or permission is denied, render clean dedicated screen
+    if (_cameraErrorMessage != null) {
+      return _buildDedicatedPermissionView();
+    }
+
     // Sleek Pitch Black flagship background
     return Scaffold(
       backgroundColor: Colors.black,
@@ -804,10 +807,6 @@ class _CameraScreenState extends State<CameraScreen>
 
   /// Responsive live camera viewfinder with letterboxed/aspect-fitted layout
   Widget _buildCameraViewfinder(BoxConstraints constraints) {
-    if (_cameraErrorMessage != null) {
-      return _buildCameraErrorView();
-    }
-
     if (!_isCameraInitialized || _controller == null) {
       return const Center(
         child: CircularProgressIndicator(
@@ -836,96 +835,128 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  /// Sleek dark error empty-state with permission retry
-  Widget _buildCameraErrorView() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.08),
-                shape: BoxShape.circle,
+  /// Dedicated full-screen permission view with zero overlapping viewfinder elements
+  Widget _buildDedicatedPermissionView() {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: SafeArea(
+          child: Stack(
+            children: [
+              // Top Right: Settings button
+              Positioned(
+                top: 8,
+                right: 16,
+                child: _buildIconButton(
+                  icon: Icons.tune_rounded,
+                  tooltip: 'Cài đặt',
+                  onPressed: _openSettings,
+                ),
               ),
-              child: const Icon(
-                Icons.photo_camera_outlined,
-                size: 48,
-                color: Colors.white70,
-              ),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'Truy cập Máy ảnh',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _cameraErrorMessage ?? 'Cần cấp quyền máy ảnh để chụp ảnh và định vị.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.65),
-                fontSize: 14,
-                height: 1.4,
-              ),
-            ),
-            const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                ElevatedButton(
-                  onPressed: () {
-                    setState(() => _cameraErrorMessage = null);
-                    _initCameras();
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    elevation: 0,
-                  ),
-                  child: const Text(
-                    'Thử lại',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
-                    ),
+
+              // Centered clean permission card
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32.0),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(22),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.photo_camera_outlined,
+                          size: 54,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      const Text(
+                        'Truy cập Máy ảnh',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _cameraErrorMessage ?? 'Cần cấp quyền máy ảnh để xem trước và chụp ảnh.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.70),
+                          fontSize: 14,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 32),
+                      // Primary button: Cấp quyền Máy ảnh
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: () async {
+                            setState(() => _cameraErrorMessage = null);
+                            final status = await Permission.camera.request();
+                            if (status.isGranted) {
+                              _initCameras();
+                            } else {
+                              if (mounted) {
+                                setState(() {
+                                  _cameraErrorMessage = 'Quyền máy ảnh chưa được cấp. Vui lòng cấp quyền trong Cài đặt.';
+                                });
+                              }
+                            }
+                          },
+                          icon: const Icon(Icons.check_circle_outline, size: 20),
+                          label: const Text(
+                            'Cấp quyền Máy ảnh',
+                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.black,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                            elevation: 0,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      // Secondary button: Mở Cài đặt máy
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            await openAppSettings();
+                          },
+                          icon: const Icon(Icons.settings_outlined, size: 20),
+                          label: const Text(
+                            'Mở Cài đặt máy',
+                            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 12),
-                OutlinedButton(
-                  onPressed: () async {
-                    await openAppSettings();
-                  },
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: BorderSide(color: Colors.white.withValues(alpha: 0.3)),
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                  ),
-                  child: const Text(
-                    'Mở cài đặt máy',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1080,10 +1111,10 @@ class _CameraScreenState extends State<CameraScreen>
       right: 0,
       child: Container(
         padding: EdgeInsets.only(
-          top: MediaQuery.of(context).padding.top + 8,
-          left: 16,
-          right: 16,
-          bottom: 12,
+          top: MediaQuery.of(context).padding.top + 6,
+          left: 10,
+          right: 10,
+          bottom: 8,
         ),
         decoration: BoxDecoration(
           gradient: LinearGradient(
@@ -1097,34 +1128,43 @@ class _CameraScreenState extends State<CameraScreen>
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             // Left Controls: Flash, Timer, Grid (hidden during video recording)
             _isRecordingVideo
-                ? const SizedBox(width: 44)
+                ? const SizedBox(width: 38)
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       _buildFlashButton(),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 4),
                       _buildTimerButton(),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 4),
                       _buildGridButton(),
                     ],
                   ),
 
-            // Center: Video Recording Timer Pill or GPS Status Indicator Pill
-            _isRecordingVideo
-                ? _buildRecordingTimerPill()
-                : _buildGpsIndicatorPill(),
+            const SizedBox(width: 4),
+
+            // Center: Flexible Video Recording Timer Pill or GPS Status Indicator Pill
+            Flexible(
+              child: Center(
+                child: _isRecordingVideo
+                    ? _buildRecordingTimerPill()
+                    : _buildGpsIndicatorPill(),
+              ),
+            ),
+
+            const SizedBox(width: 4),
 
             // Right Controls: Quick Note, Settings (hidden during video recording)
             _isRecordingVideo
-                ? const SizedBox(width: 44)
+                ? const SizedBox(width: 38)
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       _buildNoteButton(),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 4),
                       _buildIconButton(
                         icon: Icons.tune_rounded,
                         tooltip: 'Cài đặt',
@@ -1262,8 +1302,8 @@ class _CameraScreenState extends State<CameraScreen>
         SettingsController.instance.updateSettings(timerSeconds: next);
       },
       child: Container(
-        width: 44,
-        height: 44,
+        width: 38,
+        height: 38,
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.35),
           shape: BoxShape.circle,
@@ -1278,11 +1318,11 @@ class _CameraScreenState extends State<CameraScreen>
                   label,
                   style: const TextStyle(
                     color: Color(0xFFFFD600),
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                   ),
                 )
-              : Icon(icon, color: color, size: 20),
+              : Icon(icon, color: color, size: 18),
         ),
       ),
     );
@@ -1423,12 +1463,12 @@ class _CameraScreenState extends State<CameraScreen>
         break;
       case GpsStatus.searching:
         dotColor = const Color(0xFFFFB300); // Amber searching
-        statusText = 'ĐANG TÌM TỌA ĐỘ';
+        statusText = 'TÌM TỌA ĐỘ';
         isGlowing = true;
         break;
       case GpsStatus.disabled:
         dotColor = const Color(0xFFE53935);
-        statusText = 'CHƯA BẬT ĐỊNH VỊ';
+        statusText = 'TẮT ĐỊNH VỊ';
         break;
       case GpsStatus.denied:
         dotColor = const Color(0xFF757575);
@@ -1442,10 +1482,10 @@ class _CameraScreenState extends State<CameraScreen>
         LocationService.instance.checkAndRequestPermission();
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.4),
-          borderRadius: BorderRadius.circular(20),
+          color: Colors.black.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: Colors.white.withValues(alpha: 0.12),
             width: 0.8,
@@ -1455,8 +1495,8 @@ class _CameraScreenState extends State<CameraScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 8,
-              height: 8,
+              width: 7,
+              height: 7,
               decoration: BoxDecoration(
                 color: dotColor,
                 shape: BoxShape.circle,
@@ -1464,21 +1504,25 @@ class _CameraScreenState extends State<CameraScreen>
                     ? [
                         BoxShadow(
                           color: dotColor.withValues(alpha: 0.6),
-                          blurRadius: 6,
-                          spreadRadius: 1.5,
+                          blurRadius: 5,
+                          spreadRadius: 1,
                         ),
                       ]
                     : null,
               ),
             ),
-            const SizedBox(width: 7),
-            Text(
-              statusText,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.9),
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.8,
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                statusText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
+                ),
               ),
             ),
           ],
@@ -1493,15 +1537,17 @@ class _CameraScreenState extends State<CameraScreen>
     required VoidCallback onPressed,
     String? tooltip,
     Color iconColor = Colors.white,
+    double size = 38,
+    double iconSize = 19,
   }) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onPressed,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(size / 2),
         child: Container(
-          width: 44,
-          height: 44,
+          width: size,
+          height: size,
           decoration: BoxDecoration(
             color: Colors.black.withValues(alpha: 0.35),
             shape: BoxShape.circle,
@@ -1513,7 +1559,7 @@ class _CameraScreenState extends State<CameraScreen>
           child: Icon(
             icon,
             color: iconColor,
-            size: 21,
+            size: iconSize,
           ),
         ),
       ),
