@@ -54,10 +54,10 @@ void main() {
     });
 
     test('WatermarkPosition display names', () {
-      expect(WatermarkPosition.bottomLeft.displayName, 'Bottom Left');
-      expect(WatermarkPosition.bottomRight.displayName, 'Bottom Right');
-      expect(WatermarkPosition.topLeft.displayName, 'Top Left');
-      expect(WatermarkPosition.topRight.displayName, 'Top Right');
+      expect(WatermarkPosition.bottomLeft.displayName, 'Góc trái dưới');
+      expect(WatermarkPosition.bottomRight.displayName, 'Góc phải dưới');
+      expect(WatermarkPosition.topLeft.displayName, 'Góc trái trên');
+      expect(WatermarkPosition.topRight.displayName, 'Góc phải trên');
     });
   });
 
@@ -74,7 +74,7 @@ void main() {
 
     test('formats altitude correctly', () {
       final formatted = LocationService.formatAltitudeFromNum(15.4);
-      expect(formatted, 'Alt: 15m');
+      expect(formatted, 'Cao do: 15m');
     });
 
     test('formats heading and accuracy correctly', () {

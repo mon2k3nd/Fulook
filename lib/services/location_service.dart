@@ -253,7 +253,7 @@ class LocationService {
 
   /// Format latitude & longitude cleanly, e.g. "10.7769° N, 106.7009° E".
   static String formatCoordinates(Position? position) {
-    if (position == null) return 'No GPS fix';
+    if (position == null) return 'Chua co tin hieu GPS';
     return formatCoordinatesFromLatLng(position.latitude, position.longitude);
   }
 
@@ -266,15 +266,15 @@ class LocationService {
     return '$latStr° $latDir, $lonStr° $lonDir';
   }
 
-  /// Format altitude cleanly, e.g. "Alt: 15m".
+  /// Format altitude cleanly, e.g. "Cao do: 15m".
   static String formatAltitude(Position? position) {
-    if (position == null) return 'Alt: --';
+    if (position == null) return 'Cao do: --';
     return formatAltitudeFromNum(position.altitude);
   }
 
   /// Format raw altitude number.
   static String formatAltitudeFromNum(double altitude) {
-    return 'Alt: ${altitude.round()}m';
+    return 'Cao do: ${altitude.round()}m';
   }
 
   /// Format compass heading / direction, e.g. "124° SE (Dong Nam)".

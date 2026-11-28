@@ -12,13 +12,13 @@ enum WatermarkPosition {
   String get displayName {
     switch (this) {
       case WatermarkPosition.bottomLeft:
-        return 'Bottom Left';
+        return 'Góc trái dưới';
       case WatermarkPosition.bottomRight:
-        return 'Bottom Right';
+        return 'Góc phải dưới';
       case WatermarkPosition.topLeft:
-        return 'Top Left';
+        return 'Góc trái trên';
       case WatermarkPosition.topRight:
-        return 'Top Right';
+        return 'Góc phải trên';
     }
   }
 }

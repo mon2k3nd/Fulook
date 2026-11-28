@@ -56,11 +56,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
       final photoDay = DateTime(date.year, date.month, date.day);
       String label;
       if (photoDay == today) {
-        label = 'TODAY - ${DateFormat('MMM d, yyyy').format(date).toUpperCase()}';
+        label = 'HÔM NAY - ${DateFormat('dd/MM/yyyy').format(date)}';
       } else if (photoDay == yesterday) {
-        label = 'YESTERDAY - ${DateFormat('MMM d, yyyy').format(date).toUpperCase()}';
+        label = 'HÔM QUA - ${DateFormat('dd/MM/yyyy').format(date)}';
       } else {
-        label = DateFormat('MMMM d, yyyy').format(date).toUpperCase();
+        label = DateFormat('dd/MM/yyyy').format(date);
       }
 
       groups.putIfAbsent(label, () => []).add(photo);
@@ -106,7 +106,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         title: Column(
           children: [
             const Text(
-              'Fulook Gallery',
+              'Bộ sưu tập Fulook',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 18,
@@ -116,7 +116,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ),
             if (!_isLoading && _photos.isNotEmpty)
               Text(
-                '${_photos.length} ${_photos.length == 1 ? 'photo' : 'photos'}',
+                '${_photos.length} ảnh',
                 style: const TextStyle(
                   color: Color(0xFF8E8E93),
                   fontSize: 11,
@@ -261,7 +261,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ),
             const SizedBox(height: 20),
             const Text(
-              'No Photos Captured Yet',
+              'Chưa có ảnh nào',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 18,
@@ -270,7 +270,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Photos taken with Fulook with physical timestamp and GPS watermark stamps will appear here.',
+              'Các bức ảnh chụp định vị Fulook có đóng dấu tọa độ GPS và ngày giờ sẽ xuất hiện tại đây.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Color(0xFF8E8E93),
@@ -291,7 +291,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
               ),
               icon: const Icon(Icons.camera_alt_rounded, size: 18),
               label: const Text(
-                'Open Viewfinder',
+                'Mở máy ảnh',
                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
               ),
               onPressed: () {
@@ -372,14 +372,14 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
       await SharePlus.instance.share(
         ShareParams(
           files: [XFile(currentFile.path)],
-          text: 'Captured with Fulook',
+          text: 'Ảnh chụp từ Fulook GPS Camera',
         ),
       );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error sharing photo: $e'),
+            content: Text('Lỗi chia sẻ ảnh: $e'),
             backgroundColor: const Color(0xFF2C2C30),
           ),
         );
@@ -399,24 +399,24 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
           backgroundColor: const Color(0xFF1C1C1E),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text(
-            'Delete Photo?',
+            'Xóa ảnh này?',
             style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
           ),
           content: const Text(
-            'This photo will be permanently removed from Fulook local storage.',
+            'Ảnh này sẽ bị xóa vĩnh viễn khỏi bộ nhớ máy.',
             style: TextStyle(color: Color(0xFF8E8E93), fontSize: 14),
           ),
           actionsPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
+              child: const Text('Hủy', style: TextStyle(color: Colors.white70)),
             ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(true),
               style: TextButton.styleFrom(foregroundColor: const Color(0xFFFF453A)),
               child: const Text(
-                'Delete',
+                'Xóa',
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
@@ -458,8 +458,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
         : '${(fileSizeBytes / 1024).toStringAsFixed(1)} KB';
 
     final dateStr = fileDate != null
-        ? DateFormat('EEEE, MMMM d, yyyy • HH:mm:ss').format(fileDate)
-        : 'Unknown';
+        ? DateFormat('dd/MM/yyyy • HH:mm:ss').format(fileDate)
+        : 'Không xác định';
 
     showModalBottomSheet(
       context: context,
@@ -494,7 +494,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                 Row(
                   children: [
                     const Text(
-                      'Photo Information',
+                      'Thông tin ảnh',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 17,
@@ -515,7 +515,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                           Icon(Icons.shield_rounded, size: 12, color: Color(0xFF00E676)),
                           SizedBox(width: 4),
                           Text(
-                            'OFFLINE STAMPED',
+                            'ĐÃ ĐÓNG DẤU NGOẠI TUYẾN',
                             style: TextStyle(
                               color: Color(0xFF00E676),
                               fontSize: 10,
@@ -531,27 +531,27 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                 const SizedBox(height: 16),
                 _buildMetadataRow(
                   icon: Icons.calendar_today_rounded,
-                  label: 'Timestamp',
+                  label: 'Thời gian chụp',
                   value: dateStr,
                 ),
                 _buildMetadataRow(
                   icon: Icons.insert_drive_file_outlined,
-                  label: 'File Name',
+                  label: 'Tên tệp',
                   value: currentFile.path.split(Platform.pathSeparator).last,
                 ),
                 _buildMetadataRow(
                   icon: Icons.data_usage_rounded,
-                  label: 'File Size',
+                  label: 'Dung lượng',
                   value: sizeStr,
                 ),
                 _buildMetadataRow(
                   icon: Icons.location_on_outlined,
-                  label: 'GPS & Metadata',
-                  value: 'Embedded directly onto photo pixels at capture',
+                  label: 'Tọa độ GPS & Siêu dữ liệu',
+                  value: 'Đóng dấu trực tiếp vào điểm ảnh lúc chụp',
                 ),
                 _buildMetadataRow(
                   icon: Icons.folder_outlined,
-                  label: 'Path',
+                  label: 'Đường dẫn lưu trữ',
                   value: currentFile.path,
                 ),
               ],
@@ -609,7 +609,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
       return const Scaffold(
         backgroundColor: Colors.black,
         body: Center(
-          child: Text('No photos', style: TextStyle(color: Colors.white70)),
+          child: Text('Không có ảnh', style: TextStyle(color: Colors.white70)),
         ),
       );
     }
@@ -691,7 +691,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        '${_currentIndex + 1} of ${_photos.length}',
+                        '${_currentIndex + 1} / ${_photos.length}',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 16,
@@ -736,17 +736,17 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                     children: [
                       _buildActionButton(
                         icon: Icons.info_outline_rounded,
-                        label: 'Info',
+                        label: 'Chi tiết',
                         onTap: _showMetadataSheet,
                       ),
                       _buildActionButton(
                         icon: Icons.ios_share_rounded,
-                        label: 'Share',
+                        label: 'Chia sẻ',
                         onTap: _shareCurrentPhoto,
                       ),
                       _buildActionButton(
                         icon: Icons.delete_outline_rounded,
-                        label: 'Delete',
+                        label: 'Xóa',
                         color: const Color(0xFFFF453A),
                         onTap: _confirmDelete,
                       ),

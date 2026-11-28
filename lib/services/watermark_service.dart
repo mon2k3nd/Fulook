@@ -183,7 +183,7 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
       );
       lines.add(coords);
     } else {
-      lines.add('GPS: Searching...');
+      lines.add('GPS: Dang tim toa do...');
     }
   }
 

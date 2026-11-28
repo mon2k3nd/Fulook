@@ -188,7 +188,7 @@ class _CameraScreenState extends State<CameraScreen>
 
       if (cameras.isEmpty) {
         setState(() {
-          _cameraErrorMessage = 'No camera found on this device.';
+          _cameraErrorMessage = 'Không tìm thấy máy ảnh trên thiết bị này.';
         });
         return;
       }
@@ -206,7 +206,7 @@ class _CameraScreenState extends State<CameraScreen>
       debugPrint('Error initializing cameras: $e');
       if (mounted) {
         setState(() {
-          _cameraErrorMessage = 'Unable to access camera: $e';
+          _cameraErrorMessage = 'Không thể truy cập máy ảnh: $e';
         });
       }
     }
@@ -257,7 +257,7 @@ class _CameraScreenState extends State<CameraScreen>
           _controller = null;
           _isCameraInitialized = false;
           _isCameraBusy = false;
-          _cameraErrorMessage = 'Failed to initialize camera preview: $e';
+          _cameraErrorMessage = 'Không thể khởi tạo xem trước máy ảnh: $e';
         });
       }
     }
@@ -470,7 +470,7 @@ class _CameraScreenState extends State<CameraScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to save photo: $e'),
+            content: Text('Không thể lưu ảnh: $e'),
             backgroundColor: const Color(0xFFE53935),
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -608,7 +608,7 @@ class _CameraScreenState extends State<CameraScreen>
             ),
             const SizedBox(height: 20),
             const Text(
-              'Camera Access',
+              'Truy cập Máy ảnh',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 20,
@@ -618,7 +618,7 @@ class _CameraScreenState extends State<CameraScreen>
             ),
             const SizedBox(height: 8),
             Text(
-              _cameraErrorMessage ?? 'Camera permission is required.',
+              _cameraErrorMessage ?? 'Cần cấp quyền máy ảnh để chụp ảnh và định vị.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.65),
@@ -642,7 +642,7 @@ class _CameraScreenState extends State<CameraScreen>
                 elevation: 0,
               ),
               child: const Text(
-                'Retry Access',
+                'Thử lại',
                 style: TextStyle(
                   fontWeight: FontWeight.w600,
                   fontSize: 14,
@@ -845,7 +845,7 @@ class _CameraScreenState extends State<CameraScreen>
                 const SizedBox(width: 8),
                 _buildIconButton(
                   icon: Icons.tune_rounded,
-                  tooltip: 'Settings',
+                  tooltip: 'Cài đặt',
                   onPressed: _openSettings,
                 ),
               ],
@@ -860,27 +860,31 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildFlashButton() {
     IconData icon;
     Color iconColor = Colors.white;
+    String flashLabel;
 
     switch (_currentFlashMode) {
       case FlashMode.off:
         icon = Icons.flash_off_rounded;
         iconColor = Colors.white70;
+        flashLabel = 'Tắt';
         break;
       case FlashMode.auto:
         icon = Icons.flash_auto_rounded;
         iconColor = const Color(0xFFFFD600);
+        flashLabel = 'Tự động';
         break;
       case FlashMode.always:
       case FlashMode.torch:
         icon = Icons.flash_on_rounded;
         iconColor = const Color(0xFFFFD600);
+        flashLabel = 'Bật';
         break;
     }
 
     return _buildIconButton(
       icon: icon,
       iconColor: iconColor,
-      tooltip: 'Flash: ${_currentFlashMode.name}',
+      tooltip: 'Đèn flash: $flashLabel',
       onPressed: _toggleFlash,
     );
   }
@@ -1079,21 +1083,21 @@ class _CameraScreenState extends State<CameraScreen>
     switch (_gpsStatus) {
       case GpsStatus.locked:
         dotColor = const Color(0xFF34C759); // Apple-style emerald green
-        statusText = 'GPS LOCKED';
+        statusText = 'ĐÃ KHÓA GPS';
         isGlowing = true;
         break;
       case GpsStatus.searching:
         dotColor = const Color(0xFFFFB300); // Amber searching
-        statusText = 'SEARCHING GPS';
+        statusText = 'ĐANG TÌM TỌA ĐỘ';
         isGlowing = true;
         break;
       case GpsStatus.disabled:
         dotColor = const Color(0xFFE53935);
-        statusText = 'GPS DISABLED';
+        statusText = 'CHƯA BẬT ĐỊNH VỊ';
         break;
       case GpsStatus.denied:
         dotColor = const Color(0xFF757575);
-        statusText = 'NO GPS PERMISSION';
+        statusText = 'CHƯA CẤP QUYỀN';
         break;
     }
 
@@ -1327,7 +1331,7 @@ class _CameraScreenState extends State<CameraScreen>
       ),
       child: _buildIconButton(
         icon: Icons.flip_camera_ios_rounded,
-        tooltip: 'Switch Camera',
+        tooltip: 'Đổi máy ảnh',
         onPressed: _switchCamera,
       ),
     );
