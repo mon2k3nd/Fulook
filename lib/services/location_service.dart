@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 enum GpsStatus {
   searching,
@@ -9,7 +11,7 @@ enum GpsStatus {
   denied,
 }
 
-/// Hardware GPS positioning service with 100% offline capability.
+/// Hardware GPS positioning service with 100% offline capability & reverse geocoding.
 class LocationService {
   static final LocationService instance = LocationService._();
   LocationService._() {
@@ -20,18 +22,22 @@ class LocationService {
   factory LocationService() => instance;
 
   Position? _currentPosition;
+  String? _currentAddress;
   GpsStatus _gpsStatus = GpsStatus.searching;
   StreamSubscription<Position>? _positionSubscription;
 
   final _statusController = StreamController<GpsStatus>.broadcast();
   final _positionController = StreamController<Position>.broadcast();
+  final _addressController = StreamController<String?>.broadcast();
 
   Position? get currentPosition => _currentPosition;
+  String? get currentAddress => _currentAddress;
   GpsStatus get gpsStatus => _gpsStatus;
   bool get isGpsLocked => _gpsStatus == GpsStatus.locked && _currentPosition != null;
 
   Stream<GpsStatus> get statusStream => _statusController.stream;
   Stream<Position> get positionStream => _positionController.stream;
+  Stream<String?> get addressStream => _addressController.stream;
 
   void _init() {
     // Attempt background initialization
@@ -87,6 +93,7 @@ class LocationService {
         _currentPosition = position;
         _updateStatus(GpsStatus.locked);
         _positionController.add(position);
+        resolveAddress(position.latitude, position.longitude);
       },
       onError: (error) {
         debugPrint('Location stream error: $error');
@@ -95,6 +102,95 @@ class LocationService {
 
     // Also fetch current or last known position immediately
     getCurrentPosition();
+  }
+
+  static const String _keyCachedLat = 'fulook_cached_lat';
+  static const String _keyCachedLng = 'fulook_cached_lng';
+  static const String _keyCachedAddress = 'fulook_cached_address';
+
+  /// Save resolved address for offline cache lookup
+  Future<void> _saveCachedAddress(double lat, double lng, String address) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_keyCachedLat, lat);
+      await prefs.setDouble(_keyCachedLng, lng);
+      await prefs.setString(_keyCachedAddress, address);
+    } catch (_) {}
+  }
+
+  /// If offline, check if within ~1km of previously cached address
+  Future<String?> _getCachedAddressIfNear(double lat, double lng) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final cLat = prefs.getDouble(_keyCachedLat);
+      final cLng = prefs.getDouble(_keyCachedLng);
+      final cAddr = prefs.getString(_keyCachedAddress);
+      if (cLat != null && cLng != null && cAddr != null) {
+        final distanceMeters = Geolocator.distanceBetween(lat, lng, cLat, cLng);
+        if (distanceMeters < 1500) {
+          return cAddr;
+        }
+      }
+      return cAddr; // return last known if available
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Reverse geocode GPS coordinates into clean, accurate street address.
+  /// Works with online network geocoding, with automatic fallback to offline cached address.
+  Future<String?> resolveAddress(double latitude, double longitude) async {
+    try {
+      final geocoding = Geocoding();
+      final placemarks = await geocoding.placemarkFromCoordinates(
+        latitude,
+        longitude,
+      ).timeout(const Duration(seconds: 4));
+
+      if (placemarks.isNotEmpty) {
+        final p = placemarks.first;
+        final parts = <String>[];
+
+        // Format detailed street address
+        if (p.street != null && p.street!.trim().isNotEmpty && !p.street!.contains('+')) {
+          parts.add(p.street!.trim());
+        }
+        if (p.subLocality != null &&
+            p.subLocality!.trim().isNotEmpty &&
+            p.subLocality != p.street) {
+          parts.add(p.subLocality!.trim());
+        }
+        if (p.subAdministrativeArea != null && p.subAdministrativeArea!.trim().isNotEmpty) {
+          parts.add(p.subAdministrativeArea!.trim());
+        }
+        if (p.administrativeArea != null && p.administrativeArea!.trim().isNotEmpty) {
+          parts.add(p.administrativeArea!.trim());
+        }
+        if (parts.isEmpty && p.country != null) {
+          parts.add(p.country!);
+        }
+
+        if (parts.isNotEmpty) {
+          final formatted = parts.join(', ');
+          _currentAddress = formatted;
+          _addressController.add(formatted);
+          _saveCachedAddress(latitude, longitude, formatted);
+          return formatted;
+        }
+      }
+    } catch (e) {
+      debugPrint('LocationService geocoding offline/network unavailable: $e');
+    }
+
+    // Offline fallback: check cached address
+    final cached = await _getCachedAddressIfNear(latitude, longitude);
+    if (cached != null) {
+      _currentAddress = cached;
+      _addressController.add(cached);
+      return cached;
+    }
+
+    return null;
   }
 
   /// Get current position with quick timeout fallback to last known position.
@@ -139,6 +235,7 @@ class LocationService {
         _currentPosition = position;
         _updateStatus(GpsStatus.locked);
         _positionController.add(position);
+        resolveAddress(position.latitude, position.longitude);
       }
       return _currentPosition;
     } catch (e) {

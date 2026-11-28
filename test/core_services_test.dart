@@ -16,6 +16,7 @@ void main() {
       expect(settings.showDateTime, isTrue);
       expect(settings.showCoordinates, isTrue);
       expect(settings.showAltitude, isTrue);
+      expect(settings.showAddress, isTrue);
       expect(settings.watermarkPosition, WatermarkPosition.bottomLeft);
     });
 
@@ -91,6 +92,7 @@ void main() {
       final stampedBytes = await service.applyWatermarkToBytes(
         imageBytes: rawJpeg,
         settings: settings,
+        address: '123 Đường Lê Lợi, Quận 1, TP. Hồ Chí Minh',
         timestamp: DateTime(2026, 11, 28, 12, 0, 0),
       );
 

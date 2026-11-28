@@ -30,6 +30,7 @@ class SettingsModel {
   final bool showDateTime;
   final bool showCoordinates;
   final bool showAltitude;
+  final bool showAddress;
   final WatermarkPosition watermarkPosition;
 
   const SettingsModel({
@@ -38,6 +39,7 @@ class SettingsModel {
     this.showDateTime = true,
     this.showCoordinates = true,
     this.showAltitude = true,
+    this.showAddress = true,
     this.watermarkPosition = WatermarkPosition.bottomLeft,
   });
 
@@ -46,6 +48,7 @@ class SettingsModel {
   static const String _keyShowDateTime = 'fulook_show_date_time';
   static const String _keyShowCoordinates = 'fulook_show_coordinates';
   static const String _keyShowAltitude = 'fulook_show_altitude';
+  static const String _keyShowAddress = 'fulook_show_address';
   static const String _keyWatermarkPosition = 'fulook_watermark_position';
 
   SettingsModel copyWith({
@@ -54,6 +57,7 @@ class SettingsModel {
     bool? showDateTime,
     bool? showCoordinates,
     bool? showAltitude,
+    bool? showAddress,
     WatermarkPosition? watermarkPosition,
   }) {
     return SettingsModel(
@@ -62,6 +66,7 @@ class SettingsModel {
       showDateTime: showDateTime ?? this.showDateTime,
       showCoordinates: showCoordinates ?? this.showCoordinates,
       showAltitude: showAltitude ?? this.showAltitude,
+      showAddress: showAddress ?? this.showAddress,
       watermarkPosition: watermarkPosition ?? this.watermarkPosition,
     );
   }
@@ -73,6 +78,7 @@ class SettingsModel {
       'showDateTime': showDateTime,
       'showCoordinates': showCoordinates,
       'showAltitude': showAltitude,
+      'showAddress': showAddress,
       'watermarkPosition': watermarkPosition.name,
     };
   }
@@ -84,6 +90,7 @@ class SettingsModel {
       showDateTime: map['showDateTime'] as bool? ?? true,
       showCoordinates: map['showCoordinates'] as bool? ?? true,
       showAltitude: map['showAltitude'] as bool? ?? true,
+      showAddress: map['showAddress'] as bool? ?? true,
       watermarkPosition: WatermarkPosition.values.firstWhere(
         (e) => e.name == map['watermarkPosition'],
         orElse: () => WatermarkPosition.bottomLeft,
@@ -112,6 +119,7 @@ class SettingsModel {
         showDateTime: prefs.getBool(_keyShowDateTime) ?? true,
         showCoordinates: prefs.getBool(_keyShowCoordinates) ?? true,
         showAltitude: prefs.getBool(_keyShowAltitude) ?? true,
+        showAddress: prefs.getBool(_keyShowAddress) ?? true,
         watermarkPosition: position,
       );
     } catch (_) {
@@ -128,6 +136,7 @@ class SettingsModel {
       await prefs.setBool(_keyShowDateTime, showDateTime);
       await prefs.setBool(_keyShowCoordinates, showCoordinates);
       await prefs.setBool(_keyShowAltitude, showAltitude);
+      await prefs.setBool(_keyShowAddress, showAddress);
       await prefs.setString(_keyWatermarkPosition, watermarkPosition.name);
     } catch (_) {}
   }
@@ -142,6 +151,7 @@ class SettingsModel {
           showDateTime == other.showDateTime &&
           showCoordinates == other.showCoordinates &&
           showAltitude == other.showAltitude &&
+          showAddress == other.showAddress &&
           watermarkPosition == other.watermarkPosition;
 
   @override
@@ -151,6 +161,7 @@ class SettingsModel {
       showDateTime.hashCode ^
       showCoordinates.hashCode ^
       showAltitude.hashCode ^
+      showAddress.hashCode ^
       watermarkPosition.hashCode;
 }
 
@@ -183,6 +194,7 @@ class SettingsController extends ChangeNotifier {
     bool? showDateTime,
     bool? showCoordinates,
     bool? showAltitude,
+    bool? showAddress,
     WatermarkPosition? watermarkPosition,
   }) async {
     final updated = _settings.copyWith(
@@ -191,6 +203,7 @@ class SettingsController extends ChangeNotifier {
       showDateTime: showDateTime,
       showCoordinates: showCoordinates,
       showAltitude: showAltitude,
+      showAddress: showAddress,
       watermarkPosition: watermarkPosition,
     );
     await update(updated);

@@ -61,8 +61,16 @@ class _CameraScreenState extends State<CameraScreen>
   // Location service listener
   StreamSubscription<GpsStatus>? _gpsStatusSub;
   StreamSubscription<Position>? _positionSub;
+  StreamSubscription<String?>? _addressSub;
   GpsStatus _gpsStatus = GpsStatus.searching;
   Position? _currentPosition;
+  String? _currentAddress;
+
+  // Zoom controls
+  double _currentZoomLevel = 1.0;
+  double _minZoomLevel = 1.0;
+  double _maxZoomLevel = 1.0;
+  double _baseScale = 1.0;
 
   @override
   void initState() {
@@ -119,10 +127,11 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   void _initServices() {
-    // Listen to GPS status
+    // Listen to GPS status and address
     final locService = LocationService.instance;
     _gpsStatus = locService.gpsStatus;
     _currentPosition = locService.currentPosition;
+    _currentAddress = locService.currentAddress;
 
     _gpsStatusSub = locService.statusStream.listen((status) {
       if (mounted) {
@@ -133,6 +142,12 @@ class _CameraScreenState extends State<CameraScreen>
     _positionSub = locService.positionStream.listen((pos) {
       if (mounted) {
         setState(() => _currentPosition = pos);
+      }
+    });
+
+    _addressSub = locService.addressStream.listen((addr) {
+      if (mounted) {
+        setState(() => _currentAddress = addr);
       }
     });
 
@@ -216,6 +231,11 @@ class _CameraScreenState extends State<CameraScreen>
       await newController.initialize();
       // Apply preferred flash mode
       await newController.setFlashMode(_currentFlashMode);
+      final minZ = await newController.getMinZoomLevel();
+      final maxZ = (await newController.getMaxZoomLevel()).clamp(1.0, 8.0);
+      _minZoomLevel = minZ;
+      _maxZoomLevel = maxZ;
+      _currentZoomLevel = 1.0;
 
       if (mounted) {
         setState(() {
@@ -263,6 +283,7 @@ class _CameraScreenState extends State<CameraScreen>
     _clockTimer?.cancel();
     _gpsStatusSub?.cancel();
     _positionSub?.cancel();
+    _addressSub?.cancel();
     _focusAnimController.dispose();
     _shutterFlashAnimController.dispose();
     _switchAnimController.dispose();
@@ -334,6 +355,22 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  void _handleScaleStart(ScaleStartDetails details) {
+    _baseScale = _currentZoomLevel;
+  }
+
+  Future<void> _handleScaleUpdate(ScaleUpdateDetails details) async {
+    if (_controller == null || !_isCameraInitialized) return;
+    final newZoom = (_baseScale * details.scale).clamp(_minZoomLevel, _maxZoomLevel);
+    if ((newZoom - _currentZoomLevel).abs() > 0.05) {
+      _currentZoomLevel = newZoom;
+      try {
+        await _controller!.setZoomLevel(_currentZoomLevel);
+        if (mounted) setState(() {});
+      } catch (_) {}
+    }
+  }
+
   /// Main shutter capture routine:
   /// Captures photo -> gets GPS fix -> applies watermark -> saves to album -> updates thumbnail
   Future<void> _capturePhoto() async {
@@ -364,6 +401,7 @@ class _CameraScreenState extends State<CameraScreen>
         imagePath: rawFile.path,
         settings: settings,
         position: position,
+        address: _currentAddress ?? LocationService.instance.currentAddress,
         timestamp: DateTime.now(),
       );
 
@@ -480,6 +518,8 @@ class _CameraScreenState extends State<CameraScreen>
 
     return GestureDetector(
       onTapUp: (details) => _handleViewfinderTap(details, constraints),
+      onScaleStart: _handleScaleStart,
+      onScaleUpdate: _handleScaleUpdate,
       behavior: HitTestBehavior.opaque,
       child: Center(
         child: ClipRect(
@@ -612,6 +652,12 @@ class _CameraScreenState extends State<CameraScreen>
     }
     if (settings.showAltitude) {
       lines.add(LocationService.formatAltitude(_currentPosition));
+    }
+    if (settings.showAddress) {
+      final addr = _currentAddress ?? LocationService.instance.currentAddress;
+      if (addr != null && addr.trim().isNotEmpty) {
+        lines.add(addr.trim());
+      }
     }
 
     if (lines.isEmpty) return const SizedBox.shrink();

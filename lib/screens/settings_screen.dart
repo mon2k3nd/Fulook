@@ -45,6 +45,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     bool? showDateTime,
     bool? showCoordinates,
     bool? showAltitude,
+    bool? showAddress,
     WatermarkPosition? watermarkPosition,
   }) {
     HapticFeedback.selectionClick();
@@ -54,6 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       showDateTime: showDateTime,
       showCoordinates: showCoordinates,
       showAltitude: showAltitude,
+      showAddress: showAddress,
       watermarkPosition: watermarkPosition,
     );
   }
@@ -172,7 +174,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final hasAnyOverlay = settings.showAppName ||
         settings.showDateTime ||
         settings.showCoordinates ||
-        settings.showAltitude;
+        settings.showAltitude ||
+        settings.showAddress;
 
     return Container(
       height: 170,
@@ -292,6 +295,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             Text(
                               sampleAltitude,
                               style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                letterSpacing: 0.4,
+                                shadows: [
+                                  Shadow(
+                                    offset: Offset(1, 1),
+                                    blurRadius: 2,
+                                    color: Colors.black87,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (settings.showAddress)
+                            const Text(
+                              '123 Đ. Nguyễn Huệ, Q. 1, TP. HCM',
+                              style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w500,
@@ -530,6 +550,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: Icons.height_rounded,
             onChanged: (val) {
               _updateSettings(showAltitude: val);
+            },
+          ),
+          _buildDivider(),
+
+          // Address Switch Tile
+          _buildSwitchTile(
+            title: 'Đóng dấu Địa chỉ (Address)',
+            subtitle: 'Số nhà, Tên đường, Phường/Xã, Quận/Huyện, Tỉnh',
+            value: settings.showAddress,
+            icon: Icons.location_on_outlined,
+            onChanged: (val) {
+              _updateSettings(showAddress: val);
             },
           ),
         ],

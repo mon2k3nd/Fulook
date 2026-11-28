@@ -21,6 +21,7 @@ class WatermarkService {
     required String imagePath,
     required SettingsModel settings,
     Position? position,
+    String? address,
     DateTime? timestamp,
   }) async {
     final bytes = await File(imagePath).readAsBytes();
@@ -28,6 +29,7 @@ class WatermarkService {
       imageBytes: bytes,
       settings: settings,
       position: position,
+      address: address,
       timestamp: timestamp,
     );
 
@@ -41,12 +43,14 @@ class WatermarkService {
     required Uint8List imageBytes,
     required SettingsModel settings,
     Position? position,
+    String? address,
     DateTime? timestamp,
   }) async {
     return compute(_stampImageIsolate, _WatermarkJob(
       imageBytes: imageBytes,
       settings: settings,
       position: position != null ? _PositionDto.fromPosition(position) : null,
+      address: address,
       timestamp: timestamp ?? DateTime.now(),
     ));
   }
@@ -77,14 +81,67 @@ class _WatermarkJob {
   final Uint8List imageBytes;
   final SettingsModel settings;
   final _PositionDto? position;
+  final String? address;
   final DateTime timestamp;
 
   _WatermarkJob({
     required this.imageBytes,
     required this.settings,
     required this.position,
+    this.address,
     required this.timestamp,
   });
+}
+
+/// Strip Vietnamese accents for clean, infallible rendering with bitmap fonts.
+String _normalizeVietnamese(String str) {
+  const vietnameseMap = {
+    'a': 'áàảãạăắằẳẵặâấầẩẫậ',
+    'A': 'ÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬ',
+    'd': 'đ',
+    'D': 'Đ',
+    'e': 'éèẻẽẹêếềểễệ',
+    'E': 'ÉÈẺẼẸÊẾỀỂỄỆ',
+    'i': 'íìỉĩị',
+    'I': 'ÍÌỈĨỊ',
+    'o': 'óòỏõọôốồổỗộơớờởỡợ',
+    'O': 'ÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢ',
+    'u': 'úùủũụưứừửữự',
+    'U': 'ÚÙỦŨỤƯỨỪỬỮỰ',
+    'y': 'ýỳỷỹỵ',
+    'Y': 'ÝỲỶỸỴ',
+  };
+  String result = str;
+  vietnameseMap.forEach((replacement, chars) {
+    for (int i = 0; i < chars.length; i++) {
+      result = result.replaceAll(chars[i], replacement);
+    }
+  });
+  return result;
+}
+
+List<String> _wrapText(String text, int maxChars) {
+  if (text.length <= maxChars) return [text];
+  final words = text.split(' ');
+  final result = <String>[];
+  var currentLine = StringBuffer();
+
+  for (final word in words) {
+    if (currentLine.length + word.length + 1 > maxChars) {
+      if (currentLine.isNotEmpty) {
+        result.add(currentLine.toString());
+        currentLine = StringBuffer();
+      }
+    }
+    if (currentLine.isNotEmpty) {
+      currentLine.write(' ');
+    }
+    currentLine.write(word);
+  }
+  if (currentLine.isNotEmpty) {
+    result.add(currentLine.toString());
+  }
+  return result;
 }
 
 /// Top-level isolate function for background pixel manipulation.
@@ -130,6 +187,12 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
       final alt = LocationService.formatAltitudeFromNum(job.position!.altitude);
       lines.add(alt);
     }
+  }
+
+  // 5. Accurate Address
+  if (settings.showAddress && job.address != null && job.address!.trim().isNotEmpty) {
+    final cleanAddr = _normalizeVietnamese(job.address!.trim());
+    lines.addAll(_wrapText(cleanAddr, 42));
   }
 
   if (lines.isEmpty) {
