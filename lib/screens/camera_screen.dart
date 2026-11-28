@@ -83,6 +83,8 @@ class _CameraScreenState extends State<CameraScreen>
   double _minZoomLevel = 1.0;
   double _maxZoomLevel = 1.0;
   double _baseScale = 1.0;
+  bool _showZoomIndicator = false;
+  Timer? _zoomIndicatorTimer;
 
   // Self-timer countdown state
   int _countdownRemaining = 0;
@@ -272,10 +274,11 @@ class _CameraScreenState extends State<CameraScreen>
       // Apply preferred flash mode
       await newController.setFlashMode(_currentFlashMode);
       final minZ = await newController.getMinZoomLevel();
-      final maxZ = (await newController.getMaxZoomLevel()).clamp(1.0, 8.0);
+      final maxZ = await newController.getMaxZoomLevel();
       _minZoomLevel = minZ;
-      _maxZoomLevel = maxZ;
-      _currentZoomLevel = 1.0;
+      // Full hardware zoom range: do not clamp maxZ to 8.0
+      _maxZoomLevel = maxZ > minZ ? maxZ : minZ;
+      _currentZoomLevel = 1.0.clamp(_minZoomLevel, _maxZoomLevel);
 
       if (mounted) {
         setState(() {
@@ -323,6 +326,7 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _zoomIndicatorTimer?.cancel();
     _recordingTimer?.cancel();
     _recordingPulseAnimController.dispose();
     _clockTimer?.cancel();
@@ -408,13 +412,62 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _handleScaleUpdate(ScaleUpdateDetails details) async {
     if (_controller == null || !_isCameraInitialized) return;
     final newZoom = (_baseScale * details.scale).clamp(_minZoomLevel, _maxZoomLevel);
-    if ((newZoom - _currentZoomLevel).abs() > 0.05) {
-      _currentZoomLevel = newZoom;
-      try {
-        await _controller!.setZoomLevel(_currentZoomLevel);
-        if (mounted) setState(() {});
-      } catch (_) {}
+    if ((newZoom - _currentZoomLevel).abs() > 0.02) {
+      _onZoomChanged(newZoom);
     }
+  }
+
+  /// Smoothly apply zoom level change and display live zoom indicator
+  Future<void> _onZoomChanged(double newZoom) async {
+    if (_controller == null || !_isCameraInitialized) return;
+
+    final clampedZoom = newZoom.clamp(_minZoomLevel, _maxZoomLevel);
+    _currentZoomLevel = clampedZoom;
+
+    try {
+      await _controller!.setZoomLevel(_currentZoomLevel);
+    } catch (e) {
+      debugPrint('Error setting zoom level: $e');
+    }
+
+    _zoomIndicatorTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _showZoomIndicator = true;
+      });
+    }
+
+    _zoomIndicatorTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) {
+        setState(() {
+          _showZoomIndicator = false;
+        });
+      }
+    });
+  }
+
+  /// Dynamically compute available quick zoom levels based on device hardware capabilities
+  List<double> _getAvailableZoomLevels() {
+    final levels = <double>[];
+
+    // Ultra-wide camera support (< 0.9x)
+    if (_minZoomLevel < 0.9) {
+      if (_minZoomLevel <= 0.6) {
+        levels.add(_minZoomLevel < 0.55 ? 0.5 : 0.6);
+      } else {
+        levels.add(double.parse(_minZoomLevel.toStringAsFixed(1)));
+      }
+    }
+
+    // Standard 1x zoom is always included
+    levels.add(1.0);
+
+    // Higher zoom steps based on device max zoom capability
+    if (_maxZoomLevel >= 2.0) levels.add(2.0);
+    if (_maxZoomLevel >= 5.0) levels.add(5.0);
+    if (_maxZoomLevel >= 10.0) levels.add(10.0);
+
+    return levels;
   }
 
   /// Tap shutter button: checks timer first or shoots photo / toggles video recording
@@ -680,7 +733,10 @@ class _CameraScreenState extends State<CameraScreen>
                   // 5. Top Minimalist HUD (Flash toggle, GPS indicator, Settings button)
                   _buildTopHud(),
 
-                  // 6. Bottom Control Bar (Thumbnail, Shutter Button, Switch Camera)
+                  // 6. Live Pinch-to-Zoom Indicator Overlay
+                  _buildLiveZoomIndicatorOverlay(),
+
+                  // 7. Bottom Control Bar (Zoom Pills, Mode Slider, Shutter, Switch Camera)
                   _buildBottomControlBar(),
 
                   // 7. Mechanical Shutter Blink Flash Overlay
@@ -1389,7 +1445,7 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  /// Bottom flagship control bar: Mode Slider, Thumbnail, Shutter Button, Switch Camera
+  /// Bottom flagship control bar: Zoom Pills, Mode Slider, Thumbnail, Shutter Button, Switch Camera
   Widget _buildBottomControlBar() {
     return Positioned(
       bottom: 0,
@@ -1398,7 +1454,7 @@ class _CameraScreenState extends State<CameraScreen>
       child: Container(
         padding: EdgeInsets.only(
           bottom: MediaQuery.of(context).padding.bottom + 16,
-          top: 16,
+          top: 12,
           left: 36,
           right: 36,
         ),
@@ -1415,6 +1471,10 @@ class _CameraScreenState extends State<CameraScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // Floating Flagship Quick-Zoom Pills
+            _buildQuickZoomPills(),
+            const SizedBox(height: 12),
+
             // Mode selector: ẢNH | VIDEO
             _buildModeSelector(),
             const SizedBox(height: 18),
@@ -1435,6 +1495,113 @@ class _CameraScreenState extends State<CameraScreen>
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Floating Flagship Quick-Zoom Pills (e.g. 0.5x, 1x, 2x, 5x, 10x)
+  Widget _buildQuickZoomPills() {
+    final levels = _getAvailableZoomLevels();
+    if (levels.length <= 1) return const SizedBox.shrink();
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.40),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.10),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: levels.map((zoom) {
+          final isSelected = (_currentZoomLevel - zoom).abs() < 0.2;
+          final label = zoom < 1.0
+              ? '${zoom.toStringAsFixed(1)}x'
+              : (zoom % 1 == 0 ? '${zoom.toInt()}x' : '${zoom.toStringAsFixed(1)}x');
+
+          return GestureDetector(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              _onZoomChanged(zoom);
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              width: 36,
+              height: 36,
+              margin: const EdgeInsets.symmetric(horizontal: 2),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: isSelected
+                    ? Colors.white.withValues(alpha: 0.25)
+                    : Colors.transparent,
+                border: Border.all(
+                  color: isSelected
+                      ? const Color(0xFFFFD600)
+                      : Colors.transparent,
+                  width: 1.2,
+                ),
+              ),
+              child: Center(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: isSelected ? Colors.white : Colors.white70,
+                    fontSize: 12,
+                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  /// Sleek floating live zoom indicator pill (e.g. 1.8x, 3.4x) fading out after 1.5s
+  Widget _buildLiveZoomIndicatorOverlay() {
+    return Positioned(
+      bottom: 220, // Centered just above quick zoom pills & bottom controls
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 250),
+          opacity: _showZoomIndicator ? 1.0 : 0.0,
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.70),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: const Color(0xFFFFD600).withValues(alpha: 0.5),
+                  width: 1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.4),
+                    blurRadius: 10,
+                  ),
+                ],
+              ),
+              child: Text(
+                '${_currentZoomLevel.toStringAsFixed(1)}x',
+                style: const TextStyle(
+                  color: Color(0xFFFFD600),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  fontFamily: 'monospace',
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
