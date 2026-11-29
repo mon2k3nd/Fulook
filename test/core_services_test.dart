@@ -76,7 +76,7 @@ void main() {
 
     test('formats altitude correctly', () {
       final formatted = LocationService.formatAltitudeFromNum(15.4);
-      expect(formatted, 'Cao do: 15m');
+      expect(formatted, '15m');
     });
 
     test('formats heading and accuracy correctly', () {
@@ -88,7 +88,7 @@ void main() {
       expect(accuracy, '±3m');
 
       final highInaccuracy = LocationService.formatAccuracy(50000.0);
-      expect(highInaccuracy, 'Sai số: >1km');
+      expect(highInaccuracy, '>1km');
     });
   });
 

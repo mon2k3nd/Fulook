@@ -205,7 +205,7 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
   if (settings.showAltitude) {
     if (job.position != null) {
       final alt = LocationService.formatAltitudeFromNum(job.position!.altitude);
-      lines.add(alt);
+      lines.add('Cao do: $alt');
     }
   }
 
@@ -309,32 +309,40 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
   if (startX < margin + paddingX) startX = margin + paddingX;
   if (startY < margin + paddingY) startY = margin + paddingY;
 
+  // Ensure startX does not cause text to clip past the right border
+  final maxAllowedStartX = imgWidth - margin - maxLineWidth - paddingX;
+  if (startX > maxAllowedStartX && maxAllowedStartX >= margin + paddingX) {
+    startX = maxAllowedStartX;
+  }
+
   final cardX1 = (startX - paddingX).clamp(0, imgWidth - 1);
   final cardY1 = (startY - paddingY).clamp(0, imgHeight - 1);
   final cardX2 = (startX + maxLineWidth + paddingX).clamp(0, imgWidth - 1);
   final cardY2 = (startY + totalBlockHeight + paddingY).clamp(0, imgHeight - 1);
 
-  // Draw semi-transparent dark rounded container (#0D131D with opacity ~170)
-  img.fillRect(
-    image,
-    x1: cardX1,
-    y1: cardY1,
-    x2: cardX2,
-    y2: cardY2,
-    color: img.ColorRgba8(13, 19, 29, 170),
-    radius: cardRadius,
-  );
+  if (cardX2 > cardX1 && cardY2 > cardY1) {
+    // Draw semi-transparent dark rounded container (#0D131D with opacity ~170)
+    img.fillRect(
+      image,
+      x1: cardX1,
+      y1: cardY1,
+      x2: cardX2,
+      y2: cardY2,
+      color: img.ColorRgba8(13, 19, 29, 170),
+      radius: cardRadius,
+    );
 
-  // Draw subtle card border (#243248 with opacity ~190)
-  img.drawRect(
-    image,
-    x1: cardX1,
-    y1: cardY1,
-    x2: cardX2,
-    y2: cardY2,
-    color: img.ColorRgba8(36, 50, 72, 190),
-    radius: cardRadius,
-  );
+    // Draw subtle card border (#243248 with opacity ~190)
+    img.drawRect(
+      image,
+      x1: cardX1,
+      y1: cardY1,
+      x2: cardX2,
+      y2: cardY2,
+      color: img.ColorRgba8(36, 50, 72, 190),
+      radius: cardRadius,
+    );
+  }
 
   // Crisp white foreground and soft black shadow
   final shadowColor = img.ColorRgba8(0, 0, 0, 160);

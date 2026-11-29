@@ -325,16 +325,11 @@ class _CameraScreenState extends State<CameraScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final controller = _controller;
-    if (controller == null || !controller.value.isInitialized) return;
-
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _handleAppPaused();
     } else if (state == AppLifecycleState.resumed) {
-      if (_cameras.isNotEmpty) {
-        _setupCameraController(_cameras[_selectedCameraIndex]);
-      }
+      _handleAppResumed();
     }
   }
 
@@ -347,11 +342,39 @@ class _CameraScreenState extends State<CameraScreen>
         debugPrint('Error safely stopping video on app pause: $e');
       }
     }
-    _controller?.dispose();
+    final prevController = _controller;
+    _controller = null;
+    await prevController?.dispose();
     if (mounted) {
       setState(() {
         _isCameraInitialized = false;
       });
+    }
+  }
+
+  /// Safely handle app resume: re-check camera & location permissions and re-initialize camera
+  Future<void> _handleAppResumed() async {
+    // 1. Re-check location permission in background
+    LocationService.instance.checkAndRequestPermission();
+
+    // 2. If camera was not initialized (e.g. permission was previously denied or controller was disposed)
+    if (!_isCameraInitialized || _controller == null) {
+      final camStatus = await Permission.camera.status;
+      if (camStatus.isGranted) {
+        if (mounted) {
+          setState(() {
+            _cameraErrorMessage = null;
+          });
+        }
+        if (_cameras.isNotEmpty) {
+          await _setupCameraController(_cameras[_selectedCameraIndex]);
+        } else {
+          await _initCameras();
+        }
+      }
+    } else if (_cameras.isNotEmpty) {
+      // Re-setup camera controller to resume preview stream
+      await _setupCameraController(_cameras[_selectedCameraIndex]);
     }
   }
 
@@ -903,10 +926,17 @@ class _CameraScreenState extends State<CameraScreen>
                         width: double.infinity,
                         child: ElevatedButton(
                           onPressed: () async {
+                            final currentStatus = await Permission.camera.status;
+                            if (currentStatus.isPermanentlyDenied) {
+                              await openAppSettings();
+                              return;
+                            }
                             setState(() => _cameraErrorMessage = null);
                             final status = await Permission.camera.request();
                             if (status.isGranted) {
                               _initCameras();
+                            } else if (status.isPermanentlyDenied) {
+                              await openAppSettings();
                             } else {
                               if (mounted) {
                                 setState(() {
@@ -1036,14 +1066,17 @@ class _CameraScreenState extends State<CameraScreen>
         break;
     }
 
+    final topInset = MediaQuery.of(context).padding.top + 60;
+    final bottomInset = MediaQuery.of(context).padding.bottom + 215;
+
     return Positioned.fill(
       child: IgnorePointer(
         child: Padding(
-          padding: const EdgeInsets.only(
+          padding: EdgeInsets.only(
             left: 16,
             right: 16,
-            top: 72,
-            bottom: 180,
+            top: topInset,
+            bottom: bottomInset,
           ),
           child: Align(
             alignment: alignment,
@@ -1672,25 +1705,33 @@ class _CameraScreenState extends State<CameraScreen>
     String statusText;
     bool isGlowing = false;
 
-    switch (_gpsStatus) {
-      case GpsStatus.locked:
-        dotColor = const Color(0xFF34C759); // Apple-style emerald green
-        statusText = 'ĐÃ KHÓA GPS';
-        isGlowing = true;
-        break;
-      case GpsStatus.searching:
-        dotColor = const Color(0xFFFFB300); // Amber searching
-        statusText = 'TÌM TỌA ĐỘ';
-        isGlowing = true;
-        break;
-      case GpsStatus.disabled:
-        dotColor = const Color(0xFFE53935);
-        statusText = 'TẮT ĐỊNH VỊ';
-        break;
-      case GpsStatus.denied:
-        dotColor = const Color(0xFF757575);
-        statusText = 'CHƯA CẤP QUYỀN';
-        break;
+    // Strict lock verification: accuracy must be <= 100m to prevent showing "ĐÃ KHÓA GPS" on coarse fixes
+    final bool isAccurateLock = _gpsStatus == GpsStatus.locked &&
+        _currentPosition != null &&
+        _currentPosition!.accuracy > 0 &&
+        _currentPosition!.accuracy <= 100;
+
+    if (isAccurateLock) {
+      dotColor = const Color(0xFF34C759); // Apple-style emerald green
+      statusText = 'ĐÃ KHÓA GPS';
+      isGlowing = true;
+    } else {
+      switch (_gpsStatus) {
+        case GpsStatus.locked:
+        case GpsStatus.searching:
+          dotColor = const Color(0xFFFFB300); // Amber searching
+          statusText = 'TÌM TỌA ĐỘ';
+          isGlowing = true;
+          break;
+        case GpsStatus.disabled:
+          dotColor = const Color(0xFFE53935);
+          statusText = 'TẮT ĐỊNH VỊ';
+          break;
+        case GpsStatus.denied:
+          dotColor = const Color(0xFF757575);
+          statusText = 'CHƯA CẤP QUYỀN';
+          break;
+      }
     }
 
     return GestureDetector(
@@ -1979,6 +2020,10 @@ class _CameraScreenState extends State<CameraScreen>
           setState(() {
             _cameraMode = mode;
           });
+          if (mode == CameraMode.video) {
+            // Proactively request microphone permission on mode switch so video starts instantly
+            Permission.microphone.request();
+          }
         }
       },
       child: AnimatedContainer(

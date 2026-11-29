@@ -309,15 +309,15 @@ class LocationService {
     return '$latStr° $latDir, $lonStr° $lonDir';
   }
 
-  /// Format altitude cleanly, e.g. "Cao do: 15m".
+  /// Format altitude cleanly, e.g. "15m" or "--".
   static String formatAltitude(Position? position) {
-    if (position == null) return 'Cao do: --';
+    if (position == null) return '--';
     return formatAltitudeFromNum(position.altitude);
   }
 
-  /// Format raw altitude number.
+  /// Format raw altitude number, e.g. "15m".
   static String formatAltitudeFromNum(double altitude) {
-    return 'Cao do: ${altitude.round()}m';
+    return '${altitude.round()}m';
   }
 
   /// Format compass heading / direction, e.g. "124° SE (Dong Nam)".
@@ -345,10 +345,10 @@ class LocationService {
     return '$deg° $dir';
   }
 
-  /// Format GPS fix accuracy, e.g. "±3m" or "Sai số: >1km".
+  /// Format GPS fix accuracy, e.g. "±3m" or ">1km".
   static String formatAccuracy(double? accuracy) {
     if (accuracy == null || accuracy <= 0) return '';
-    if (accuracy >= 1000) return 'Sai số: >1km';
+    if (accuracy >= 1000) return '>1km';
     return '±${accuracy.round()}m';
   }
 

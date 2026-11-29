@@ -5,15 +5,15 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Fulook needs camera access to capture photos.</string>
+	<string>Fulook cần quyền truy cập máy ảnh để chụp ảnh và quay video khảo sát.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Fulook can quyen microphone de thu am thanh khi quay video.</string>
+	<string>Fulook cần quyền truy cập micro để thu âm thanh khi quay video khảo sát.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Fulook needs your location to stamp GPS coordinates on your photos.</string>
+	<string>Fulook cần vị trí của bạn để đóng dấu tọa độ GPS chính xác vào ảnh và video.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Fulook needs access to your photo library to view and save captured photos.</string>
+	<string>Fulook cần quyền truy cập thư viện để xem và quản lý ảnh khảo sát đã lưu.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Fulook needs permission to save stamped photos to your photo library.</string>
+	<string>Fulook cần quyền lưu ảnh và video khảo sát đã đóng dấu vào thư viện thiết bị.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
