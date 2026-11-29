@@ -117,6 +117,7 @@ class _CameraScreenState extends State<CameraScreen>
     _shutterFlashAnimController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 180),
+      value: 1.0, // Resting state is 1.0 (opacity 0.0, completely transparent)
     );
     _shutterFlashOpacityAnim = Tween<double>(begin: 0.85, end: 0.0).animate(
       CurvedAnimation(
@@ -258,9 +259,8 @@ class _CameraScreenState extends State<CameraScreen>
 
     CameraController newController = CameraController(
       cameraDescription,
-      ResolutionPreset.veryHigh,
+      ResolutionPreset.max,
       enableAudio: true,
-      imageFormatGroup: ImageFormatGroup.jpeg,
     );
 
     try {
@@ -271,15 +271,26 @@ class _CameraScreenState extends State<CameraScreen>
         await newController.dispose();
         newController = CameraController(
           cameraDescription,
-          ResolutionPreset.veryHigh,
+          ResolutionPreset.high,
           enableAudio: false,
-          imageFormatGroup: ImageFormatGroup.jpeg,
         );
         await newController.initialize();
       } catch (fallbackError) {
         debugPrint('Fallback camera initialize failed: $fallbackError');
         rethrow;
       }
+    }
+
+    // Enable continuous hardware autofocus and autoexposure immediately
+    try {
+      await newController.setFocusMode(FocusMode.auto);
+    } catch (focusError) {
+      debugPrint('setFocusMode auto error: $focusError');
+    }
+    try {
+      await newController.setExposureMode(ExposureMode.auto);
+    } catch (exposureError) {
+      debugPrint('setExposureMode auto error: $exposureError');
     }
 
     try {
@@ -458,7 +469,13 @@ class _CameraScreenState extends State<CameraScreen>
     _focusAnimController.forward(from: 0.0);
 
     try {
+      try {
+        await _controller!.setFocusMode(FocusMode.auto);
+      } catch (_) {}
       await _controller!.setFocusPoint(Offset(x, y));
+      try {
+        await _controller!.setExposureMode(ExposureMode.auto);
+      } catch (_) {}
       await _controller!.setExposurePoint(Offset(x, y));
     } catch (e) {
       debugPrint('Tap to focus error: $e');
@@ -828,7 +845,7 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  /// Responsive live camera viewfinder with letterboxed/aspect-fitted layout
+  /// Responsive live camera viewfinder with immersive full-screen cover layout
   Widget _buildCameraViewfinder(BoxConstraints constraints) {
     if (!_isCameraInitialized || _controller == null) {
       return const Center(
@@ -840,17 +857,22 @@ class _CameraScreenState extends State<CameraScreen>
     }
 
     final controller = _controller!;
-    final previewRatio = controller.value.aspectRatio;
 
     return GestureDetector(
       onTapUp: (details) => _handleViewfinderTap(details, constraints),
       onScaleStart: _handleScaleStart,
       onScaleUpdate: _handleScaleUpdate,
       behavior: HitTestBehavior.opaque,
-      child: Center(
-        child: ClipRect(
-          child: AspectRatio(
-            aspectRatio: 1 / previewRatio,
+      child: SizedBox.expand(
+        child: FittedBox(
+          fit: BoxFit.cover,
+          child: SizedBox(
+            width: controller.value.previewSize != null
+                ? controller.value.previewSize!.height
+                : constraints.maxWidth,
+            height: controller.value.previewSize != null
+                ? controller.value.previewSize!.width
+                : constraints.maxHeight,
             child: CameraPreview(controller),
           ),
         ),
@@ -2237,15 +2259,16 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  /// Mechanical shutter blink flash overlay
+  /// Mechanical shutter blink flash overlay (only renders during active shutter press)
   Widget _buildShutterFlashOverlay() {
     return Positioned.fill(
       child: IgnorePointer(
         child: AnimatedBuilder(
           animation: _shutterFlashAnimController,
           builder: (context, child) {
+            if (!_shutterFlashAnimController.isAnimating) return const SizedBox.shrink();
             final opacity = _shutterFlashOpacityAnim.value;
-            if (opacity <= 0.0) return const SizedBox.shrink();
+            if (opacity <= 0.01) return const SizedBox.shrink();
             return Container(
               color: Colors.white.withValues(alpha: opacity),
             );

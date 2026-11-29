@@ -113,7 +113,21 @@ class LocationService {
       },
     );
 
-    // Also fetch current or last known position immediately
+    // Immediately load last known position so watermark has coordinates in 0ms
+    Geolocator.getLastKnownPosition().then((last) {
+      if (last != null && _currentPosition == null) {
+        _currentPosition = last;
+        if (last.accuracy > 0 && last.accuracy <= 100) {
+          _updateStatus(GpsStatus.locked);
+        } else {
+          _updateStatus(GpsStatus.searching);
+        }
+        _positionController.add(last);
+        resolveAddress(last.latitude, last.longitude);
+      }
+    }).catchError((_) {});
+
+    // Also fetch fresh current position with high accuracy
     getCurrentPosition();
   }
 
