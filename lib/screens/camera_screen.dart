@@ -1068,6 +1068,9 @@ class _CameraScreenState extends State<CameraScreen>
 
     final coordStr = LocationService.formatCoordinates(_currentPosition);
     final altStr = LocationService.formatAltitude(_currentPosition);
+    final headingStr = (_currentPosition != null && _currentPosition!.heading >= 0)
+        ? LocationService.formatHeading(_currentPosition!.heading)
+        : '';
     final accStr = (_currentPosition != null && _currentPosition!.accuracy > 0)
         ? LocationService.formatAccuracy(_currentPosition!.accuracy)
         : '';
@@ -1213,6 +1216,20 @@ class _CameraScreenState extends State<CameraScreen>
                         if (settings.showAltitude && _currentPosition != null) 'Cao độ: $altStr',
                         if (settings.showAccuracy && accStr.isNotEmpty) 'Sai số: $accStr',
                       ].join(' • '),
+                      style: const TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.3,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                  ],
+
+                  // Compass Heading "Hướng: 135° SE (Đông Nam)"
+                  if (settings.showHeading && headingStr.isNotEmpty) ...[
+                    Text(
+                      'Hướng: $headingStr',
                       style: const TextStyle(
                         color: Color(0xFF94A3B8),
                         fontSize: 11.5,
