@@ -908,17 +908,24 @@ class _CameraScreenState extends State<CameraScreen>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Container(
-                        width: 96,
-                        height: 96,
+                        width: 100,
+                        height: 100,
+                        padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B).withValues(alpha: 0.6),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: const Color(0xFF334155), width: 1.5),
+                          color: const Color(0xFF141C28),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(color: const Color(0xFF243248), width: 1.5),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFF2563EB).withValues(alpha: 0.25),
+                              blurRadius: 20,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
-                        child: const Icon(
-                          Icons.photo_camera_rounded,
-                          size: 46,
-                          color: Colors.white,
+                        child: Image.asset(
+                          'assets/images/fulook_icon.png',
+                          fit: BoxFit.contain,
                         ),
                       ),
                       const SizedBox(height: 24),
@@ -1124,18 +1131,16 @@ class _CameraScreenState extends State<CameraScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: crossAlign,
                 children: [
-                  // App Name / Brand indicator if enabled
+                  // App Name / Brand indicator with official Fulook icon
                   if (settings.showAppName && settings.appName.trim().isNotEmpty) ...[
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF2563EB),
-                            shape: BoxShape.circle,
-                          ),
+                        Image.asset(
+                          'assets/images/fulook_icon.png',
+                          width: 14,
+                          height: 14,
+                          fit: BoxFit.contain,
                         ),
                         const SizedBox(width: 6),
                         Text(

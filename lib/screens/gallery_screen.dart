@@ -453,17 +453,23 @@ class _GalleryScreenState extends State<GalleryScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              width: 76,
-              height: 76,
+              width: 80,
+              height: 80,
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: const Color(0xFF141C28),
-                border: Border.all(color: const Color(0xFF1E293B), width: 1.5),
+                border: Border.all(color: const Color(0xFF243248), width: 1.5),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.35),
+                    blurRadius: 16,
+                  ),
+                ],
               ),
-              child: const Icon(
-                Icons.photo_library_outlined,
-                color: Color(0xFF94A3B8),
-                size: 34,
+              child: Image.asset(
+                'assets/images/fulook_icon.png',
+                fit: BoxFit.contain,
               ),
             ),
             const SizedBox(height: 20),

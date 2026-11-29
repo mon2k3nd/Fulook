@@ -190,7 +190,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _buildPrivacyCard(),
           const SizedBox(height: 24),
 
-          // 7. Khôi phục mặc định
+          // 7. THÔNG TIN ỨNG DỤNG
+          _buildSectionHeader('THÔNG TIN ỨNG DỤNG'),
+          const SizedBox(height: 8),
+          _buildAppBrandCard(),
+          const SizedBox(height: 24),
+
+          // 8. Khôi phục mặc định
           _buildResetButton(),
           const SizedBox(height: 36),
         ],
@@ -1094,6 +1100,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAppBrandCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141C28),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF243248), width: 1),
+      ),
+      child: Column(
+        children: [
+          Image.asset(
+            'assets/images/fulook_full_logo.png',
+            height: 48,
+            fit: BoxFit.contain,
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Máy ảnh khảo sát & Đóng dấu tọa độ GPS',
+            style: TextStyle(
+              color: Color(0xFF94A3B8),
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Phiên bản 1.0.0 • 100% Offline-First • Zero-Server',
+            style: TextStyle(
+              color: Color(0xFF64748B),
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ],
