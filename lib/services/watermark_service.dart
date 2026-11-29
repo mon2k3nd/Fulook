@@ -238,7 +238,7 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
   }
 
   if (lines.isEmpty) {
-    return Uint8List.fromList(img.encodeJpg(image, quality: 95));
+    return Uint8List.fromList(img.encodeJpg(image, quality: 92));
   }
 
   // Select appropriate font size based on image resolution
@@ -361,5 +361,5 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
     img.drawString(image, line, font: font, x: startX, y: y, color: textColor);
   }
 
-  return Uint8List.fromList(img.encodeJpg(image, quality: 95));
+  return Uint8List.fromList(img.encodeJpg(image, quality: 92));
 }

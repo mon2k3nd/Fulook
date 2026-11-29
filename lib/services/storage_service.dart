@@ -35,13 +35,11 @@ class StorageService {
     // Copy stamped photo to permanent app storage
     final savedFile = await imageFile.copy(destinationPath);
 
-    // Save directly to the device native photo album using Gal
-    try {
-      await Gal.putImage(savedFile.path, album: albumName);
-    } catch (e) {
+    // Save directly to the device native photo album asynchronously in background (zero UI blocking)
+    Gal.putImage(savedFile.path, album: albumName).catchError((e) {
       // Graceful fallback: file is preserved in app storage even if Gal permission is missing
       debugPrint('StorageService: Gal.putImage warning (offline save persisted): $e');
-    }
+    });
 
     return savedFile;
   }
@@ -57,13 +55,11 @@ class StorageService {
     // Copy video to permanent app storage
     final savedFile = await videoFile.copy(destinationPath);
 
-    // Save directly to the device native video album using Gal
-    try {
-      await Gal.putVideo(savedFile.path, album: albumName);
-    } catch (e) {
+    // Save directly to the device native video album asynchronously in background (zero UI blocking)
+    Gal.putVideo(savedFile.path, album: albumName).catchError((e) {
       // Graceful fallback: file is preserved in app storage even if Gal permission is missing
       debugPrint('StorageService: Gal.putVideo warning (offline save persisted): $e');
-    }
+    });
 
     return savedFile;
   }

@@ -27,6 +27,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   bool _isLoading = true;
   MediaFilter _selectedFilter = MediaFilter.all;
 
+  final Map<String, DateTime> _photoDateCache = {};
+
   @override
   void initState() {
     super.initState();
@@ -37,9 +39,19 @@ class _GalleryScreenState extends State<GalleryScreen> {
     setState(() => _isLoading = true);
     try {
       final photos = await _storageService.getSavedPhotos();
+      final cache = <String, DateTime>{};
+      for (final p in photos) {
+        try {
+          if (p.existsSync()) {
+            cache[p.path] = p.lastModifiedSync();
+          }
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           _photos = photos;
+          _photoDateCache.clear();
+          _photoDateCache.addAll(cache);
           _isLoading = false;
         });
       }
@@ -48,6 +60,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       if (mounted) {
         setState(() {
           _photos = [];
+          _photoDateCache.clear();
           _isLoading = false;
         });
       }
@@ -74,17 +87,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     final yesterday = today.subtract(const Duration(days: 1));
 
     for (final photo in photos) {
-      DateTime date;
-      try {
-        if (photo.existsSync()) {
-          date = photo.lastModifiedSync();
-        } else {
-          date = now;
-        }
-      } catch (_) {
-        date = now;
-      }
-
+      final date = _photoDateCache[photo.path] ?? now;
       final photoDay = DateTime(date.year, date.month, date.day);
       String label;
       if (photoDay == today) {

@@ -191,12 +191,21 @@ class LocationService {
     _lastResolvedLat = latitude;
     _lastResolvedLng = longitude;
 
+    // Fast offline fallback: if address is null, load cached address immediately in 0ms
+    if (_currentAddress == null) {
+      final quickCached = await _getCachedAddressIfNear(latitude, longitude);
+      if (quickCached != null && _currentAddress == null) {
+        _currentAddress = quickCached;
+        _addressController.add(quickCached);
+      }
+    }
+
     try {
       final geocoding = Geocoding();
       final placemarks = await geocoding.placemarkFromCoordinates(
         latitude,
         longitude,
-      ).timeout(const Duration(seconds: 4));
+      ).timeout(const Duration(milliseconds: 2500));
 
       if (placemarks.isNotEmpty) {
         final p = placemarks.first;

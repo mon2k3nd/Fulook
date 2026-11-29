@@ -721,10 +721,12 @@ class _CameraScreenState extends State<CameraScreen>
       // 1. Take raw picture from camera sensor
       final XFile rawFile = await _controller!.takePicture();
 
-      // 2. Fetch fresh GPS fix (with fallback to last known)
-      final position = await LocationService.instance.getCurrentPosition(
-        timeout: const Duration(seconds: 2),
-      );
+      // 2. Fetch instant GPS fix (use live fix in 0ms, or quick 500ms fallback)
+      final position = _currentPosition ??
+          LocationService.instance.currentPosition ??
+          await LocationService.instance.getCurrentPosition(
+            timeout: const Duration(milliseconds: 500),
+          );
 
       // 3. Apply offline pixel watermark stamping in background isolate
       final settings = SettingsController.instance.settings;
