@@ -107,11 +107,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
   void _openViewer(int initialIndex) async {
     HapticFeedback.selectionClick();
     final filtered = _filteredPhotos;
+    if (filtered.isEmpty) return;
+    final safeIndex = initialIndex.clamp(0, filtered.length - 1);
     final result = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (context) => FullScreenPhotoViewer(
           photos: List.from(filtered),
-          initialIndex: initialIndex,
+          initialIndex: safeIndex,
         ),
       ),
     );
@@ -552,8 +554,10 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
   void initState() {
     super.initState();
     _photos = List.from(widget.photos);
-    _currentIndex = widget.initialIndex;
-    _pageController = PageController(initialPage: widget.initialIndex);
+    _currentIndex = _photos.isEmpty
+        ? 0
+        : widget.initialIndex.clamp(0, _photos.length - 1);
+    _pageController = PageController(initialPage: _currentIndex);
   }
 
   @override
