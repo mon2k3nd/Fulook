@@ -296,7 +296,7 @@ class LocationService {
 
   /// Format latitude & longitude cleanly, e.g. "10.7769° N, 106.7009° E".
   static String formatCoordinates(Position? position) {
-    if (position == null) return 'Chua co tin hieu GPS';
+    if (position == null) return 'Chưa có tín hiệu GPS';
     return formatCoordinatesFromLatLng(position.latitude, position.longitude);
   }
 
@@ -320,27 +320,27 @@ class LocationService {
     return '${altitude.round()}m';
   }
 
-  /// Format compass heading / direction, e.g. "124° SE (Dong Nam)".
+  /// Format compass heading / direction, e.g. "124° SE (Đông Nam)".
   static String formatHeading(double? heading) {
     if (heading == null || heading < 0) return '';
     final deg = heading.round() % 360;
     String dir;
     if (deg >= 337.5 || deg < 22.5) {
-      dir = 'N (Bac)';
+      dir = 'N (Bắc)';
     } else if (deg < 67.5) {
-      dir = 'NE (Dong Bac)';
+      dir = 'NE (Đông Bắc)';
     } else if (deg < 112.5) {
-      dir = 'E (Dong)';
+      dir = 'E (Đông)';
     } else if (deg < 157.5) {
-      dir = 'SE (Dong Nam)';
+      dir = 'SE (Đông Nam)';
     } else if (deg < 202.5) {
       dir = 'S (Nam)';
     } else if (deg < 247.5) {
-      dir = 'SW (Tay Nam)';
+      dir = 'SW (Tây Nam)';
     } else if (deg < 292.5) {
-      dir = 'W (Tay)';
+      dir = 'W (Tây)';
     } else {
-      dir = 'NW (Tay Bac)';
+      dir = 'NW (Tây Bắc)';
     }
     return '$deg° $dir';
   }

@@ -1176,11 +1176,12 @@ class _CameraScreenState extends State<CameraScreen>
                     const SizedBox(height: 2),
                   ],
 
-                  // Altitude & Accuracy "Cao độ: 15m • Sai số: ±3m"
-                  if (settings.showAltitude || settings.showAccuracy) ...[
+                  // Altitude & Accuracy "Cao độ: 15m • Sai số: ±3m" (only when GPS fix is acquired)
+                  if ((settings.showAltitude && _currentPosition != null) ||
+                      (settings.showAccuracy && accStr.isNotEmpty)) ...[
                     Text(
                       [
-                        if (settings.showAltitude) 'Cao độ: $altStr',
+                        if (settings.showAltitude && _currentPosition != null) 'Cao độ: $altStr',
                         if (settings.showAccuracy && accStr.isNotEmpty) 'Sai số: $accStr',
                       ].join(' • '),
                       style: const TextStyle(
@@ -1740,14 +1741,21 @@ class _CameraScreenState extends State<CameraScreen>
         LocationService.instance.checkAndRequestPermission();
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.45),
+          color: const Color(0xFF0D131D).withValues(alpha: 0.78),
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.12),
-            width: 0.8,
+            color: const Color(0xFF334155),
+            width: 1,
           ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.35),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1807,12 +1815,19 @@ class _CameraScreenState extends State<CameraScreen>
           width: size,
           height: size,
           decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.35),
+            color: const Color(0xFF0D131D).withValues(alpha: 0.75),
             shape: BoxShape.circle,
             border: Border.all(
-              color: Colors.white.withValues(alpha: 0.12),
-              width: 0.8,
+              color: const Color(0xFF334155),
+              width: 1,
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
           ),
           child: Icon(
             icon,
@@ -1990,9 +2005,16 @@ class _CameraScreenState extends State<CameraScreen>
         child: Container(
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
-            color: const Color(0xFF141C28).withValues(alpha: 0.8),
+            color: const Color(0xFF141C28).withValues(alpha: 0.88),
             borderRadius: BorderRadius.circular(24),
             border: Border.all(color: const Color(0xFF243248), width: 0.8),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.45),
+                blurRadius: 10,
+                offset: const Offset(0, 2),
+              ),
+            ],
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -2069,6 +2091,13 @@ class _CameraScreenState extends State<CameraScreen>
                 color: const Color(0xFF243248),
                 width: 1.5,
               ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.35),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
             ),
             clipBehavior: Clip.antiAlias,
             child: hasThumbnail
@@ -2138,6 +2167,13 @@ class _CameraScreenState extends State<CameraScreen>
               color: Colors.white,
               width: 4,
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.50),
+                blurRadius: 14,
+                spreadRadius: 2,
+              ),
+            ],
           ),
           padding: const EdgeInsets.all(5),
           child: Center(

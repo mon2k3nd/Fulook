@@ -211,7 +211,7 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
 
   // 5. Compass Heading
   if (settings.showHeading && job.position != null && job.position!.heading >= 0) {
-    final headingStr = LocationService.formatHeading(job.position!.heading);
+    final headingStr = _normalizeVietnamese(LocationService.formatHeading(job.position!.heading));
     if (headingStr.isNotEmpty) {
       lines.add('Huong: $headingStr');
     }
