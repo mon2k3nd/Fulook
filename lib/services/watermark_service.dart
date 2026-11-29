@@ -279,34 +279,65 @@ Uint8List _stampImageIsolate(_WatermarkJob job) {
 
   final totalBlockHeight = lines.length * lineHeight;
 
+  final paddingX = (lineHeight * 0.45).round().clamp(12, 36);
+  final paddingY = (lineHeight * 0.4).round().clamp(10, 30);
+  final cardRadius = (minDim * 0.012).round().clamp(8, 24);
+
   // Compute origin (x, y) based on position
   int startX;
   int startY;
 
   switch (settings.watermarkPosition) {
     case WatermarkPosition.topLeft:
-      startX = margin;
-      startY = margin;
+      startX = margin + paddingX;
+      startY = margin + paddingY;
       break;
     case WatermarkPosition.topRight:
-      startX = imgWidth - margin - maxLineWidth;
-      startY = margin;
+      startX = imgWidth - margin - maxLineWidth - paddingX;
+      startY = margin + paddingY;
       break;
     case WatermarkPosition.bottomRight:
-      startX = imgWidth - margin - maxLineWidth;
-      startY = imgHeight - margin - totalBlockHeight;
+      startX = imgWidth - margin - maxLineWidth - paddingX;
+      startY = imgHeight - margin - totalBlockHeight - paddingY;
       break;
     case WatermarkPosition.bottomLeft:
-      startX = margin;
-      startY = imgHeight - margin - totalBlockHeight;
+      startX = margin + paddingX;
+      startY = imgHeight - margin - totalBlockHeight - paddingY;
       break;
   }
 
-  if (startX < margin) startX = margin;
-  if (startY < margin) startY = margin;
+  if (startX < margin + paddingX) startX = margin + paddingX;
+  if (startY < margin + paddingY) startY = margin + paddingY;
+
+  final cardX1 = (startX - paddingX).clamp(0, imgWidth - 1);
+  final cardY1 = (startY - paddingY).clamp(0, imgHeight - 1);
+  final cardX2 = (startX + maxLineWidth + paddingX).clamp(0, imgWidth - 1);
+  final cardY2 = (startY + totalBlockHeight + paddingY).clamp(0, imgHeight - 1);
+
+  // Draw semi-transparent dark rounded container (#0D131D with opacity ~170)
+  img.fillRect(
+    image,
+    x1: cardX1,
+    y1: cardY1,
+    x2: cardX2,
+    y2: cardY2,
+    color: img.ColorRgba8(13, 19, 29, 170),
+    radius: cardRadius,
+  );
+
+  // Draw subtle card border (#243248 with opacity ~190)
+  img.drawRect(
+    image,
+    x1: cardX1,
+    y1: cardY1,
+    x2: cardX2,
+    y2: cardY2,
+    color: img.ColorRgba8(36, 50, 72, 190),
+    radius: cardRadius,
+  );
 
   // Crisp white foreground and soft black shadow
-  final shadowColor = img.ColorRgba8(0, 0, 0, 180);
+  final shadowColor = img.ColorRgba8(0, 0, 0, 160);
   final textColor = img.ColorRgba8(255, 255, 255, 255);
 
   for (int i = 0; i < lines.length; i++) {

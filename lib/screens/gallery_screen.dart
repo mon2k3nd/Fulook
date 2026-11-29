@@ -7,9 +7,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:fulook/services/storage_service.dart';
 
-/// Minimalist dark media gallery for Fulook photos and videos saved on device.
-/// Displays a grid of media grouped by date, and supports full-screen
-/// inspection with pinch-to-zoom, metadata inspection, video preview, sharing, and deletion.
+/// Filter options for Fulook media gallery.
+enum MediaFilter { all, photos, videos }
+
+/// Figma Screen 17 & 19 redesigned dark media gallery for Fulook photos and videos.
+/// Features Deep Slate Navy theme (#0A0F18 / #141C28), Electric Dodger Blue (#2563EB) accents,
+/// interactive filter tabs (Tất cả / Ảnh / Video), date-grouped masonry-style grid,
+/// and full-screen viewer with pinch-to-zoom, video playback, metadata sheet, and sharing.
 class GalleryScreen extends StatefulWidget {
   const GalleryScreen({super.key});
 
@@ -21,6 +25,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
   final StorageService _storageService = StorageService.instance;
   List<File> _photos = [];
   bool _isLoading = true;
+  MediaFilter _selectedFilter = MediaFilter.all;
 
   @override
   void initState() {
@@ -46,6 +51,18 @@ class _GalleryScreenState extends State<GalleryScreen> {
           _isLoading = false;
         });
       }
+    }
+  }
+
+  /// Returns filtered media list based on active tab.
+  List<File> get _filteredPhotos {
+    switch (_selectedFilter) {
+      case MediaFilter.all:
+        return _photos;
+      case MediaFilter.photos:
+        return _photos.where((f) => !StorageService.isVideoFile(f)).toList();
+      case MediaFilter.videos:
+        return _photos.where(StorageService.isVideoFile).toList();
     }
   }
 
@@ -86,10 +103,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   void _openViewer(int initialIndex) async {
     HapticFeedback.selectionClick();
+    final filtered = _filteredPhotos;
     final result = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (context) => FullScreenPhotoViewer(
-          photos: List.from(_photos),
+          photos: List.from(filtered),
           initialIndex: initialIndex,
         ),
       ),
@@ -115,12 +133,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dateGroups = _groupPhotosByDate(_photos);
+    final filtered = _filteredPhotos;
+    final dateGroups = _groupPhotosByDate(filtered);
+
+    final photoCount = _photos.where((f) => !StorageService.isVideoFile(f)).length;
+    final videoCount = _photos.where(StorageService.isVideoFile).length;
 
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: const Color(0xFF0A0F18),
       appBar: AppBar(
-        backgroundColor: Colors.black,
+        backgroundColor: const Color(0xFF0A0F18),
         elevation: 0,
         centerTitle: true,
         leading: IconButton(
@@ -133,19 +155,19 @@ class _GalleryScreenState extends State<GalleryScreen> {
         title: Column(
           children: [
             const Text(
-              'Bộ sưu tập Fulook',
+              'Thư viện Fulook',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 18,
                 fontWeight: FontWeight.w600,
-                letterSpacing: 0.5,
+                letterSpacing: 0.3,
               ),
             ),
             if (!_isLoading && _photos.isNotEmpty)
               Text(
                 _getMediaCountSubtitle(),
                 style: const TextStyle(
-                  color: Color(0xFF8E8E93),
+                  color: Color(0xFF94A3B8),
                   fontSize: 11,
                   fontWeight: FontWeight.w500,
                 ),
@@ -155,7 +177,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Container(
-            color: const Color(0xFF1F1F23),
+            color: const Color(0xFF1E293B),
             height: 1,
           ),
         ),
@@ -164,73 +186,158 @@ class _GalleryScreenState extends State<GalleryScreen> {
           ? const Center(
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: Colors.white70,
+                color: Color(0xFF2563EB),
               ),
             )
-          : _photos.isEmpty
-              ? _buildEmptyState()
-              : RefreshIndicator(
-                  color: Colors.white,
-                  backgroundColor: const Color(0xFF1C1C1E),
-                  onRefresh: _loadPhotos,
-                  child: CustomScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(
-                      parent: BouncingScrollPhysics(),
-                    ),
-                    slivers: [
-                      const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                      for (final entry in dateGroups.entries) ...[
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 4,
-                                  height: 12,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF00E676),
-                                    borderRadius: BorderRadius.circular(2),
+          : Column(
+              children: [
+                // Filter Tabs (Figma Screen 17)
+                _buildFilterTabs(photoCount, videoCount),
+
+                // Main Content
+                Expanded(
+                  child: filtered.isEmpty
+                      ? _buildEmptyState()
+                      : RefreshIndicator(
+                          color: const Color(0xFF2563EB),
+                          backgroundColor: const Color(0xFF141C28),
+                          onRefresh: _loadPhotos,
+                          child: CustomScrollView(
+                            physics: const AlwaysScrollableScrollPhysics(
+                              parent: BouncingScrollPhysics(),
+                            ),
+                            slivers: [
+                              const SliverToBoxAdapter(child: SizedBox(height: 8)),
+                              for (final entry in dateGroups.entries) ...[
+                                SliverToBoxAdapter(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 3.5,
+                                          height: 13,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF2563EB),
+                                            borderRadius: BorderRadius.circular(2),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          entry.key,
+                                          style: const TextStyle(
+                                            color: Color(0xFF94A3B8),
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 0.8,
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          '${entry.value.length} mục',
+                                          style: const TextStyle(
+                                            color: Color(0xFF64748B),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  entry.key,
-                                  style: const TextStyle(
-                                    color: Color(0xFF8E8E93),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 1.1,
+                                SliverPadding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                                  sliver: SliverGrid(
+                                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: 3,
+                                      crossAxisSpacing: 5,
+                                      mainAxisSpacing: 5,
+                                      childAspectRatio: 1.0,
+                                    ),
+                                    delegate: SliverChildBuilderDelegate(
+                                      (context, index) {
+                                        final file = entry.value[index];
+                                        final globalIndex = filtered.indexOf(file);
+                                        return _buildGridThumbnail(file, globalIndex);
+                                      },
+                                      childCount: entry.value.length,
+                                    ),
                                   ),
                                 ),
                               ],
-                            ),
+                              const SliverToBoxAdapter(child: SizedBox(height: 32)),
+                            ],
                           ),
                         ),
-                        SliverPadding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          sliver: SliverGrid(
-                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 3,
-                              crossAxisSpacing: 3,
-                              mainAxisSpacing: 3,
-                              childAspectRatio: 1.0,
-                            ),
-                            delegate: SliverChildBuilderDelegate(
-                              (context, index) {
-                                final photo = entry.value[index];
-                                final globalIndex = _photos.indexOf(photo);
-                                return _buildGridThumbnail(photo, globalIndex);
-                              },
-                              childCount: entry.value.length,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SliverToBoxAdapter(child: SizedBox(height: 32)),
-                    ],
-                  ),
                 ),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildFilterTabs(int photoCount, int videoCount) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: const Color(0xFF141C28),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFF1E293B)),
+        ),
+        child: Row(
+          children: [
+            _buildTabItem(MediaFilter.all, 'Tất cả (${_photos.length})'),
+            _buildTabItem(MediaFilter.photos, 'Ảnh ($photoCount)'),
+            _buildTabItem(MediaFilter.videos, 'Video ($videoCount)'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabItem(MediaFilter filter, String label) {
+    final isSelected = _selectedFilter == filter;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          if (_selectedFilter != filter) {
+            HapticFeedback.selectionClick();
+            setState(() {
+              _selectedFilter = filter;
+            });
+          }
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeInOut,
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            color: isSelected ? const Color(0xFF2563EB) : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            boxShadow: isSelected
+                ? [
+                    BoxShadow(
+                      color: const Color(0xFF2563EB).withValues(alpha: 0.35),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: isSelected ? Colors.white : const Color(0xFF94A3B8),
+                fontSize: 12,
+                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                letterSpacing: 0.2,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -243,8 +350,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
         tag: 'gallery_photo_${file.path}',
         child: Container(
           decoration: BoxDecoration(
-            color: const Color(0xFF141416),
-            borderRadius: BorderRadius.circular(4),
+            color: const Color(0xFF141C28),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF1E293B), width: 1),
           ),
           clipBehavior: Clip.antiAlias,
           child: Stack(
@@ -252,11 +360,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
             children: [
               if (isVideo)
                 Container(
-                  color: const Color(0xFF1C1C1E),
+                  color: const Color(0xFF0D131D),
                   child: const Center(
                     child: Icon(
                       Icons.movie_creation_outlined,
-                      color: Color(0xFF48484A),
+                      color: Color(0xFF334155),
                       size: 28,
                     ),
                   ),
@@ -268,10 +376,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   cacheWidth: 350,
                   errorBuilder: (context, error, stackTrace) {
                     return Container(
-                      color: const Color(0xFF1C1C1E),
+                      color: const Color(0xFF141C28),
                       child: const Icon(
                         Icons.broken_image_outlined,
-                        color: Color(0xFF636366),
+                        color: Color(0xFF64748B),
                         size: 24,
                       ),
                     );
@@ -279,16 +387,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 ),
               if (isVideo)
                 Positioned(
-                  bottom: 5,
-                  right: 5,
+                  bottom: 6,
+                  right: 6,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(4),
+                      color: const Color(0xFF0D131D).withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(5),
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.15),
-                        width: 0.5,
+                        color: const Color(0xFF243248),
+                        width: 0.8,
                       ),
                     ),
                     child: const Row(
@@ -296,7 +404,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       children: [
                         Icon(
                           Icons.play_circle_fill_rounded,
-                          color: Colors.white,
+                          color: Color(0xFF3B82F6),
                           size: 13,
                         ),
                         SizedBox(width: 3),
@@ -321,6 +429,23 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   Widget _buildEmptyState() {
+    String emptyTitle;
+    String emptyDesc;
+    switch (_selectedFilter) {
+      case MediaFilter.all:
+        emptyTitle = 'Chưa có phương tiện nào';
+        emptyDesc = 'Các bức ảnh và video quay định vị Fulook có đóng dấu tọa độ GPS và ngày giờ sẽ xuất hiện tại đây.';
+        break;
+      case MediaFilter.photos:
+        emptyTitle = 'Chưa có ảnh nào';
+        emptyDesc = 'Chưa có bức ảnh nào được chụp. Hãy dùng máy ảnh Fulook để chụp ảnh đóng dấu GPS.';
+        break;
+      case MediaFilter.videos:
+        emptyTitle = 'Chưa có video nào';
+        emptyDesc = 'Chưa có video nào được quay. Chuyển sang chế độ Video trên máy ảnh để bắt đầu ghi hình.';
+        break;
+    }
+
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -328,34 +453,34 @@ class _GalleryScreenState extends State<GalleryScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              width: 72,
-              height: 72,
+              width: 76,
+              height: 76,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: const Color(0xFF161618),
-                border: Border.all(color: const Color(0xFF2C2C30), width: 1.5),
+                color: const Color(0xFF141C28),
+                border: Border.all(color: const Color(0xFF1E293B), width: 1.5),
               ),
               child: const Icon(
-                Icons.photo_camera_outlined,
-                color: Color(0xFF8E8E93),
-                size: 32,
+                Icons.photo_library_outlined,
+                color: Color(0xFF94A3B8),
+                size: 34,
               ),
             ),
             const SizedBox(height: 20),
-            const Text(
-              'Chưa có phương tiện nào',
-              style: TextStyle(
+            Text(
+              emptyTitle,
+              style: const TextStyle(
                 color: Colors.white,
                 fontSize: 18,
                 fontWeight: FontWeight.w600,
               ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Các bức ảnh và video quay định vị Fulook có đóng dấu tọa độ GPS và ngày giờ sẽ xuất hiện tại đây.',
+            Text(
+              emptyDesc,
               textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Color(0xFF8E8E93),
+              style: const TextStyle(
+                color: Color(0xFF94A3B8),
                 fontSize: 13,
                 height: 1.4,
               ),
@@ -363,8 +488,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
             const SizedBox(height: 24),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: Colors.black,
+                backgroundColor: const Color(0xFF2563EB),
+                foregroundColor: Colors.white,
                 elevation: 0,
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 shape: RoundedRectangleBorder(
@@ -387,8 +512,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 }
 
-/// Full-screen photo and video viewer with pinch-to-zoom (InteractiveViewer),
-/// swiping between media, video playback options, metadata inspection, sharing, and deletion.
+/// Figma Screen 19: Full-screen media viewer with pinch-to-zoom (InteractiveViewer),
+/// swiping between media, video playback options, metadata inspection sheet, sharing, and deletion.
 class FullScreenPhotoViewer extends StatefulWidget {
   final List<File> photos;
   final int initialIndex;
@@ -468,7 +593,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Lỗi chia sẻ: $e'),
-            backgroundColor: const Color(0xFF2C2C30),
+            backgroundColor: const Color(0xFF141C28),
           ),
         );
       }
@@ -489,10 +614,10 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
           child: Container(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
             decoration: const BoxDecoration(
-              color: Color(0xEE161618),
+              color: Color(0xF00D131D),
               borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
               border: Border(
-                top: BorderSide(color: Color(0xFF2C2C30), width: 1),
+                top: BorderSide(color: Color(0xFF1E293B), width: 1),
               ),
             ),
             child: Column(
@@ -504,7 +629,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                     width: 36,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF48484A),
+                      color: const Color(0xFF334155),
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -524,14 +649,14 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF1F1F24),
+                        color: const Color(0xFF141C28),
                         borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFF2C2C30)),
+                        border: Border.all(color: const Color(0xFF1E293B)),
                       ),
                       child: Text(
                         ext,
                         style: const TextStyle(
-                          color: Colors.white70,
+                          color: Color(0xFF3B82F6),
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.6,
@@ -546,7 +671,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    color: Color(0xFF8E8E93),
+                    color: Color(0xFF94A3B8),
                     fontSize: 12,
                   ),
                 ),
@@ -557,11 +682,11 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF242428),
+                      color: const Color(0xFF141C28),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF333338)),
+                      border: Border.all(color: const Color(0xFF1E293B)),
                     ),
-                    child: const Icon(Icons.photo_library_outlined, color: Colors.white, size: 20),
+                    child: const Icon(Icons.photo_library_outlined, color: Color(0xFF3B82F6), size: 20),
                   ),
                   title: const Text(
                     'Mở trong Thư viện hệ thống',
@@ -569,7 +694,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                   ),
                   subtitle: const Text(
                     'Phát video bằng trình phát đa phương tiện hệ thống',
-                    style: TextStyle(color: Color(0xFF8E8E93), fontSize: 12),
+                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
                   ),
                   onTap: () async {
                     Navigator.of(sheetContext).pop();
@@ -580,7 +705,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text('Không thể mở thư viện hệ thống: $e'),
-                          backgroundColor: const Color(0xFF2C2C30),
+                          backgroundColor: const Color(0xFF141C28),
                         ),
                       );
                     }
@@ -593,9 +718,9 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF242428),
+                      color: const Color(0xFF141C28),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF333338)),
+                      border: Border.all(color: const Color(0xFF1E293B)),
                     ),
                     child: const Icon(Icons.ios_share_rounded, color: Colors.white, size: 20),
                   ),
@@ -605,7 +730,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                   ),
                   subtitle: const Text(
                     'Chia sẻ tệp video hoặc mở bằng ứng dụng tương thích',
-                    style: TextStyle(color: Color(0xFF8E8E93), fontSize: 12),
+                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
                   ),
                   onTap: () async {
                     Navigator.of(sheetContext).pop();
@@ -628,10 +753,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
 
     final shouldDelete = await showDialog<bool>(
       context: context,
-      builder: (context) {
+      builder: (dialogContext) {
         return AlertDialog(
-          backgroundColor: const Color(0xFF1C1C1E),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          backgroundColor: const Color(0xFF141C28),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFF1E293B), width: 1),
+          ),
           title: Text(
             isVideo ? 'Xóa video này?' : 'Xóa ảnh này?',
             style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
@@ -640,17 +768,17 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
             isVideo
                 ? 'Video này sẽ bị xóa vĩnh viễn khỏi bộ nhớ máy.'
                 : 'Ảnh này sẽ bị xóa vĩnh viễn khỏi bộ nhớ máy.',
-            style: const TextStyle(color: Color(0xFF8E8E93), fontSize: 14),
+            style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
           ),
           actionsPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Hủy', style: TextStyle(color: Colors.white70)),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Hủy', style: TextStyle(color: Color(0xFF94A3B8))),
             ),
             TextButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              style: TextButton.styleFrom(foregroundColor: const Color(0xFFFF453A)),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: TextButton.styleFrom(foregroundColor: const Color(0xFFEF4444)),
               child: const Text(
                 'Xóa',
                 style: TextStyle(fontWeight: FontWeight.w600),
@@ -718,10 +846,10 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
           child: Container(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
             decoration: const BoxDecoration(
-              color: Color(0xEE161618),
+              color: Color(0xF00D131D),
               borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
               border: Border(
-                top: BorderSide(color: Color(0xFF2C2C30), width: 1),
+                top: BorderSide(color: Color(0xFF1E293B), width: 1),
               ),
             ),
             child: Column(
@@ -733,7 +861,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                     width: 36,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF48484A),
+                      color: const Color(0xFF334155),
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -753,9 +881,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF0D2816),
+                        color: isVideo
+                            ? const Color(0xFF1E3A8A).withValues(alpha: 0.5)
+                            : const Color(0xFF064E3B).withValues(alpha: 0.5),
                         borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFF1F3D27)),
+                        border: Border.all(
+                          color: isVideo ? const Color(0xFF2563EB) : const Color(0xFF059669),
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -763,13 +895,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                           Icon(
                             isVideo ? Icons.videocam_rounded : Icons.shield_rounded,
                             size: 12,
-                            color: const Color(0xFF00E676),
+                            color: isVideo ? const Color(0xFF60A5FA) : const Color(0xFF10B981),
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            isVideo ? 'VIDEO ĐÃ LƯU NGOẠI TUYẾN' : 'ĐÃ ĐÓNG DẤU NGOẠI TUYẾN',
-                            style: const TextStyle(
-                              color: Color(0xFF00E676),
+                            isVideo ? 'VIDEO FULOOK' : 'ĐÃ ĐÓNG DẤU NGOẠI TUYẾN',
+                            style: TextStyle(
+                              color: isVideo ? const Color(0xFF60A5FA) : const Color(0xFF10B981),
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
                               letterSpacing: 0.6,
@@ -831,7 +963,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, color: const Color(0xFF8E8E93), size: 18),
+          Icon(icon, color: const Color(0xFF3B82F6), size: 18),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -840,7 +972,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                 Text(
                   label,
                   style: const TextStyle(
-                    color: Color(0xFF8E8E93),
+                    color: Color(0xFF94A3B8),
                     fontSize: 11,
                     fontWeight: FontWeight.w500,
                   ),
@@ -866,15 +998,15 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
   Widget build(BuildContext context) {
     if (_photos.isEmpty) {
       return const Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: Color(0xFF0A0F18),
         body: Center(
-          child: Text('Không có phương tiện', style: TextStyle(color: Colors.white70)),
+          child: Text('Không có phương tiện', style: TextStyle(color: Color(0xFF94A3B8))),
         ),
       );
     }
 
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: const Color(0xFF0A0F18),
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -903,29 +1035,29 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                       child: Container(
                         width: double.infinity,
                         height: double.infinity,
-                        color: Colors.black,
+                        color: const Color(0xFF0A0F18),
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
-                            // Ambient preview graphic
+                            // Ambient preview graphic (Figma Screen 19)
                             Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Container(
-                                  width: 80,
-                                  height: 80,
+                                  width: 84,
+                                  height: 84,
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
-                                    color: const Color(0xFF161618),
+                                    color: const Color(0xFF141C28),
                                     border: Border.all(
-                                      color: const Color(0xFF2C2C30),
+                                      color: const Color(0xFF1E293B),
                                       width: 1.5,
                                     ),
                                   ),
                                   child: const Icon(
                                     Icons.videocam_rounded,
-                                    color: Color(0xFF8E8E93),
-                                    size: 38,
+                                    color: Color(0xFF94A3B8),
+                                    size: 40,
                                   ),
                                 ),
                                 const SizedBox(height: 16),
@@ -937,7 +1069,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.center,
                                     style: const TextStyle(
-                                      color: Color(0xFF8E8E93),
+                                      color: Color(0xFF94A3B8),
                                       fontSize: 13,
                                       fontWeight: FontWeight.w500,
                                     ),
@@ -945,24 +1077,24 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                                 ),
                               ],
                             ),
-                            // Prominent video play icon button overlay
+                            // Prominent video play icon button overlay with Figma blue glow
                             GestureDetector(
                               onTap: () => _handlePlayVideo(mediaFile),
                               behavior: HitTestBehavior.opaque,
                               child: Container(
-                                width: 72,
-                                height: 72,
+                                width: 76,
+                                height: 76,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color: Colors.black.withValues(alpha: 0.72),
+                                  color: const Color(0xFF141C28).withValues(alpha: 0.85),
                                   border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.35),
-                                    width: 1.5,
+                                    color: const Color(0xFF2563EB).withValues(alpha: 0.6),
+                                    width: 2,
                                   ),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.5),
-                                      blurRadius: 16,
+                                      color: const Color(0xFF2563EB).withValues(alpha: 0.3),
+                                      blurRadius: 20,
                                       spreadRadius: 2,
                                     ),
                                   ],
@@ -970,7 +1102,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                                 child: const Icon(
                                   Icons.play_arrow_rounded,
                                   color: Colors.white,
-                                  size: 42,
+                                  size: 44,
                                 ),
                               ),
                             ),
@@ -995,7 +1127,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                           return const Center(
                             child: Icon(
                               Icons.broken_image_outlined,
-                              color: Color(0xFF636366),
+                              color: Color(0xFF64748B),
                               size: 48,
                             ),
                           );
@@ -1008,7 +1140,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
             ),
           ),
 
-          // Top Overlay Bar (App Bar & Counter)
+          // Top Overlay Bar (App Bar & Counter - Figma Screen 19)
           AnimatedPositioned(
             duration: const Duration(milliseconds: 250),
             curve: Curves.easeInOut,
@@ -1019,12 +1151,17 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Container(
-                  color: Colors.black.withValues(alpha: 0.55),
+                  color: const Color(0xFF0A0F18).withValues(alpha: 0.8),
                   padding: EdgeInsets.only(
                     top: MediaQuery.of(context).padding.top + 6,
                     bottom: 12,
                     left: 12,
                     right: 16,
+                  ),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: Color(0xFF1E293B), width: 1),
+                    ),
                   ),
                   child: Row(
                     children: [
@@ -1046,11 +1183,30 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                         ),
                       ),
                       const Spacer(),
-                      // Quick offline indicator icon
-                      const Icon(
-                        Icons.offline_pin_outlined,
-                        color: Color(0xFF00E676),
-                        size: 20,
+                      // Offline indicator badge (Figma Emerald #10B981)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF064E3B).withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFF059669)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.shield_rounded, size: 12, color: Color(0xFF10B981)),
+                            SizedBox(width: 4),
+                            Text(
+                              'NGOẠI TUYẾN',
+                              style: TextStyle(
+                                color: Color(0xFF10B981),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -1059,7 +1215,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
             ),
           ),
 
-          // Bottom Action Bar (Metadata, Share, Delete)
+          // Bottom Action Bar (Chi tiết, Chia sẻ, Xóa - Figma Screen 19)
           AnimatedPositioned(
             duration: const Duration(milliseconds: 250),
             curve: Curves.easeInOut,
@@ -1070,12 +1226,17 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Container(
-                  color: Colors.black.withValues(alpha: 0.55),
+                  color: const Color(0xFF0A0F18).withValues(alpha: 0.85),
                   padding: EdgeInsets.only(
                     top: 14,
                     bottom: MediaQuery.of(context).padding.bottom + 14,
                     left: 24,
                     right: 24,
+                  ),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: Color(0xFF1E293B), width: 1),
+                    ),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -1093,7 +1254,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                       _buildActionButton(
                         icon: Icons.delete_outline_rounded,
                         label: 'Xóa',
-                        color: const Color(0xFFFF453A),
+                        color: const Color(0xFFEF4444),
                         onTap: _confirmDelete,
                       ),
                     ],
