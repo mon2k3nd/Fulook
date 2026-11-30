@@ -47,28 +47,30 @@ class _CameraScreenState extends State<CameraScreen>
   /// Smoothly rotates all icons, HUD controls, and watermark stamps
   /// to face the user's eye level when holding horizontally or vertically,
   /// even when Android system Auto-Rotate is locked!
-  double get _deviceRotationTurns {
+  int get _deviceQuarterTurns {
     if (_controller != null) {
       switch (_controller!.value.deviceOrientation) {
         case DeviceOrientation.landscapeLeft:
-          return 0.25; // 90° clockwise to align with eyes
+          return 1; // 90° clockwise
         case DeviceOrientation.landscapeRight:
-          return -0.25; // 90° counter-clockwise (-90° / 270°)
+          return 3; // 270° clockwise (-90°)
         case DeviceOrientation.portraitDown:
-          return 0.5; // 180° upside down
+          return 2; // 180°
         case DeviceOrientation.portraitUp:
-          return 0.0;
+          return 0;
       }
     }
     if (_manualLandscape || MediaQuery.of(context).orientation == Orientation.landscape) {
-      return 0.25;
+      return 1;
     }
-    return 0.0;
+    return 0;
   }
 
+  double get _deviceRotationTurns => _deviceQuarterTurns == 3 ? -0.25 : (_deviceQuarterTurns * 0.25);
+
   bool get _isLandscapeMode =>
-      _deviceRotationTurns == 0.25 ||
-      _deviceRotationTurns == -0.25 ||
+      _deviceQuarterTurns == 1 ||
+      _deviceQuarterTurns == 3 ||
       _manualLandscape ||
       MediaQuery.of(context).orientation == Orientation.landscape;
 
@@ -976,13 +978,13 @@ class _CameraScreenState extends State<CameraScreen>
       return Rect.fromLTWH(0, 0, screenWidth, screenHeight);
     }
 
-    final isLandscape = (screenWidth > screenHeight) || _isLandscapeMode;
-    final effectiveRatio = isLandscape ? (1.0 / pRatio) : pRatio;
+    final isWindowLandscape = screenWidth > screenHeight;
+    final effectiveRatio = isWindowLandscape ? (1.0 / pRatio) : pRatio;
 
     double vfWidth;
     double vfHeight;
 
-    if (!isLandscape) {
+    if (!isWindowLandscape) {
       vfWidth = screenWidth;
       vfHeight = screenWidth / effectiveRatio;
 
@@ -1003,7 +1005,7 @@ class _CameraScreenState extends State<CameraScreen>
     final left = (screenWidth - vfWidth) / 2.0;
     double top;
 
-    if (!isLandscape) {
+    if (!isWindowLandscape) {
       final topHudHeight = MediaQuery.of(context).padding.top + 52.0;
       final bottomBarHeight = MediaQuery.of(context).padding.bottom + 150.0;
       final availableHeight = screenHeight - topHudHeight - bottomBarHeight;
@@ -1092,6 +1094,18 @@ class _CameraScreenState extends State<CameraScreen>
     }
 
     final controller = _controller!;
+    final isWindowLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
+    double previewW = vfRect.width;
+    double previewH = vfRect.height;
+    if (controller.value.previewSize != null) {
+      if (isWindowLandscape) {
+        previewW = controller.value.previewSize!.width;
+        previewH = controller.value.previewSize!.height;
+      } else {
+        previewW = controller.value.previewSize!.height;
+        previewH = controller.value.previewSize!.width;
+      }
+    }
 
     return Positioned.fromRect(
       rect: vfRect,
@@ -1107,12 +1121,8 @@ class _CameraScreenState extends State<CameraScreen>
             child: FittedBox(
               fit: BoxFit.cover,
               child: SizedBox(
-                width: controller.value.previewSize != null
-                    ? controller.value.previewSize!.height
-                    : vfRect.width,
-                height: controller.value.previewSize != null
-                    ? controller.value.previewSize!.width
-                    : vfRect.height,
+                width: previewW,
+                height: previewH,
                 child: CameraPreview(controller),
               ),
             ),
@@ -1385,28 +1395,29 @@ class _CameraScreenState extends State<CameraScreen>
     double? right;
     double? top;
     double? bottom;
-    Alignment rotationAlignment = Alignment.bottomLeft;
+    int quarterTurns = 0;
     CrossAxisAlignment crossAlign = CrossAxisAlignment.start;
 
-    if (_deviceRotationTurns == 0.25) {
+    if (_deviceQuarterTurns == 1) {
       // Landscape Left: user's bottom-left is Top-Right in portrait coordinate space
-      right = margin + 14;
-      top = safeTop + 14;
-      rotationAlignment = Alignment.topRight;
+      right = margin + 8;
+      top = safeTop + 8;
+      quarterTurns = 1;
       crossAlign = CrossAxisAlignment.start;
-    } else if (_deviceRotationTurns == -0.25) {
+    } else if (_deviceQuarterTurns == 3) {
       // Landscape Right: user's bottom-left is Bottom-Left in portrait coordinate space
-      left = margin + 14;
-      bottom = safeBottom + 14;
-      rotationAlignment = Alignment.bottomLeft;
+      left = margin + 8;
+      bottom = safeBottom + 8;
+      quarterTurns = 3;
       crossAlign = CrossAxisAlignment.start;
-    } else if (_deviceRotationTurns == 0.5) {
-      right = margin + 14;
-      top = safeTop + 14;
-      rotationAlignment = Alignment.topRight;
+    } else if (_deviceQuarterTurns == 2) {
+      right = margin + 8;
+      top = safeTop + 8;
+      quarterTurns = 2;
       crossAlign = CrossAxisAlignment.start;
     } else {
       // Portrait mode: position according to user settings (default bottomLeft)
+      quarterTurns = 0;
       switch (settings.watermarkPosition) {
         case WatermarkPosition.topLeft:
           left = margin;
@@ -1429,7 +1440,6 @@ class _CameraScreenState extends State<CameraScreen>
           crossAlign = CrossAxisAlignment.start;
           break;
       }
-      rotationAlignment = Alignment.bottomLeft;
     }
 
     final maxContentWidth = _isLandscapeMode
@@ -1446,10 +1456,8 @@ class _CameraScreenState extends State<CameraScreen>
               right: right,
               top: top,
               bottom: bottom,
-              child: AnimatedRotation(
-                turns: _deviceRotationTurns,
-                duration: const Duration(milliseconds: 250),
-                alignment: rotationAlignment,
+              child: RotatedBox(
+                quarterTurns: quarterTurns,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: maxContentWidth),
                   child: Column(
