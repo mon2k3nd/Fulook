@@ -211,24 +211,36 @@ class LocationService {
         final p = placemarks.first;
         final parts = <String>[];
 
-        // Format detailed street address
-        if (p.street != null && p.street!.trim().isNotEmpty && !p.street!.contains('+')) {
-          parts.add(p.street!.trim());
+        void addUniquePart(String? raw) {
+          if (raw == null) return;
+          final trimmed = raw.trim();
+          if (trimmed.isEmpty || trimmed.contains('+')) return;
+
+          // Split raw by comma in case the geocoding provider returns an aggregated string
+          final tokens = trimmed
+              .split(',')
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty && !s.contains('+'));
+
+          for (final token in tokens) {
+            final lower = token.toLowerCase();
+            // Skip if exact duplicate or already represented
+            final isDuplicate = parts.any((existing) {
+              final exLower = existing.toLowerCase();
+              return exLower == lower || exLower.contains(lower) || lower.contains(exLower);
+            });
+            if (!isDuplicate) {
+              parts.add(token);
+            }
+          }
         }
-        if (p.subLocality != null &&
-            p.subLocality!.trim().isNotEmpty &&
-            p.subLocality != p.street) {
-          parts.add(p.subLocality!.trim());
-        }
-        if (p.subAdministrativeArea != null && p.subAdministrativeArea!.trim().isNotEmpty) {
-          parts.add(p.subAdministrativeArea!.trim());
-        }
-        if (p.administrativeArea != null && p.administrativeArea!.trim().isNotEmpty) {
-          parts.add(p.administrativeArea!.trim());
-        }
-        if (parts.isEmpty && p.country != null) {
-          parts.add(p.country!);
-        }
+
+        // Add street address, district, city, and country cleanly without repetitive fragments
+        addUniquePart(p.street);
+        addUniquePart(p.subLocality);
+        addUniquePart(p.subAdministrativeArea);
+        addUniquePart(p.administrativeArea);
+        addUniquePart(p.country);
 
         if (parts.isNotEmpty) {
           final formatted = parts.join(', ');

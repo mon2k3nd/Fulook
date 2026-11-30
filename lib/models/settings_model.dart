@@ -23,6 +23,41 @@ enum WatermarkPosition {
   }
 }
 
+/// Supported aspect ratios for photography & survey framing.
+enum CameraAspectRatio {
+  ratio4_3,
+  ratio16_9,
+  ratio1_1,
+  ratioFull;
+
+  String get displayName {
+    switch (this) {
+      case CameraAspectRatio.ratio4_3:
+        return '4:3';
+      case CameraAspectRatio.ratio16_9:
+        return '16:9';
+      case CameraAspectRatio.ratio1_1:
+        return '1:1';
+      case CameraAspectRatio.ratioFull:
+        return 'Đầy màn';
+    }
+  }
+
+  /// Aspect ratio as width / height in portrait (e.g. 3/4 = 0.75)
+  double? get portraitRatio {
+    switch (this) {
+      case CameraAspectRatio.ratio4_3:
+        return 3 / 4;
+      case CameraAspectRatio.ratio16_9:
+        return 9 / 16;
+      case CameraAspectRatio.ratio1_1:
+        return 1.0;
+      case CameraAspectRatio.ratioFull:
+        return null;
+    }
+  }
+}
+
 /// Offline settings model storing user watermark preferences.
 class SettingsModel {
   final bool showAppName;
@@ -38,6 +73,7 @@ class SettingsModel {
   final bool showCustomNote;
   final String customNote;
   final WatermarkPosition watermarkPosition;
+  final CameraAspectRatio aspectRatio;
 
   const SettingsModel({
     this.showAppName = true,
@@ -53,6 +89,7 @@ class SettingsModel {
     this.showCustomNote = false,
     this.customNote = '',
     this.watermarkPosition = WatermarkPosition.bottomLeft,
+    this.aspectRatio = CameraAspectRatio.ratio4_3,
   });
 
   static const String _keyShowAppName = 'fulook_show_app_name';
@@ -68,6 +105,7 @@ class SettingsModel {
   static const String _keyShowCustomNote = 'fulook_show_custom_note';
   static const String _keyCustomNote = 'fulook_custom_note';
   static const String _keyWatermarkPosition = 'fulook_watermark_position';
+  static const String _keyAspectRatio = 'fulook_aspect_ratio';
 
   SettingsModel copyWith({
     bool? showAppName,
@@ -83,6 +121,7 @@ class SettingsModel {
     bool? showCustomNote,
     String? customNote,
     WatermarkPosition? watermarkPosition,
+    CameraAspectRatio? aspectRatio,
   }) {
     return SettingsModel(
       showAppName: showAppName ?? this.showAppName,
@@ -98,6 +137,7 @@ class SettingsModel {
       showCustomNote: showCustomNote ?? this.showCustomNote,
       customNote: customNote ?? this.customNote,
       watermarkPosition: watermarkPosition ?? this.watermarkPosition,
+      aspectRatio: aspectRatio ?? this.aspectRatio,
     );
   }
 
@@ -116,6 +156,7 @@ class SettingsModel {
       'showCustomNote': showCustomNote,
       'customNote': customNote,
       'watermarkPosition': watermarkPosition.name,
+      'aspectRatio': aspectRatio.name,
     };
   }
 
@@ -137,6 +178,10 @@ class SettingsModel {
         (e) => e.name == map['watermarkPosition'],
         orElse: () => WatermarkPosition.bottomLeft,
       ),
+      aspectRatio: CameraAspectRatio.values.firstWhere(
+        (e) => e.name == map['aspectRatio'],
+        orElse: () => CameraAspectRatio.ratio4_3,
+      ),
     );
   }
 
@@ -154,6 +199,11 @@ class SettingsModel {
         (e) => e.name == posString,
         orElse: () => WatermarkPosition.bottomLeft,
       );
+      final ratioString = prefs.getString(_keyAspectRatio);
+      final ratio = CameraAspectRatio.values.firstWhere(
+        (e) => e.name == ratioString,
+        orElse: () => CameraAspectRatio.ratio4_3,
+      );
 
       return SettingsModel(
         showAppName: prefs.getBool(_keyShowAppName) ?? true,
@@ -169,6 +219,7 @@ class SettingsModel {
         showCustomNote: prefs.getBool(_keyShowCustomNote) ?? false,
         customNote: prefs.getString(_keyCustomNote) ?? '',
         watermarkPosition: position,
+        aspectRatio: ratio,
       );
     } catch (_) {
       return const SettingsModel();
@@ -192,6 +243,7 @@ class SettingsModel {
       await prefs.setBool(_keyShowCustomNote, showCustomNote);
       await prefs.setString(_keyCustomNote, customNote);
       await prefs.setString(_keyWatermarkPosition, watermarkPosition.name);
+      await prefs.setString(_keyAspectRatio, aspectRatio.name);
     } catch (_) {}
   }
 
@@ -212,7 +264,8 @@ class SettingsModel {
           timerSeconds == other.timerSeconds &&
           showCustomNote == other.showCustomNote &&
           customNote == other.customNote &&
-          watermarkPosition == other.watermarkPosition;
+          watermarkPosition == other.watermarkPosition &&
+          aspectRatio == other.aspectRatio;
 
   @override
   int get hashCode =>
@@ -228,7 +281,8 @@ class SettingsModel {
       timerSeconds.hashCode ^
       showCustomNote.hashCode ^
       customNote.hashCode ^
-      watermarkPosition.hashCode;
+      watermarkPosition.hashCode ^
+      aspectRatio.hashCode;
 }
 
 /// Global observable controller for settings state.
@@ -268,6 +322,7 @@ class SettingsController extends ChangeNotifier {
     bool? showCustomNote,
     String? customNote,
     WatermarkPosition? watermarkPosition,
+    CameraAspectRatio? aspectRatio,
   }) async {
     final updated = _settings.copyWith(
       showAppName: showAppName,
@@ -283,6 +338,7 @@ class SettingsController extends ChangeNotifier {
       showCustomNote: showCustomNote,
       customNote: customNote,
       watermarkPosition: watermarkPosition,
+      aspectRatio: aspectRatio,
     );
     await update(updated);
   }

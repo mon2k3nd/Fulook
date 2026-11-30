@@ -30,7 +30,8 @@ class StorageService {
     final dir = await _photosDirectory;
     final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
     final millis = DateTime.now().millisecond;
-    final fileName = 'FUL_${timestamp}_$millis.jpg';
+    final ext = imageFile.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+    final fileName = 'FUL_${timestamp}_$millis.$ext';
     final destinationPath = '${dir.path}/$fileName';
 
     // Copy stamped photo to permanent app storage

@@ -45,6 +45,7 @@ dependencies:
   share_plus: ^13.3.1
   gal: ^3.0.1
   geocoding: ^5.0.1
+  video_player: ^2.9.2
 
 dev_dependencies:
   flutter_test:

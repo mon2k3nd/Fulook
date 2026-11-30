@@ -61,6 +61,29 @@ void main() {
       expect(WatermarkPosition.topLeft.displayName, 'Góc trái trên');
       expect(WatermarkPosition.topRight.displayName, 'Góc phải trên');
     });
+
+    test('CameraAspectRatio values and ratios', () {
+      expect(CameraAspectRatio.ratio4_3.displayName, '4:3');
+      expect(CameraAspectRatio.ratio4_3.portraitRatio, closeTo(3.0 / 4.0, 0.001));
+
+      expect(CameraAspectRatio.ratio16_9.displayName, '16:9');
+      expect(CameraAspectRatio.ratio16_9.portraitRatio, closeTo(9.0 / 16.0, 0.001));
+
+      expect(CameraAspectRatio.ratio1_1.displayName, '1:1');
+      expect(CameraAspectRatio.ratio1_1.portraitRatio, 1.0);
+
+      expect(CameraAspectRatio.ratioFull.displayName, 'Đầy màn');
+      expect(CameraAspectRatio.ratioFull.portraitRatio, isNull);
+
+      const def = SettingsModel();
+      expect(def.aspectRatio, CameraAspectRatio.ratio4_3);
+
+      final modified = def.copyWith(aspectRatio: CameraAspectRatio.ratio16_9);
+      expect(modified.aspectRatio, CameraAspectRatio.ratio16_9);
+      final json = modified.toJson();
+      final restored = SettingsModel.fromJson(json);
+      expect(restored.aspectRatio, CameraAspectRatio.ratio16_9);
+    });
   });
 
   group('LocationService Formatter Tests', () {

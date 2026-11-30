@@ -13,6 +13,17 @@ void main() async {
   await for (HttpRequest request in server) {
     try {
       var path = request.uri.path;
+      if (path == '/fulook_app.apk') {
+        final apkFile = File('c:\\Users\\mon2k\\OneDrive\\Desktop\\fulook_app.apk');
+        if (await apkFile.exists()) {
+          request.response.headers.contentType = ContentType('application', 'vnd.android.package-archive');
+          request.response.headers.set('Content-Disposition', 'attachment; filename="fulook_app.apk"');
+          await request.response.addStream(apkFile.openRead());
+          await request.response.close();
+          continue;
+        }
+      }
+
       if (path == '/' || path.isEmpty) {
         path = '/index.html';
       }

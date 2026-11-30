@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/services.dart';
@@ -5,6 +6,9 @@ import 'package:gal/gal.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:video_player/video_player.dart';
+import 'package:fulook/models/settings_model.dart';
+import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/storage_service.dart';
 
 /// Filter options for Fulook media gallery.
@@ -157,26 +161,38 @@ class _GalleryScreenState extends State<GalleryScreen> {
             Navigator.of(context).pop();
           },
         ),
-        title: Column(
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'Thư viện Fulook',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.3,
-              ),
+            Image.asset(
+              'assets/images/fulook_icon.png',
+              width: 22,
+              height: 22,
+              fit: BoxFit.contain,
             ),
-            if (!_isLoading && _photos.isNotEmpty)
-              Text(
-                _getMediaCountSubtitle(),
-                style: const TextStyle(
-                  color: Color(0xFF94A3B8),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
+            const SizedBox(width: 8),
+            Column(
+              children: [
+                const Text(
+                  'Thư viện Fulook',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.3,
+                  ),
                 ),
-              ),
+                if (!_isLoading && _photos.isNotEmpty)
+                  Text(
+                    _getMediaCountSubtitle(),
+                    style: const TextStyle(
+                      color: Color(0xFF94A3B8),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+              ],
+            ),
           ],
         ),
         bottom: PreferredSize(
@@ -365,12 +381,42 @@ class _GalleryScreenState extends State<GalleryScreen> {
             children: [
               if (isVideo)
                 Container(
-                  color: const Color(0xFF0D131D),
-                  child: const Center(
-                    child: Icon(
-                      Icons.movie_creation_outlined,
-                      color: Color(0xFF334155),
-                      size: 28,
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color(0xFF1E293B),
+                        Color(0xFF0F172A),
+                      ],
+                    ),
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: const Color(0xFF2563EB).withValues(alpha: 0.25),
+                        border: Border.all(
+                          color: const Color(0xFF3B82F6).withValues(alpha: 0.6),
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF2563EB).withValues(alpha: 0.35),
+                            blurRadius: 14,
+                            spreadRadius: 1,
+                          ),
+                        ],
+                      ),
+                      child: const Center(
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          color: Colors.white,
+                          size: 26,
+                        ),
+                      ),
                     ),
                   ),
                 )
@@ -395,12 +441,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   bottom: 6,
                   right: 6,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0D131D).withValues(alpha: 0.85),
-                      borderRadius: BorderRadius.circular(5),
+                      color: Colors.black.withValues(alpha: 0.75),
+                      borderRadius: BorderRadius.circular(6),
                       border: Border.all(
-                        color: const Color(0xFF243248),
+                        color: Colors.white.withValues(alpha: 0.2),
                         width: 0.8,
                       ),
                     ),
@@ -408,16 +454,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          Icons.play_circle_fill_rounded,
-                          color: Color(0xFF3B82F6),
+                          Icons.videocam_rounded,
+                          color: Color(0xFF60A5FA),
                           size: 13,
                         ),
-                        SizedBox(width: 3),
+                        SizedBox(width: 4),
                         Text(
                           'VIDEO',
                           style: TextStyle(
                             color: Colors.white,
-                            fontSize: 9,
+                            fontSize: 9.5,
                             fontWeight: FontWeight.w700,
                             letterSpacing: 0.5,
                           ),
@@ -613,151 +659,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
     }
   }
 
-  Future<void> _handlePlayVideo(File videoFile) async {
-    HapticFeedback.mediumImpact();
-    final fileName = videoFile.path.split(Platform.pathSeparator).last;
-    final ext = videoFile.path.split('.').last.toUpperCase();
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) {
-        return BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-            decoration: const BoxDecoration(
-              color: Color(0xF00D131D),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-              border: Border(
-                top: BorderSide(color: Color(0xFF1E293B), width: 1),
-              ),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF334155),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    const Text(
-                      'Tùy chọn phát video',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF141C28),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFF1E293B)),
-                      ),
-                      child: Text(
-                        ext,
-                        style: const TextStyle(
-                          color: Color(0xFF3B82F6),
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.6,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF94A3B8),
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF141C28),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF1E293B)),
-                    ),
-                    child: const Icon(Icons.photo_library_outlined, color: Color(0xFF3B82F6), size: 20),
-                  ),
-                  title: const Text(
-                    'Mở trong Thư viện hệ thống',
-                    style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500),
-                  ),
-                  subtitle: const Text(
-                    'Phát video bằng trình phát đa phương tiện hệ thống',
-                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
-                  ),
-                  onTap: () async {
-                    Navigator.of(sheetContext).pop();
-                    try {
-                      await Gal.open();
-                    } catch (e) {
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Không thể mở thư viện hệ thống: $e'),
-                          backgroundColor: const Color(0xFF141C28),
-                        ),
-                      );
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF141C28),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF1E293B)),
-                    ),
-                    child: const Icon(Icons.ios_share_rounded, color: Colors.white, size: 20),
-                  ),
-                  title: const Text(
-                    'Mở bằng ứng dụng khác / Chia sẻ',
-                    style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500),
-                  ),
-                  subtitle: const Text(
-                    'Chia sẻ tệp video hoặc mở bằng ứng dụng tương thích',
-                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
-                  ),
-                  onTap: () async {
-                    Navigator.of(sheetContext).pop();
-                    await _shareCurrentMedia();
-                  },
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   Future<void> _confirmDelete() async {
     HapticFeedback.heavyImpact();
     if (_photos.isEmpty) return;
@@ -859,10 +760,10 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
           child: Container(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
             decoration: const BoxDecoration(
-              color: Color(0xF00D131D),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              color: Color(0xF00F172A),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
               border: Border(
-                top: BorderSide(color: Color(0xFF1E293B), width: 1),
+                top: BorderSide(color: Color(0xFF334155), width: 1),
               ),
             ),
             child: Column(
@@ -1042,87 +943,9 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
                 final isVideo = StorageService.isVideoFile(mediaFile);
 
                 if (isVideo) {
-                  return Center(
-                    child: Hero(
-                      tag: 'gallery_photo_${mediaFile.path}',
-                      child: Container(
-                        width: double.infinity,
-                        height: double.infinity,
-                        color: const Color(0xFF0A0F18),
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            // Ambient preview graphic (Figma Screen 19)
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 84,
-                                  height: 84,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: const Color(0xFF141C28),
-                                    border: Border.all(
-                                      color: const Color(0xFF1E293B),
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                  child: const Icon(
-                                    Icons.videocam_rounded,
-                                    color: Color(0xFF94A3B8),
-                                    size: 40,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                                  child: Text(
-                                    mediaFile.path.split(Platform.pathSeparator).last,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Color(0xFF94A3B8),
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            // Prominent video play icon button overlay with Figma blue glow
-                            GestureDetector(
-                              onTap: () => _handlePlayVideo(mediaFile),
-                              behavior: HitTestBehavior.opaque,
-                              child: Container(
-                                width: 76,
-                                height: 76,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: const Color(0xFF141C28).withValues(alpha: 0.85),
-                                  border: Border.all(
-                                    color: const Color(0xFF2563EB).withValues(alpha: 0.6),
-                                    width: 2,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: const Color(0xFF2563EB).withValues(alpha: 0.3),
-                                      blurRadius: 20,
-                                      spreadRadius: 2,
-                                    ),
-                                  ],
-                                ),
-                                child: const Icon(
-                                  Icons.play_arrow_rounded,
-                                  color: Colors.white,
-                                  size: 44,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                  return FulookInAppVideoPlayer(
+                    key: ValueKey(mediaFile.path),
+                    videoFile: mediaFile,
                   );
                 }
 
@@ -1164,15 +987,15 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Container(
-                  color: const Color(0xFF0A0F18).withValues(alpha: 0.8),
                   padding: EdgeInsets.only(
                     top: MediaQuery.of(context).padding.top + 6,
                     bottom: 12,
                     left: 12,
                     right: 16,
                   ),
-                  decoration: const BoxDecoration(
-                    border: Border(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A0F18).withValues(alpha: 0.8),
+                    border: const Border(
                       bottom: BorderSide(color: Color(0xFF1E293B), width: 1),
                     ),
                   ),
@@ -1239,15 +1062,15 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Container(
-                  color: const Color(0xFF0A0F18).withValues(alpha: 0.85),
                   padding: EdgeInsets.only(
                     top: 14,
                     bottom: MediaQuery.of(context).padding.bottom + 14,
                     left: 24,
                     right: 24,
                   ),
-                  decoration: const BoxDecoration(
-                    border: Border(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A0F18).withValues(alpha: 0.85),
+                    border: const Border(
                       top: BorderSide(color: Color(0xFF1E293B), width: 1),
                     ),
                   ),
@@ -1304,6 +1127,420 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer>
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Seamless high-performance in-app video player with scrubber, audio, and embedded GPS Watermark
+class FulookInAppVideoPlayer extends StatefulWidget {
+  final File videoFile;
+  const FulookInAppVideoPlayer({super.key, required this.videoFile});
+
+  @override
+  State<FulookInAppVideoPlayer> createState() => _FulookInAppVideoPlayerState();
+}
+
+class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
+  late VideoPlayerController _controller;
+  bool _isInitialized = false;
+  bool _hasError = false;
+  String _errorMessage = '';
+  bool _showControls = true;
+  Timer? _hideControlsTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _initPlayer();
+  }
+
+  Future<void> _initPlayer() async {
+    try {
+      _controller = VideoPlayerController.file(widget.videoFile);
+      await _controller.initialize();
+      _controller.addListener(() {
+        if (mounted) setState(() {});
+      });
+      if (mounted) {
+        setState(() {
+          _isInitialized = true;
+        });
+        _controller.play();
+        _startHideControlsTimer();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _hasError = true;
+          _errorMessage = e.toString();
+        });
+      }
+    }
+  }
+
+  void _startHideControlsTimer() {
+    _hideControlsTimer?.cancel();
+    _hideControlsTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _controller.value.isPlaying) {
+        setState(() => _showControls = false);
+      }
+    });
+  }
+
+  void _togglePlayPause() {
+    setState(() {
+      if (_controller.value.isPlaying) {
+        _controller.pause();
+        _showControls = true;
+        _hideControlsTimer?.cancel();
+      } else {
+        _controller.play();
+        _startHideControlsTimer();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _hideControlsTimer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  String _formatDuration(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_hasError) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline_rounded, color: Color(0xFFEF4444), size: 48),
+              const SizedBox(height: 12),
+              const Text(
+                'Không thể phát video này trong app',
+                style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _errorMessage,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: () => Gal.open(),
+                icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                label: const Text('Mở trong thư viện hệ thống'),
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (!_isInitialized) {
+      return const Center(
+        child: CircularProgressIndicator(
+          strokeWidth: 2.5,
+          valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF2563EB)),
+        ),
+      );
+    }
+
+    final isPlaying = _controller.value.isPlaying;
+    final position = _controller.value.position;
+    final duration = _controller.value.duration;
+    final isEnded = position >= duration && duration.inMilliseconds > 0;
+
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          _showControls = !_showControls;
+          if (_showControls && isPlaying) {
+            _startHideControlsTimer();
+          }
+        });
+      },
+      behavior: HitTestBehavior.opaque,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // Centered Video
+          Center(
+            child: AspectRatio(
+              aspectRatio: _controller.value.aspectRatio,
+              child: VideoPlayer(_controller),
+            ),
+          ),
+
+          // Permanent Overlaid GPS Watermark Stamp on Video (Bottom-Left)
+          _buildVideoGpsWatermarkOverlay(),
+
+          // Centered Big Play / Pause / Replay Button
+          AnimatedOpacity(
+            opacity: _showControls || !isPlaying ? 1.0 : 0.0,
+            duration: const Duration(milliseconds: 200),
+            child: Center(
+              child: GestureDetector(
+                onTap: isEnded
+                    ? () {
+                        _controller.seekTo(Duration.zero);
+                        _controller.play();
+                        _startHideControlsTimer();
+                      }
+                    : _togglePlayPause,
+                child: Container(
+                  width: 68,
+                  height: 68,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.black.withValues(alpha: 0.55),
+                    border: Border.all(color: Colors.white24, width: 1.5),
+                  ),
+                  child: Icon(
+                    isEnded
+                        ? Icons.replay_rounded
+                        : (isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                    color: Colors.white,
+                    size: 38,
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          // Bottom Video Scrub Controller Bar
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 200),
+            bottom: _showControls ? 85 : -80,
+            left: 16,
+            right: 16,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.70),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white12, width: 0.8),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      GestureDetector(
+                        onTap: isEnded
+                            ? () {
+                                _controller.seekTo(Duration.zero);
+                                _controller.play();
+                              }
+                            : _togglePlayPause,
+                        child: Icon(
+                          isEnded
+                              ? Icons.replay_rounded
+                              : (isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                          color: Colors.white,
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        '${_formatDuration(position)} / ${_formatDuration(duration)}',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      const Spacer(),
+                      // Volume Mute/Unmute Toggle
+                      GestureDetector(
+                        onTap: () {
+                          final currentVol = _controller.value.volume;
+                          _controller.setVolume(currentVol > 0 ? 0.0 : 1.0);
+                          setState(() {});
+                        },
+                        child: Icon(
+                          _controller.value.volume > 0
+                              ? Icons.volume_up_rounded
+                              : Icons.volume_off_rounded,
+                          color: Colors.white70,
+                          size: 20,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  VideoProgressIndicator(
+                    _controller,
+                    allowScrubbing: true,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    colors: const VideoProgressColors(
+                      playedColor: Color(0xFF2563EB),
+                      bufferedColor: Colors.white24,
+                      backgroundColor: Colors.white10,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVideoGpsWatermarkOverlay() {
+    final settings = SettingsController.instance.settings;
+    DateTime fileDate;
+    try {
+      fileDate = widget.videoFile.lastModifiedSync();
+    } catch (_) {
+      fileDate = DateTime.now();
+    }
+    final timeStr = DateFormat('HH:mm:ss').format(fileDate);
+    final dateStr = DateFormat('dd/MM/yyyy').format(fileDate);
+    final pos = LocationService.instance.currentPosition;
+    final coordStr = LocationService.formatCoordinates(pos);
+    final altStr = LocationService.formatAltitude(pos);
+    final accStr = LocationService.formatAccuracy(pos?.accuracy);
+    final headingStr = LocationService.formatHeading(pos?.heading);
+    final addr = LocationService.instance.currentAddress;
+
+    const shadows = [
+      Shadow(color: Colors.black, offset: Offset(1.5, 1.5), blurRadius: 4.0),
+      Shadow(color: Colors.black, offset: Offset(-1.0, -1.0), blurRadius: 3.0),
+      Shadow(color: Colors.black87, offset: Offset(1.0, -1.0), blurRadius: 3.0),
+      Shadow(color: Colors.black87, offset: Offset(-1.0, 1.0), blurRadius: 3.0),
+    ];
+
+    return Positioned(
+      left: 16,
+      bottom: _showControls ? 150 : 90,
+      child: IgnorePointer(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 320),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Image.asset(
+                    'assets/images/fulook_icon.png',
+                    width: 14,
+                    height: 14,
+                    fit: BoxFit.contain,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    settings.appName.trim().toUpperCase(),
+                    style: const TextStyle(
+                      color: Color(0xFF60A5FA),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.0,
+                      shadows: shadows,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text(
+                    timeStr,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      fontFamily: 'monospace',
+                      shadows: shadows,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    dateStr,
+                    style: const TextStyle(
+                      color: Color(0xFFE2E8F0),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      shadows: shadows,
+                    ),
+                  ),
+                ],
+              ),
+              if (settings.showCoordinates && coordStr.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  coordStr,
+                  style: const TextStyle(
+                    color: Color(0xFFF8FAFC),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: 'monospace',
+                    shadows: shadows,
+                  ),
+                ),
+              ],
+              if ((settings.showAltitude && pos != null) || (settings.showAccuracy && accStr.isNotEmpty)) ...[
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    if (settings.showAltitude && pos != null) 'Cao độ: $altStr',
+                    if (settings.showAccuracy && accStr.isNotEmpty) 'Sai số: $accStr',
+                  ].join(' • '),
+                  style: const TextStyle(
+                    color: Color(0xFFE2E8F0),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    shadows: shadows,
+                  ),
+                ),
+              ],
+              if (settings.showHeading && headingStr.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  'Hướng: $headingStr',
+                  style: const TextStyle(
+                    color: Color(0xFFE2E8F0),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    shadows: shadows,
+                  ),
+                ),
+              ],
+              if (settings.showAddress && addr != null && addr.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  addr,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFF1F5F9),
+                    fontSize: 11,
+                    shadows: shadows,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

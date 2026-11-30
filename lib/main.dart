@@ -57,9 +57,10 @@ class FulookApp extends StatelessWidget {
 
   ThemeData _buildDarkTheme() {
     const pitchBlack = Color(0xFF000000);
-    const surfaceDark = Color(0xFF141416);
-    const cardDark = Color(0xFF1C1C1E);
-    const emeraldAccent = Color(0xFF00E676);
+    const surfaceDark = Color(0xFF0F172A);
+    const cardDark = Color(0xFF1E293B);
+    const cobaltBlue = Color(0xFF2563EB);
+    const coralAccent = Color(0xFFF97316);
 
     final baseTheme = ThemeData(
       brightness: Brightness.dark,
@@ -71,14 +72,15 @@ class FulookApp extends StatelessWidget {
     return baseTheme.copyWith(
       scaffoldBackgroundColor: pitchBlack,
       canvasColor: pitchBlack,
+      primaryColor: cobaltBlue,
       colorScheme: const ColorScheme.dark(
-        primary: Colors.white,
-        onPrimary: Colors.black,
-        secondary: emeraldAccent,
-        onSecondary: Colors.black,
+        primary: cobaltBlue,
+        onPrimary: Colors.white,
+        secondary: coralAccent,
+        onSecondary: Colors.white,
         surface: surfaceDark,
         onSurface: Colors.white,
-        error: Color(0xFFFF453A),
+        error: Color(0xFFEF4444),
         onError: Colors.white,
       ),
       appBarTheme: const AppBarTheme(
@@ -100,11 +102,11 @@ class FulookApp extends StatelessWidget {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: Color(0xFF26262A), width: 1),
+          side: const BorderSide(color: Color(0xFF334155), width: 1),
         ),
       ),
       dividerTheme: const DividerThemeData(
-        color: Color(0xFF26262A),
+        color: Color(0xFF334155),
         thickness: 1,
         space: 1,
       ),
@@ -112,7 +114,7 @@ class FulookApp extends StatelessWidget {
         color: Colors.white,
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: const Color(0xFF242428),
+        backgroundColor: const Color(0xFF1E293B),
         contentTextStyle: const TextStyle(color: Colors.white, fontSize: 13),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         behavior: SnackBarBehavior.floating,

@@ -4,6 +4,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/storage_service.dart';
 
+const List<Shadow> _kWatermarkShadows = [
+  Shadow(offset: Offset(1, 1), blurRadius: 2.5, color: Colors.black),
+  Shadow(offset: Offset(-1, -1), blurRadius: 2.5, color: Colors.black),
+  Shadow(offset: Offset(1, -1), blurRadius: 2.5, color: Colors.black),
+  Shadow(offset: Offset(-1, 1), blurRadius: 2.5, color: Colors.black),
+  Shadow(offset: Offset(0, 1.5), blurRadius: 4.0, color: Colors.black87),
+];
+
 /// Redesigned SettingsScreen matching Figma design system (Screen 25 & 11).
 /// Features deep slate navy palette (#0A0F18), cards (#141C28, border #1E293B),
 /// Electric Dodger Blue active accents (#2563EB), live glassmorphic watermark preview,
@@ -98,6 +106,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     bool? showCustomNote,
     String? customNote,
     WatermarkPosition? watermarkPosition,
+    CameraAspectRatio? aspectRatio,
   }) {
     HapticFeedback.selectionClick();
     _controller.updateSettings(
@@ -114,6 +123,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       showCustomNote: showCustomNote,
       customNote: customNote,
       watermarkPosition: watermarkPosition,
+      aspectRatio: aspectRatio,
     );
   }
 
@@ -278,148 +288,144 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
-          // Glassmorphic Watermark Card
+          // Direct floating watermark preview (matching camera viewfinder & stamped photo)
           Padding(
-            padding: const EdgeInsets.all(12.0),
+            padding: const EdgeInsets.all(16.0),
             child: Align(
               alignment: alignment,
               child: hasAny
-                  ? Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xD90D131D),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFF243248), width: 1),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x80000000),
-                            blurRadius: 8,
-                            offset: Offset(0, 2),
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: crossAlign,
+                      children: [
+                        if (settings.showAppName && settings.appName.trim().isNotEmpty) ...[
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Image.asset(
+                                'assets/images/fulook_icon.png',
+                                width: 14,
+                                height: 14,
+                                fit: BoxFit.contain,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                settings.appName.trim().toUpperCase(),
+                                style: const TextStyle(
+                                  color: Color(0xFF38BDF8),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.8,
+                                  shadows: _kWatermarkShadows,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                        if (settings.showDateTime) ...[
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                timeStr,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.5,
+                                  shadows: _kWatermarkShadows,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                dateStr,
+                                style: const TextStyle(
+                                  color: Color(0xFFCBD5E1),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  shadows: _kWatermarkShadows,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                        if (settings.showCoordinates) ...[
+                          const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.location_on,
+                                color: Color(0xFFF97316),
+                                size: 12,
+                                shadows: _kWatermarkShadows,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                '21.0275° N, 105.8142° E',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  shadows: _kWatermarkShadows,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                        if (settings.showAltitude || settings.showAccuracy) ...[
+                          Text(
+                            [
+                              if (settings.showAltitude) 'Cao độ: 15m',
+                              if (settings.showAccuracy) 'Sai số: ±3m',
+                            ].join(' • '),
+                            style: const TextStyle(
+                              color: Color(0xFFE2E8F0),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w500,
+                              shadows: _kWatermarkShadows,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                        if (settings.showHeading) ...[
+                          const Text(
+                            'Hướng: 135° SE (Đông Nam)',
+                            style: TextStyle(
+                              color: Color(0xFFE2E8F0),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w500,
+                              shadows: _kWatermarkShadows,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                        if (settings.showCustomNote && settings.customNote.isNotEmpty) ...[
+                          Text(
+                            'Ghi chú: ${settings.customNote}',
+                            style: const TextStyle(
+                              color: Color(0xFFFDE047),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              shadows: _kWatermarkShadows,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                        ],
+                        if (settings.showAddress) ...[
+                          const Text(
+                            '123 Đ. Nguyễn Huệ, Quận 1, TP. HCM',
+                            style: TextStyle(
+                              color: Color(0xFFE2E8F0),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w400,
+                              shadows: _kWatermarkShadows,
+                            ),
                           ),
                         ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: crossAlign,
-                        children: [
-                          if (settings.showAppName && settings.appName.trim().isNotEmpty) ...[
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: const BoxDecoration(
-                                    color: Color(0xFF2563EB),
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  settings.appName.trim().toUpperCase(),
-                                  style: const TextStyle(
-                                    color: Color(0xFF38BDF8),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.8,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                          ],
-                          if (settings.showDateTime) ...[
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  timeStr,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.5,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  dateStr,
-                                  style: const TextStyle(
-                                    color: Color(0xFF94A3B8),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                          ],
-                          if (settings.showCoordinates) ...[
-                            const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.location_on, color: Color(0xFF10B981), size: 12),
-                                SizedBox(width: 4),
-                                Text(
-                                  '21.0275° N, 105.8142° E',
-                                  style: TextStyle(
-                                    color: Color(0xFFE2E8F0),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                          ],
-                          if (settings.showAltitude || settings.showAccuracy) ...[
-                            Text(
-                              [
-                                if (settings.showAltitude) 'Cao độ: 15m',
-                                if (settings.showAccuracy) 'Sai số: ±3m',
-                              ].join(' • '),
-                              style: const TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 10,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                          ],
-                          if (settings.showHeading) ...[
-                            const Text(
-                              'Hướng: 135° SE (Đông Nam)',
-                              style: TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 10,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                          ],
-                          if (settings.showCustomNote && settings.customNote.isNotEmpty) ...[
-                            Text(
-                              'Ghi chú: ${settings.customNote}',
-                              style: const TextStyle(
-                                color: Color(0xFFFDE047),
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                          ],
-                          if (settings.showAddress) ...[
-                            const Text(
-                              '123 Đ. Nguyễn Huệ, Quận 1, TP. HCM',
-                              style: TextStyle(
-                                color: Color(0xFFCBD5E1),
-                                fontSize: 10,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                      ],
                     )
                   : const Center(
                       child: Text(
@@ -729,7 +735,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  /// CÔNG CỤ KHUNG NGẮM (Lưới 3x3 & Hẹn giờ chụp)
+  /// CÔNG CỤ KHUNG NGẮM (Tỉ lệ khung hình, Lưới 3x3 & Hẹn giờ chụp)
   Widget _buildCameraToolsCard(SettingsModel settings) {
     return Container(
       decoration: BoxDecoration(
@@ -739,6 +745,102 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       child: Column(
         children: [
+          // Tỉ lệ khung hình máy ảnh
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E3A8A),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(
+                        Icons.aspect_ratio_rounded,
+                        color: Color(0xFF38BDF8),
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Tỉ lệ khung hình chụp',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Cắt khung kính ngắm và kích thước ảnh chụp',
+                            style: TextStyle(
+                              color: Color(0xFF64748B),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: CameraAspectRatio.values.map((ratio) {
+                    final isSelected = settings.aspectRatio == ratio;
+                    return Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          _updateSettings(aspectRatio: ratio);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          decoration: BoxDecoration(
+                            color: isSelected ? const Color(0xFF2563EB) : const Color(0xFF0F172A),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: isSelected ? const Color(0xFF3B82F6) : const Color(0xFF1E293B),
+                              width: 1.2,
+                            ),
+                            boxShadow: isSelected
+                                ? const [
+                                    BoxShadow(
+                                      color: Color(0x592563EB),
+                                      blurRadius: 6,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Center(
+                            child: Text(
+                              ratio.displayName,
+                              style: TextStyle(
+                                color: isSelected ? Colors.white : const Color(0xFF94A3B8),
+                                fontSize: 12,
+                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+          _buildDivider(),
+
           // Lưới 3x3
           _buildSwitchRow(
             icon: Icons.grid_3x3_rounded,
@@ -1112,29 +1214,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
       decoration: BoxDecoration(
-        color: const Color(0xFF141C28),
+        color: const Color(0xFF0F172A),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF243248), width: 1),
+        border: Border.all(color: const Color(0xFF1E3A8A).withValues(alpha: 0.6), width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
         children: [
           Image.asset(
             'assets/images/fulook_full_logo.png',
-            height: 48,
+            height: 64,
             fit: BoxFit.contain,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           const Text(
-            'Máy ảnh khảo sát & Đóng dấu tọa độ GPS',
+            'Máy ảnh khảo sát & Đóng dấu tọa độ GPS Chuyên nghiệp',
+            textAlign: TextAlign.center,
             style: TextStyle(
-              color: Color(0xFF94A3B8),
-              fontSize: 12.5,
-              fontWeight: FontWeight.w500,
+              color: Color(0xFFE2E8F0),
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
           const Text(
-            'Phiên bản 1.0.0 • 100% Offline-First • Zero-Server',
+            'Phiên bản 2.5.0 • 100% Offline-First • Chuẩn nhận diện Fulook',
+            textAlign: TextAlign.center,
             style: TextStyle(
               color: Color(0xFF64748B),
               fontSize: 11,
