@@ -48,6 +48,9 @@ class _CameraScreenState extends State<CameraScreen>
   /// to face the user's eye level when holding horizontally or vertically,
   /// even when Android system Auto-Rotate is locked!
   int get _deviceQuarterTurns {
+    if (_manualLandscape) {
+      return 1;
+    }
     if (_controller != null) {
       switch (_controller!.value.deviceOrientation) {
         case DeviceOrientation.landscapeLeft:
@@ -57,10 +60,10 @@ class _CameraScreenState extends State<CameraScreen>
         case DeviceOrientation.portraitDown:
           return 2; // 180°
         case DeviceOrientation.portraitUp:
-          return 0;
+          break;
       }
     }
-    if (_manualLandscape || MediaQuery.of(context).orientation == Orientation.landscape) {
+    if (MediaQuery.of(context).orientation == Orientation.landscape) {
       return 1;
     }
     return 0;
@@ -644,10 +647,14 @@ class _CameraScreenState extends State<CameraScreen>
       // Request microphone permission for video audio
       await Permission.microphone.request();
 
-      // Lock orientation for video capture if in manual landscape
-      if (_manualLandscape) {
+      // Lock orientation for video capture if in landscape orientation
+      if (_deviceQuarterTurns == 1) {
         try {
           await _controller?.lockCaptureOrientation(DeviceOrientation.landscapeLeft);
+        } catch (_) {}
+      } else if (_deviceQuarterTurns == 3) {
+        try {
+          await _controller?.lockCaptureOrientation(DeviceOrientation.landscapeRight);
         } catch (_) {}
       } else {
         try {
@@ -803,10 +810,14 @@ class _CameraScreenState extends State<CameraScreen>
     _shutterFlashAnimController.forward(from: 0.0);
 
     try {
-      // Apply physical capture orientation lock for manual landscape toggle if requested
-      if (_manualLandscape) {
+      // Apply physical capture orientation lock if in landscape orientation
+      if (_deviceQuarterTurns == 1) {
         try {
           await _controller?.lockCaptureOrientation(DeviceOrientation.landscapeLeft);
+        } catch (_) {}
+      } else if (_deviceQuarterTurns == 3) {
+        try {
+          await _controller?.lockCaptureOrientation(DeviceOrientation.landscapeRight);
         } catch (_) {}
       } else {
         try {
@@ -1399,14 +1410,14 @@ class _CameraScreenState extends State<CameraScreen>
     CrossAxisAlignment crossAlign = CrossAxisAlignment.start;
 
     if (_deviceQuarterTurns == 1) {
-      // Landscape Left: user's bottom-left is Top-Right in portrait coordinate space
-      right = margin + 8;
+      // Landscape Left: user's bottom-left is Left-Top in portrait coordinate space
+      left = margin + 8;
       top = safeTop + 8;
       quarterTurns = 1;
       crossAlign = CrossAxisAlignment.start;
     } else if (_deviceQuarterTurns == 3) {
-      // Landscape Right: user's bottom-left is Bottom-Left in portrait coordinate space
-      left = margin + 8;
+      // Landscape Right: user's bottom-left is Right-Bottom in portrait coordinate space
+      right = margin + 8;
       bottom = safeBottom + 8;
       quarterTurns = 3;
       crossAlign = CrossAxisAlignment.start;
