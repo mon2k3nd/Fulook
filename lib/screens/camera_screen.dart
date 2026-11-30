@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
@@ -35,6 +36,7 @@ class _CameraScreenState extends State<CameraScreen>
   int _selectedCameraIndex = 0;
   bool _isCameraInitialized = false;
   bool _isCameraBusy = false;
+  bool _isDemoMode = false;
   String? _cameraErrorMessage;
 
   // Camera operating mode: photo or video
@@ -205,15 +207,17 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _initCameras() async {
     try {
-      // Request camera permission independently so microphone does not block camera preview
-      final cameraStatus = await Permission.camera.request();
-      if (!cameraStatus.isGranted) {
-        if (mounted) {
-          setState(() {
-            _cameraErrorMessage = 'Cần cấp quyền máy ảnh để xem trước và chụp ảnh.';
-          });
+      if (!kIsWeb) {
+        // Request camera permission independently so microphone does not block camera preview
+        final cameraStatus = await Permission.camera.request();
+        if (!cameraStatus.isGranted) {
+          if (mounted) {
+            setState(() {
+              _cameraErrorMessage = 'Cần cấp quyền máy ảnh để xem trước và chụp ảnh.';
+            });
+          }
+          return;
         }
-        return;
       }
 
       final cameras = await availableCameras();
@@ -259,8 +263,8 @@ class _CameraScreenState extends State<CameraScreen>
 
     CameraController newController = CameraController(
       cameraDescription,
-      ResolutionPreset.max,
-      enableAudio: true,
+      kIsWeb ? ResolutionPreset.high : ResolutionPreset.max,
+      enableAudio: !kIsWeb,
     );
 
     try {
@@ -705,6 +709,22 @@ class _CameraScreenState extends State<CameraScreen>
   /// Main shutter capture routine:
   /// Captures photo -> gets GPS fix -> applies watermark -> saves to album -> updates thumbnail
   Future<void> _capturePhoto() async {
+    if (_isDemoMode) {
+      HapticFeedback.heavyImpact();
+      _shutterFlashAnimController.forward(from: 0.0);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Đã chụp ảnh mô phỏng thành công!'),
+            backgroundColor: const Color(0xFF2563EB),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        );
+      }
+      return;
+    }
+
     if (_controller == null || !_isCameraInitialized || _isCapturing || _isCameraBusy) {
       return;
     }
@@ -849,6 +869,55 @@ class _CameraScreenState extends State<CameraScreen>
 
   /// Responsive live camera viewfinder with immersive full-screen cover layout
   Widget _buildCameraViewfinder(BoxConstraints constraints) {
+    if (_isDemoMode) {
+      return GestureDetector(
+        onTapUp: (details) => _handleViewfinderTap(details, constraints),
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          color: const Color(0xFF0F172A),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Container(
+                decoration: const BoxDecoration(
+                  gradient: RadialGradient(
+                    center: Alignment.center,
+                    radius: 0.9,
+                    colors: [
+                      Color(0xFF1E293B),
+                      Color(0xFF090D14),
+                    ],
+                  ),
+                ),
+              ),
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.camera_alt_outlined,
+                      size: 48,
+                      color: Colors.white.withValues(alpha: 0.25),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'KÍNH NGẮM MÁY ẢNH (CHẾ ĐỘ XEM TRƯỚC)',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.35),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (!_isCameraInitialized || _controller == null) {
       return const Center(
         child: CircularProgressIndicator(
@@ -891,14 +960,25 @@ class _CameraScreenState extends State<CameraScreen>
         child: SafeArea(
           child: Stack(
             children: [
-              // Top Right: Settings button
+              // Top Right: Gallery button & Settings button
               Positioned(
                 top: 8,
                 right: 16,
-                child: _buildIconButton(
-                  icon: Icons.settings_outlined,
-                  tooltip: 'Cài đặt',
-                  onPressed: _openSettings,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildIconButton(
+                      icon: Icons.photo_library_outlined,
+                      tooltip: 'Thư viện',
+                      onPressed: _openGallery,
+                    ),
+                    const SizedBox(width: 8),
+                    _buildIconButton(
+                      icon: Icons.settings_outlined,
+                      tooltip: 'Cài đặt',
+                      onPressed: _openSettings,
+                    ),
+                  ],
                 ),
               ),
 
@@ -957,6 +1037,14 @@ class _CameraScreenState extends State<CameraScreen>
                         width: double.infinity,
                         child: ElevatedButton(
                           onPressed: () async {
+                            if (kIsWeb) {
+                              setState(() {
+                                _isDemoMode = true;
+                                _cameraErrorMessage = null;
+                              });
+                              _initCameras();
+                              return;
+                            }
                             final currentStatus = await Permission.camera.status;
                             if (currentStatus.isPermanentlyDenied) {
                               await openAppSettings();
@@ -1010,6 +1098,25 @@ class _CameraScreenState extends State<CameraScreen>
                           child: const Text(
                             'Mở Cài đặt máy',
                             style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      // Tertiary button: Chế độ xem trước giao diện máy ảnh
+                      SizedBox(
+                        width: double.infinity,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            setState(() {
+                              _isDemoMode = true;
+                              _cameraErrorMessage = null;
+                            });
+                          },
+                          icon: const Icon(Icons.remove_red_eye_outlined, size: 18),
+                          label: const Text('Xem thử giao diện máy ảnh (Chế độ xem trước)'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFF60A5FA),
+                            padding: const EdgeInsets.symmetric(vertical: 14),
                           ),
                         ),
                       ),

@@ -26,6 +26,7 @@ class StorageService {
 
   /// Save photo file to app directory and into the native device Photo Gallery/Album.
   Future<File> savePhoto(File imageFile) async {
+    if (kIsWeb) return imageFile;
     final dir = await _photosDirectory;
     final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
     final millis = DateTime.now().millisecond;
@@ -46,6 +47,7 @@ class StorageService {
 
   /// Save recorded video file to app directory and into the native device Photo Gallery/Album.
   Future<File> saveVideo(File videoFile) async {
+    if (kIsWeb) return videoFile;
     final dir = await _photosDirectory;
     final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
     final millis = DateTime.now().millisecond;
@@ -75,6 +77,7 @@ class StorageService {
 
   /// List all saved photos and videos from local storage, sorted newest first.
   Future<List<File>> getSavedPhotos() async {
+    if (kIsWeb) return [];
     try {
       final dir = await _photosDirectory;
       if (!await dir.exists()) return [];
@@ -110,6 +113,7 @@ class StorageService {
 
   /// Get path of the latest captured photo for thumbnail preview.
   Future<String?> getLatestPhotoPath() async {
+    if (kIsWeb) return null;
     final photos = await getSavedPhotos();
     if (photos.isNotEmpty) {
       return photos.first.path;
@@ -119,6 +123,7 @@ class StorageService {
 
   /// Delete a photo from local app storage.
   Future<bool> deletePhoto(File photoFile) async {
+    if (kIsWeb) return true;
     try {
       if (await photoFile.exists()) {
         await photoFile.delete();
