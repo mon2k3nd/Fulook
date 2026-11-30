@@ -642,6 +642,17 @@ class _CameraScreenState extends State<CameraScreen>
       // Request microphone permission for video audio
       await Permission.microphone.request();
 
+      // Lock orientation for video capture if in manual landscape
+      if (_manualLandscape) {
+        try {
+          await _controller?.lockCaptureOrientation(DeviceOrientation.landscapeLeft);
+        } catch (_) {}
+      } else {
+        try {
+          await _controller?.unlockCaptureOrientation();
+        } catch (_) {}
+      }
+
       HapticFeedback.heavyImpact();
       await _controller!.startVideoRecording();
       _recordingSeconds = 0;
@@ -790,6 +801,17 @@ class _CameraScreenState extends State<CameraScreen>
     _shutterFlashAnimController.forward(from: 0.0);
 
     try {
+      // Apply physical capture orientation lock for manual landscape toggle if requested
+      if (_manualLandscape) {
+        try {
+          await _controller?.lockCaptureOrientation(DeviceOrientation.landscapeLeft);
+        } catch (_) {}
+      } else {
+        try {
+          await _controller?.unlockCaptureOrientation();
+        } catch (_) {}
+      }
+
       // 1. Take raw picture from camera sensor (instant snapshot)
       final XFile rawFile = await _controller!.takePicture();
 
@@ -954,7 +976,7 @@ class _CameraScreenState extends State<CameraScreen>
       return Rect.fromLTWH(0, 0, screenWidth, screenHeight);
     }
 
-    final isLandscape = (screenWidth > screenHeight) || _manualLandscape;
+    final isLandscape = (screenWidth > screenHeight) || _isLandscapeMode;
     final effectiveRatio = isLandscape ? (1.0 / pRatio) : pRatio;
 
     double vfWidth;
