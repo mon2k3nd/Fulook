@@ -25,6 +25,8 @@ class WatermarkService {
 
   factory WatermarkService() => instance;
 
+  static ui.Image? _cachedLogoImage;
+
   /// Legacy helper for safe ASCII conversion if needed.
   static String normalizeVietnamese(String str) => _normalizeVietnamese(str);
 
@@ -117,14 +119,17 @@ class WatermarkService {
       final scale = (minDim / 420.0).clamp(1.2, 5.0) * 0.45;
       final margin = minDim * 0.04;
 
-      // Try loading official Fulook brand icon for 1:1 match with live viewfinder
-      ui.Image? logoImage;
-      try {
-        final data = await rootBundle.load('assets/images/fulook_icon.png');
-        final logoCodec = await ui.instantiateImageCodec(data.buffer.asUint8List());
-        final logoFrame = await logoCodec.getNextFrame();
-        logoImage = logoFrame.image;
-      } catch (_) {}
+      // Load official Fulook brand icon with memory caching for instant 0ms stamping
+      ui.Image? logoImage = _cachedLogoImage;
+      if (logoImage == null) {
+        try {
+          final data = await rootBundle.load('assets/images/fulook_icon.png');
+          final logoCodec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+          final logoFrame = await logoCodec.getNextFrame();
+          logoImage = logoFrame.image;
+          _cachedLogoImage = logoImage;
+        } catch (_) {}
+      }
 
       final now = timestamp ?? DateTime.now();
       final timeStr = DateFormat('HH:mm:ss').format(now);
