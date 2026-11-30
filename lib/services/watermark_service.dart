@@ -114,10 +114,10 @@ class WatermarkService {
       final dstRect = Rect.fromLTWH(0, 0, outputWidth, outputHeight);
       canvas.drawImageRect(photo, srcRect, dstRect, Paint());
 
-      // Scale factor relative to a standard 420px mobile viewport based on minDim
+      // Responsive scale factor based on minDim (scales gracefully from 720p up to 4K / 50MP)
       final minDim = outputWidth < outputHeight ? outputWidth : outputHeight;
-      final scale = (minDim / 420.0).clamp(1.2, 5.0) * 0.45;
-      final margin = minDim * 0.04;
+      final scale = (minDim / 720.0).clamp(0.85, 6.0);
+      final margin = (minDim * 0.04).clamp(16.0, 160.0);
 
       // Load official Fulook brand icon with memory caching for instant 0ms stamping
       ui.Image? logoImage = _cachedLogoImage;
@@ -151,15 +151,17 @@ class WatermarkService {
           ? LocationService.formatHeading(position.heading)
           : '';
 
-      // High contrast text shadows for infallible readability over any surface
-      final textShadows = const [
-        Shadow(color: Colors.black, offset: Offset(1.5, 1.5), blurRadius: 4.0),
-        Shadow(color: Colors.black, offset: Offset(-1.0, -1.0), blurRadius: 3.0),
-        Shadow(color: Colors.black87, offset: Offset(1.0, -1.0), blurRadius: 3.0),
-        Shadow(color: Colors.black87, offset: Offset(-1.0, 1.0), blurRadius: 3.0),
+      // High contrast text shadows scaling proportionately with resolution
+      final sOffset = (1.5 * scale).clamp(1.5, 6.0);
+      final sBlur = (3.5 * scale).clamp(3.0, 10.0);
+      final textShadows = [
+        Shadow(color: Colors.black, offset: Offset(sOffset, sOffset), blurRadius: sBlur),
+        Shadow(color: Colors.black, offset: Offset(-sOffset * 0.7, -sOffset * 0.7), blurRadius: sBlur * 0.8),
+        Shadow(color: Colors.black87, offset: Offset(sOffset * 0.7, -sOffset * 0.7), blurRadius: sBlur * 0.8),
+        Shadow(color: Colors.black87, offset: Offset(-sOffset * 0.7, sOffset * 0.7), blurRadius: sBlur * 0.8),
       ];
 
-      final maxTextWidth = (320.0 * scale).clamp(240.0, outputWidth * 0.78);
+      final maxTextWidth = (outputWidth * 0.78).clamp(240.0, outputWidth - margin * 2);
 
       // 1. App name / Brand header
       TextPainter? brandPainter;
@@ -169,7 +171,7 @@ class WatermarkService {
             text: settings.appName.trim().toUpperCase(),
             style: TextStyle(
               color: const Color(0xFF60A5FA),
-              fontSize: 12.0 * scale,
+              fontSize: 12.5 * scale,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.0,
               shadows: textShadows,
@@ -188,7 +190,7 @@ class WatermarkService {
           text: '$timeStr  ',
           style: TextStyle(
             color: Colors.white,
-            fontSize: 19.0 * scale,
+            fontSize: 20.0 * scale,
             fontWeight: FontWeight.w700,
             fontFamily: 'monospace',
             letterSpacing: 0.5,
@@ -199,7 +201,7 @@ class WatermarkService {
           text: '$dateStr\n',
           style: TextStyle(
             color: const Color(0xFFE2E8F0),
-            fontSize: 12.5 * scale,
+            fontSize: 13.0 * scale,
             fontWeight: FontWeight.w500,
             shadows: textShadows,
           ),
@@ -212,7 +214,7 @@ class WatermarkService {
           text: '$coordStr\n',
           style: TextStyle(
             color: const Color(0xFFF8FAFC),
-            fontSize: 12.5 * scale,
+            fontSize: 13.0 * scale,
             fontWeight: FontWeight.w600,
             fontFamily: 'monospace',
             height: 1.3,

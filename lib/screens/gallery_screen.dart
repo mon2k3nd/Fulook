@@ -1276,12 +1276,14 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // Centered Video
+          // Centered Video with proper aspect ratio scaling
           Center(
-            child: AspectRatio(
-              aspectRatio: _controller.value.aspectRatio,
-              child: VideoPlayer(_controller),
-            ),
+            child: _controller.value.aspectRatio > 0
+                ? AspectRatio(
+                    aspectRatio: _controller.value.aspectRatio,
+                    child: VideoPlayer(_controller),
+                  )
+                : const SizedBox.shrink(),
           ),
 
           // Permanent Overlaid GPS Watermark Stamp on Video (Bottom-Left)
@@ -1403,6 +1405,9 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
 
   Widget _buildVideoGpsWatermarkOverlay() {
     final settings = SettingsController.instance.settings;
+    final isLandscape = MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
+    final bottomOffset = _showControls ? (isLandscape ? 78.0 : 150.0) : (isLandscape ? 20.0 : 90.0);
+
     DateTime fileDate;
     try {
       fileDate = widget.videoFile.lastModifiedSync();
@@ -1427,7 +1432,7 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
 
     return Positioned(
       left: 16,
-      bottom: _showControls ? 150 : 90,
+      bottom: bottomOffset,
       child: IgnorePointer(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 320),

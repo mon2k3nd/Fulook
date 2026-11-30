@@ -136,4 +136,9 @@ class StorageService {
       return false;
     }
   }
+
+  /// Delete a photo or video by file path.
+  Future<bool> deletePhotoByPath(String path) async {
+    return deletePhoto(File(path));
+  }
 }

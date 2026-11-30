@@ -1740,16 +1740,19 @@ class _CameraScreenState extends State<CameraScreen>
                 child: AnimatedRotation(
                   turns: _deviceRotationTurns,
                   duration: const Duration(milliseconds: 250),
-                  child: _isRecordingVideo
-                      ? Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _buildRecordingTimerPill(),
-                            const SizedBox(width: 8),
-                            _buildGpsIndicatorPill(),
-                          ],
-                        )
-                      : _buildGpsIndicatorPill(),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: _isRecordingVideo
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _buildRecordingTimerPill(),
+                              const SizedBox(width: 8),
+                              _buildGpsIndicatorPill(),
+                            ],
+                          )
+                        : _buildGpsIndicatorPill(),
+                  ),
                 ),
               ),
             ),
