@@ -20,10 +20,10 @@ void main() async {
     ),
   );
 
-  // Allow portrait and landscape orientations
+  // Keep app-level orientations flexible for Gallery & Settings
+  // (CameraScreen locks portrait while active and unlocks on navigation/dispose)
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
     DeviceOrientation.landscapeLeft,
     DeviceOrientation.landscapeRight,
   ]);
@@ -80,8 +80,30 @@ class FulookApp extends StatelessWidget {
         onSecondary: Colors.white,
         surface: surfaceDark,
         onSurface: Colors.white,
+        surfaceContainerHighest: cardDark,
+        outline: Color(0xFF334155),
         error: Color(0xFFEF4444),
         onError: Colors.white,
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return Colors.white;
+          return const Color(0xFFCBD5E1);
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return cobaltBlue;
+          return const Color(0xFF334155);
+        }),
+        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+        trackOutlineWidth: WidgetStateProperty.all(0),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: surfaceDark,
+        surfaceTintColor: Colors.transparent,
+        modalBackgroundColor: surfaceDark,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
       ),
       appBarTheme: const AppBarTheme(
         backgroundColor: pitchBlack,
