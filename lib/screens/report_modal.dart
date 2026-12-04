@@ -12,8 +12,7 @@ import 'package:fulook/services/offline_pdf_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 
-/// Presents [OfflineReportModal] as a clean full-height slide-up modal matching
-/// the FULOOK Offline Pro design system. Returns the generated PDF [File] if saved.
+/// Presents [OfflineReportModal] as a fast slide-up modal. Returns the generated PDF [File] if saved.
 Future<File?> showOfflineReportModal(
   BuildContext context, {
   required String projectName,
@@ -23,8 +22,8 @@ Future<File?> showOfflineReportModal(
   return Navigator.of(context).push<File?>(
     PageRouteBuilder<File?>(
       opaque: true,
-      transitionDuration: const Duration(milliseconds: 340),
-      reverseTransitionDuration: const Duration(milliseconds: 280),
+      transitionDuration: const Duration(milliseconds: 180),
+      reverseTransitionDuration: const Duration(milliseconds: 160),
       pageBuilder: (context, animation, secondaryAnimation) {
         return OfflineReportModal(
           projectName: projectName,
@@ -36,21 +35,20 @@ Future<File?> showOfflineReportModal(
         final curved = CurvedAnimation(
           parent: animation,
           curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
         );
         return SlideTransition(
           position: Tween<Offset>(
-            begin: const Offset(0, 1),
+            begin: const Offset(0, 0.15),
             end: Offset.zero,
           ).animate(curved),
-          child: child,
+          child: FadeTransition(opacity: curved, child: child),
         );
       },
     ),
   );
 }
 
-/// Instant Offline Field Report preview & real PDF 1.4 export modal.
+/// Offline Field Report preview & PDF 1.4 export modal.
 class OfflineReportModal extends StatefulWidget {
   final String projectName;
   final List<ReportEvidenceItem> items;
@@ -100,7 +98,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
         if (item.metadata == null) {
           try {
-            final loaded = await StorageService.instance.loadMediaMetadata(item.file);
+            final loaded =
+                await StorageService.instance.loadMediaMetadata(item.file);
             if (loaded != null) {
               updated[index] = ReportEvidenceItem(
                 file: item.file,
@@ -115,15 +114,13 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     );
 
     if (mounted && (changed || _fileDateCache.isNotEmpty)) {
-      setState(() {
-        _resolvedItems = updated;
-      });
+      setState(() => _resolvedItems = updated);
     }
   }
 
   String get _displayProjectName {
     final trimmed = widget.projectName.trim();
-    return trimmed.isNotEmpty ? trimmed : 'Dự án FULOOK Offline';
+    return trimmed.isNotEmpty ? trimmed : 'Báo cáo hiện trường';
   }
 
   String get _effectiveInspectorName {
@@ -157,7 +154,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = 'Không thể xuất PDF Offline: $e';
+        _errorMessage = 'Không thể xuất PDF: $e';
         _isGenerating = false;
       });
     }
@@ -171,7 +168,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       await SharePlus.instance.share(
         ShareParams(
           files: [XFile(pdfFile.path)],
-          text: 'Báo cáo Hiện trường Offline — $_displayProjectName',
+          text: _displayProjectName,
         ),
       );
     } catch (e) {
@@ -200,212 +197,194 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         .where((e) => (e.metadata?.sha256Hash?.isNotEmpty ?? false))
         .length;
 
-    final emeraldColor = c.isDark
-        ? const Color(0xFF34D399)
-        : const Color(0xFF059669);
-    final emeraldBg = const Color(0xFF10B981).withValues(
-      alpha: c.isDark ? 0.16 : 0.11,
-    );
-
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) {
-          Navigator.of(context).pop(_savedPdfFile);
-        }
+        if (!didPop) Navigator.of(context).pop(_savedPdfFile);
       },
       child: Scaffold(
         backgroundColor: c.bgChrome,
         body: Column(
-        children: [
-          // Header (48px below SafeArea top, t-chrome)
-          Container(
-            padding: EdgeInsets.only(top: padding.top),
-            decoration: BoxDecoration(
-              color: c.bgChrome,
-              border: Border(bottom: BorderSide(color: c.hairline, width: 1)),
-            ),
-            child: SizedBox(
-              height: 48,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: padding.left + 8,
-                  right: padding.right + 8,
-                ),
-                child: Row(
-                  children: [
-                    TextButton(
-                      onPressed: () {
-                        HapticFeedback.lightImpact();
-                        Navigator.of(context).pop(_savedPdfFile);
-                      },
-                      style: TextButton.styleFrom(
-                        foregroundColor: c.ink2,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: const Size(48, 40),
+          children: [
+            _buildHeader(c, padding),
+            Expanded(
+              child: Container(
+                color: c.bgElevated,
+                width: double.infinity,
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 680),
+                    child: ListView(
+                      padding: EdgeInsets.fromLTRB(
+                        padding.left + 16,
+                        14,
+                        padding.right + 16,
+                        padding.bottom + 24,
                       ),
-                      child: Text(
-                        'Đóng',
-                        style: TextStyle(
-                          color: c.ink2,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
+                      children: [
+                        if (_savedPdfFile != null) ...[
+                          _buildSuccessBanner(c),
+                          const SizedBox(height: 12),
+                        ],
+                        if (_errorMessage != null) ...[
+                          _buildErrorBanner(c),
+                          const SizedBox(height: 12),
+                        ],
+                        _buildSummaryCard(
+                          c: c,
+                          videoCount: videoCount,
+                          verifiedCount: verifiedCount,
                         ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        'Báo cáo Hiện trường Offline',
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: c.ink,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.1,
-                        ),
-                      ),
-                    ),
-                    _isGenerating
-                        ? Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 14),
-                            child: SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.2,
-                                color: c.skyDeep,
-                              ),
-                            ),
-                          )
-                        : TextButton(
-                            onPressed: _resolvedItems.isEmpty ? null : _exportPdf,
-                            style: TextButton.styleFrom(
-                              foregroundColor: c.skyDeep,
-                              disabledForegroundColor: c.muted,
-                              padding: const EdgeInsets.symmetric(horizontal: 8),
-                              minimumSize: const Size(56, 40),
-                            ),
-                            child: Text(
-                              'Lưu PDF',
-                              style: TextStyle(
-                                color: _resolvedItems.isEmpty ? c.muted : c.skyDeep,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // Body (t-elevated)
-          Expanded(
-            child: Container(
-              color: c.bgElevated,
-              width: double.infinity,
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 680),
-                  child: ListView(
-                    physics: const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics(),
-                    ),
-                    padding: EdgeInsets.fromLTRB(
-                      padding.left + 16,
-                      14,
-                      padding.right + 16,
-                      padding.bottom + 24,
-                    ),
-                    children: [
-                      if (_savedPdfFile != null) ...[
-                        _buildSuccessBanner(c, emeraldColor, emeraldBg),
-                        const SizedBox(height: 12),
-                      ],
-                      if (_errorMessage != null) ...[
-                        _buildErrorBanner(c),
-                        const SizedBox(height: 12),
-                      ],
-                      _buildSummaryCard(
-                        c: c,
-                        emeraldColor: emeraldColor,
-                        emeraldBg: emeraldBg,
-                        videoCount: videoCount,
-                        verifiedCount: verifiedCount,
-                      ),
-                      const SizedBox(height: 16),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 2),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                'DANH SÁCH CHỨNG CỨ (${_resolvedItems.length})',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: c.muted,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.7,
+                        const SizedBox(height: 16),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'DANH SÁCH (${_resolvedItems.length})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: c.muted,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.7,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Text(
-                              'Định dạng ${settings.coordinateFormat.tag}',
-                              style: TextStyle(
-                                color: c.skyText,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
+                              Text(
+                                settings.coordinateFormat.tag,
+                                style: TextStyle(
+                                  color: c.skyText,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      if (_resolvedItems.isEmpty)
-                        _buildEmptyCard(c)
-                      else
-                        for (int i = 0; i < _resolvedItems.length; i++) ...[
-                          _buildEvidenceCard(
-                            c: c,
-                            index: i,
-                            item: _resolvedItems[i],
-                            coordFormat: settings.coordinateFormat,
-                            emeraldColor: emeraldColor,
+                            ],
                           ),
-                          if (i < _resolvedItems.length - 1)
-                            const SizedBox(height: 10),
-                        ],
-                    ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (_resolvedItems.isEmpty)
+                          _buildEmptyCard(c)
+                        else
+                          for (int i = 0; i < _resolvedItems.length; i++) ...[
+                            _buildEvidenceCard(
+                              c: c,
+                              index: i,
+                              item: _resolvedItems[i],
+                              coordFormat: settings.coordinateFormat,
+                            ),
+                            if (i < _resolvedItems.length - 1)
+                              const SizedBox(height: 10),
+                          ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
     );
   }
 
-  Widget _buildSuccessBanner(
-    FulookColors c,
-    Color emeraldColor,
-    Color emeraldBg,
-  ) {
+  Widget _buildHeader(FulookColors c, EdgeInsets padding) {
+    return Container(
+      padding: EdgeInsets.only(top: padding.top),
+      decoration: BoxDecoration(
+        color: c.bgChrome,
+        border: Border(bottom: BorderSide(color: c.hairline, width: 1)),
+      ),
+      child: SizedBox(
+        height: 48,
+        child: Padding(
+          padding: EdgeInsets.only(
+            left: padding.left + 8,
+            right: padding.right + 8,
+          ),
+          child: Row(
+            children: [
+              TextButton(
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  Navigator.of(context).pop(_savedPdfFile);
+                },
+                style: TextButton.styleFrom(
+                  foregroundColor: c.ink2,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(48, 40),
+                ),
+                child: Text(
+                  'Đóng',
+                  style: TextStyle(
+                    color: c.ink2,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  'Báo cáo Hiện trường Offline',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.1,
+                  ),
+                ),
+              ),
+              _isGenerating
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: c.skyDeep,
+                        ),
+                      ),
+                    )
+                  : TextButton(
+                      onPressed: _resolvedItems.isEmpty ? null : _exportPdf,
+                      style: TextButton.styleFrom(
+                        foregroundColor: c.skyDeep,
+                        disabledForegroundColor: c.muted,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(56, 40),
+                      ),
+                      child: Text(
+                        'Lưu PDF',
+                        style: TextStyle(
+                          color: _resolvedItems.isEmpty ? c.muted : c.skyDeep,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSuccessBanner(FulookColors c) {
     final pdfFile = _savedPdfFile!;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: emeraldBg,
+        color: c.emeraldTint,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: const Color(0xFF10B981).withValues(alpha: 0.45),
+          color: c.emerald.withValues(alpha: 0.45),
           width: 1,
         ),
       ),
@@ -414,11 +393,11 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         children: [
           Row(
             children: [
-              Icon(Icons.check_circle_rounded, color: emeraldColor, size: 19),
+              Icon(Icons.check_circle_rounded, color: c.emerald, size: 18),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Đã lưu báo cáo PDF Offline',
+                  'Đã lưu tệp PDF',
                   style: TextStyle(
                     color: c.ink,
                     fontSize: 14,
@@ -431,7 +410,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
           const SizedBox(height: 6),
           Text(
             pdfFile.path,
-            maxLines: 3,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: c.ink2,
@@ -456,10 +435,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   backgroundColor: c.skyDeep,
                   foregroundColor: Colors.white,
                   elevation: 0,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
@@ -470,7 +446,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   Clipboard.setData(ClipboardData(text: pdfFile.path));
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                      content: Text('Đã sao chép đường dẫn tệp PDF'),
+                      content: Text('Đã sao chép đường dẫn PDF'),
                       duration: Duration(seconds: 2),
                     ),
                   );
@@ -486,10 +462,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                 ),
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: c.hairline),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
@@ -506,29 +479,19 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFEF4444).withValues(alpha: c.isDark ? 0.16 : 0.10),
+        color: c.dangerTint,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: const Color(0xFFEF4444).withValues(alpha: 0.45),
-        ),
+        border: Border.all(color: c.danger.withValues(alpha: 0.45)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(
-            Icons.error_outline_rounded,
-            color: Color(0xFFEF4444),
-            size: 19,
-          ),
+          Icon(Icons.error_outline_rounded, color: c.danger, size: 18),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               _errorMessage!,
-              style: TextStyle(
-                color: c.ink,
-                fontSize: 12.5,
-                height: 1.35,
-              ),
+              style: TextStyle(color: c.ink, fontSize: 12.5, height: 1.35),
             ),
           ),
         ],
@@ -538,21 +501,18 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
   Widget _buildSummaryCard({
     required FulookColors c,
-    required Color emeraldColor,
-    required Color emeraldBg,
     required int videoCount,
     required int verifiedCount,
   }) {
     final photoCount = _resolvedItems.length - videoCount;
     final String evidenceBreakdown;
     if (videoCount > 0 && photoCount > 0) {
-      evidenceBreakdown = '$photoCount ảnh • $videoCount video chứng cứ';
+      evidenceBreakdown = '$photoCount ảnh • $videoCount video';
     } else if (videoCount > 0) {
-      evidenceBreakdown = '$videoCount video chứng cứ';
+      evidenceBreakdown = '$videoCount video';
     } else {
-      evidenceBreakdown = '$photoCount ảnh chứng cứ';
+      evidenceBreakdown = '$photoCount ảnh';
     }
-    final countSubtitle = 'Xuất cục bộ không cần mạng • $evidenceBreakdown';
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -560,71 +520,22 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         color: c.bgCard,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: c.hairline, width: 1),
-        boxShadow: c.isDark
-            ? null
-            : [
-                BoxShadow(
-                  color: const Color(0xFF0F172A).withValues(alpha: 0.04),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
-                ),
-              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-              Text(
-                'BÁO CÁO HIỆN TRƯỜNG OFFLINE',
-                style: TextStyle(
-                  color: c.skyText,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.7,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: emeraldBg,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFF10B981).withValues(alpha: 0.35),
-                    width: 0.8,
-                  ),
-                ),
-                child: Text(
-                  '✓ Đã xác thực GNSS',
-                  style: TextStyle(
-                    color: emeraldColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-            ),
-          ),
-          const SizedBox(height: 10),
           Text(
             _displayProjectName,
             style: TextStyle(
               color: c.ink,
-              fontSize: 17,
+              fontSize: 16.5,
               fontWeight: FontWeight.w700,
               height: 1.25,
             ),
           ),
           const SizedBox(height: 4),
           Text(
-            countSubtitle,
+            evidenceBreakdown,
             style: TextStyle(
               color: c.ink2,
               fontSize: 12.5,
@@ -636,23 +547,18 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              _buildMetaPill(
-                c: c,
-                icon: Icons.schedule_rounded,
-                label: DateFormat('HH:mm · dd/MM/yyyy').format(_openedAt),
+              _metaPill(
+                c,
+                Icons.schedule_rounded,
+                DateFormat('HH:mm · dd/MM/yyyy').format(_openedAt),
               ),
               if (_effectiveInspectorName.isNotEmpty)
-                _buildMetaPill(
-                  c: c,
-                  icon: Icons.badge_outlined,
-                  label: _effectiveInspectorName,
-                ),
+                _metaPill(c, Icons.badge_outlined, _effectiveInspectorName),
               if (verifiedCount > 0)
-                _buildMetaPill(
-                  c: c,
-                  icon: Icons.verified_user_outlined,
-                  label: '$verifiedCount/${_resolvedItems.length} SHA-256',
-                  accentColor: emeraldColor,
+                _metaPill(
+                  c,
+                  Icons.fingerprint_rounded,
+                  '$verifiedCount/${_resolvedItems.length} SHA-256',
                 ),
             ],
           ),
@@ -661,13 +567,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     );
   }
 
-  Widget _buildMetaPill({
-    required FulookColors c,
-    required IconData icon,
-    required String label,
-    Color? accentColor,
-  }) {
-    final color = accentColor ?? c.ink2;
+  Widget _metaPill(FulookColors c, IconData icon, String label) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
@@ -678,7 +578,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 12.5, color: color),
+          Icon(icon, size: 12.5, color: c.ink2),
           const SizedBox(width: 4),
           Flexible(
             child: Text(
@@ -686,7 +586,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: color,
+                color: c.ink2,
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
               ),
@@ -707,25 +607,15 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       ),
       child: Column(
         children: [
-          Icon(Icons.description_outlined, color: c.muted, size: 32),
+          Icon(Icons.description_outlined, color: c.muted, size: 30),
           const SizedBox(height: 10),
           Text(
-            'Chưa có chứng cứ nào được chọn',
+            'Chưa có tệp nào được chọn',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: c.ink,
               fontSize: 14,
               fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Hãy chọn ảnh hoặc video trong thư viện để tạo báo cáo PDF hiện trường hoàn toàn ngoại tuyến.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: c.ink2,
-              fontSize: 12.5,
-              height: 1.4,
             ),
           ),
         ],
@@ -738,12 +628,12 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     required int index,
     required ReportEvidenceItem item,
     required CoordinateFormat coordFormat,
-    required Color emeraldColor,
   }) {
     final meta = item.metadata;
-    final locationTitle = (meta?.address != null && meta!.address!.trim().isNotEmpty)
-        ? meta.address!.trim()
-        : _extractFileName(item.file.path);
+    final locationTitle =
+        (meta?.address != null && meta!.address!.trim().isNotEmpty)
+            ? meta.address!.trim()
+            : _extractFileName(item.file.path);
 
     final timestamp = meta?.timestamp ?? _fileDateCache[item.file.path];
     final timeStr = timestamp != null
@@ -772,73 +662,41 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 64x64 rounded thumbnail
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
             child: SizedBox(
-              width: 64,
-              height: 64,
+              width: 60,
+              height: 60,
               child: item.isVideo
                   ? Container(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
-                        ),
-                      ),
-                      child: const Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.play_circle_filled_rounded,
-                            color: Color(0xFF38BDF8),
-                            size: 26,
-                          ),
-                          SizedBox(height: 2),
-                          Text(
-                            'VIDEO',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
-                            ),
-                          ),
-                        ],
+                      color: const Color(0xFF0F172A),
+                      child: const Icon(
+                        Icons.play_circle_filled_rounded,
+                        color: Color(0xFF38BDF8),
+                        size: 26,
                       ),
                     )
                   : kIsWeb
                       ? Container(
                           color: c.bgControl,
-                          child: Icon(
-                            Icons.photo_outlined,
-                            color: c.muted,
-                            size: 22,
-                          ),
+                          child: Icon(Icons.photo_outlined,
+                              color: c.muted, size: 22),
                         )
                       : Image.file(
                           item.file,
-                      width: 64,
-                      height: 64,
-                      fit: BoxFit.cover,
-                      cacheWidth: 180,
-                      errorBuilder: (context, error, stackTrace) {
-                        return Container(
-                          color: c.bgControl,
-                          child: Icon(
-                            Icons.image_not_supported_outlined,
-                            color: c.muted,
-                            size: 22,
+                          width: 60,
+                          height: 60,
+                          fit: BoxFit.cover,
+                          cacheWidth: 160,
+                          errorBuilder: (_, _, _) => Container(
+                            color: c.bgControl,
+                            child: Icon(Icons.image_not_supported_outlined,
+                                color: c.muted, size: 20),
                           ),
-                        );
-                      },
-                    ),
+                        ),
             ),
           ),
           const SizedBox(width: 12),
-
-          // Evidence Details
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -859,14 +717,10 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   timeStr,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: c.ink2,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                  ),
+                  style: TextStyle(color: c.ink2, fontSize: 11.5),
                 ),
                 if (coordsStr != null) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 2),
                   Text(
                     coordsStr,
                     maxLines: 1,
@@ -880,33 +734,31 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   ),
                 ],
                 if (note.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 3),
                   Text(
-                    'Ghi chú: $note',
+                    note,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: c.ink2,
                       fontSize: 11.5,
                       fontStyle: FontStyle.italic,
-                      height: 1.3,
                     ),
                   ),
                 ],
-                const SizedBox(height: 4),
-                Text(
-                  hash.isNotEmpty
-                      ? '✓ ${StorageService.shortSha256(hash)}'
-                      : 'Ảnh cũ • Chưa có dấu SHA-256',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: hash.isNotEmpty ? emeraldColor : c.muted,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: 'monospace',
+                if (hash.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    StorageService.shortSha256(hash),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 10.5,
+                      fontFamily: 'monospace',
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

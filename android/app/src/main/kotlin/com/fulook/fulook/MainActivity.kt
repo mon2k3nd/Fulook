@@ -15,6 +15,8 @@ import android.location.LocationManager
 import android.media.AudioManager
 import android.media.MediaActionSound
 import android.media.MediaMetadataRetriever
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -41,7 +43,11 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.ArrayDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -64,6 +70,8 @@ class MainActivity : FlutterActivity() {
         private const val LEVEL_CHANNEL = "com.fulook.fulook/level"
         private const val ENV_CHANNEL = "com.fulook.fulook/env"
         private const val AUDIO_CHANNEL = "com.fulook.fulook/audio"
+        private const val IMAGE_ENCODE_CHANNEL = "com.fulook.fulook/image_encode"
+        private const val NETWORK_CHANNEL = "com.fulook.fulook/network"
 
         // Orientation hysteresis: switch only when within <= 30 deg of the new cardinal angle
         // (deadband +/- 15 deg around 45 / 135 / 225 / 315 deg).
@@ -100,6 +108,7 @@ class MainActivity : FlutterActivity() {
     private var sensorManager: SensorManager? = null
     private var locationManager: LocationManager? = null
     private var audioManager: AudioManager? = null
+    private var connectivityManager: ConnectivityManager? = null
 
     // Active orientation listener state
     private var orientationEventListener: OrientationEventListener? = null
@@ -128,6 +137,8 @@ class MainActivity : FlutterActivity() {
 
     // Background decoder & sequential Media3 Transformer queue (prevents hardware codec exhaustion)
     private val videoBurnExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    // Dedicated background executor for fast native RGBA -> JPEG compression
+    private val imageEncodeExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val burnJobQueue = ArrayDeque<PendingBurnJob>()
     private var activeBurnJob: ActiveBurnJob? = null
     @Volatile
@@ -231,6 +242,22 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 8. Native Hardware/libjpeg-turbo RGBA -> JPEG Encoder MethodChannel
+        MethodChannel(messenger, IMAGE_ENCODE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "encodeRgbaToJpeg" -> handleEncodeRgbaToJpeg(call, result)
+                else -> result.notImplemented()
+            }
+        }
+
+        // 9. Fast <1ms Native Online Connectivity Check MethodChannel
+        MethodChannel(messenger, NETWORK_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isOnline" -> handleIsOnline(result)
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onStart() {
@@ -283,6 +310,8 @@ class MainActivity : FlutterActivity() {
         releaseAudioResources()
         cancelAllTransformers()
         videoBurnExecutor.shutdownNow()
+        imageEncodeExecutor.shutdownNow()
+        connectivityManager = null
         super.onDestroy()
     }
 
@@ -1334,6 +1363,172 @@ class MainActivity : FlutterActivity() {
             }
         }
         audioManager = null
+    }
+
+    // =========================================================================
+    // 8. Native RGBA -> JPEG Encoder (libjpeg-turbo via Android Bitmap)
+    // =========================================================================
+
+    private fun handleEncodeRgbaToJpeg(call: MethodCall, result: MethodChannel.Result) {
+        if (isActivityDestroyed || isDestroyed || isFinishing) {
+            result.error("CANCELLED", "Activity destroyed before JPEG encode started.", null)
+            return
+        }
+
+        val rgbaBytes = call.argument<ByteArray>("rgbaBytes")
+        val width = call.argument<Number>("width")?.toInt() ?: 0
+        val height = call.argument<Number>("height")?.toInt() ?: 0
+        val quality = (call.argument<Number>("quality")?.toInt() ?: 92).coerceIn(50, 100)
+        val outputPath = call.argument<String>("outputPath")
+
+        if (rgbaBytes == null || width <= 0 || height <= 0) {
+            result.error(
+                "INVALID_ARGS",
+                "rgbaBytes, positive width, and positive height are required.",
+                null
+            )
+            return
+        }
+        if (outputPath != null && outputPath.isBlank()) {
+            result.error("INVALID_ARGS", "outputPath must not be blank when provided.", null)
+            return
+        }
+
+        val expectedBytesLong = width.toLong() * height.toLong() * 4L
+        if (expectedBytesLong > Int.MAX_VALUE.toLong() || rgbaBytes.size.toLong() != expectedBytesLong) {
+            result.error(
+                "INVALID_BYTE_COUNT",
+                "Expected $expectedBytesLong RGBA bytes for ${width}x${height}, got ${rgbaBytes.size}.",
+                null
+            )
+            return
+        }
+
+        val replied = AtomicBoolean(false)
+        fun replySuccessOnMain(value: Any) {
+            mainHandler.post {
+                if (replied.compareAndSet(false, true)) {
+                    result.success(value)
+                }
+            }
+        }
+
+        fun replyErrorOnMain(code: String, message: String, details: Any? = null) {
+            mainHandler.post {
+                if (replied.compareAndSet(false, true)) {
+                    result.error(code, message, details)
+                }
+            }
+        }
+
+        try {
+            imageEncodeExecutor.execute {
+                if (isActivityDestroyed) {
+                    replyErrorOnMain("CANCELLED", "Activity destroyed before JPEG encode executed.")
+                    return@execute
+                }
+
+                var bitmap: Bitmap? = null
+                var tempFile: File? = null
+                try {
+                    bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                        copyPixelsFromBuffer(ByteBuffer.wrap(rgbaBytes))
+                        setHasAlpha(false)
+                    }
+
+                    if (outputPath != null) {
+                        val finalFile = File(outputPath).absoluteFile
+                        finalFile.parentFile?.mkdirs()
+                        val workTempFile = File(
+                            finalFile.parentFile,
+                            ".${finalFile.name}.${System.nanoTime()}.tmp"
+                        )
+                        tempFile = workTempFile
+
+                        BufferedOutputStream(FileOutputStream(workTempFile), 65536).use { out ->
+                            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                                throw IllegalStateException("Bitmap.compress returned false for JPEG encoding.")
+                            }
+                            out.flush()
+                        }
+
+                        if (!workTempFile.renameTo(finalFile)) {
+                            workTempFile.copyTo(finalFile, overwrite = true)
+                            workTempFile.delete()
+                        }
+                        tempFile = null
+
+                        if (!finalFile.exists() || finalFile.length() == 0L) {
+                            throw IllegalStateException("Encoded JPEG output file is missing or empty.")
+                        }
+                        replySuccessOnMain(outputPath)
+                    } else {
+                        val estimatedCapacity = (width.toLong() * height.toLong() / 6L)
+                            .coerceIn(65536L, 2L * 1024L * 1024L)
+                            .toInt()
+                        val outStream = ByteArrayOutputStream(estimatedCapacity)
+                        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, outStream)) {
+                            throw IllegalStateException("Bitmap.compress returned false for JPEG encoding.")
+                        }
+                        replySuccessOnMain(outStream.toByteArray())
+                    }
+                } catch (oom: OutOfMemoryError) {
+                    replyErrorOnMain("ENCODE_OOM", oom.message ?: "Out of memory during JPEG encoding.")
+                } catch (e: Exception) {
+                    replyErrorOnMain("ENCODE_ERROR", e.message ?: "Failed to encode RGBA to JPEG.")
+                } finally {
+                    if (tempFile != null && tempFile.exists()) {
+                        try {
+                            tempFile.delete()
+                        } catch (_: Exception) {
+                            // Ignore temp cleanup failure
+                        }
+                    }
+                    if (bitmap != null && !bitmap.isRecycled) {
+                        bitmap.recycle()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            replyErrorOnMain("ENCODE_INIT_ERROR", "Unable to schedule JPEG encode task.")
+        }
+    }
+
+    // =========================================================================
+    // 9. Fast <1ms Native Online Connectivity Check
+    // =========================================================================
+
+    private fun getOrCreateConnectivityManager(): ConnectivityManager? {
+        connectivityManager?.let { return it }
+        return try {
+            (applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+                .also { connectivityManager = it }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handleIsOnline(result: MethodChannel.Result) {
+        val online = try {
+            val cm = getOrCreateConnectivityManager()
+            if (cm == null) {
+                false
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val network = cm.activeNetwork
+                val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+                caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            } else {
+                @Suppress("DEPRECATION")
+                val info = cm.activeNetworkInfo
+                @Suppress("DEPRECATION")
+                info != null && info.isConnected
+            }
+        } catch (_: Exception) {
+            false
+        }
+        result.success(online)
     }
 
     private data class Quad(val a: Float, val b: Float, val c: Float, val d: Float)

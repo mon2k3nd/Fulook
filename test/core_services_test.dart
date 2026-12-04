@@ -52,6 +52,7 @@ void main() {
   group('SettingsModel Tests', () {
     test('default values are as required', () {
       const settings = SettingsModel();
+      expect(settings.showWatermark, isTrue);
       expect(settings.showAppName, isTrue);
       expect(settings.appName, 'FULOOK');
       expect(settings.showDateTime, isTrue);
@@ -73,8 +74,8 @@ void main() {
       expect(settings.coordinateFormat, CoordinateFormat.dec);
       expect(settings.showHash, isTrue);
       expect(settings.showSensorData, isFalse);
-      expect(settings.showProject, isTrue);
-      expect(settings.projectName, 'NT-CG26 • Nghiệm thu Cầu Giấy');
+      expect(settings.showProject, isFalse);
+      expect(settings.projectName, '');
       expect(settings.showInspector, isFalse);
       expect(settings.inspectorName, '');
       expect(settings.fontScalePercent, 100.0);
@@ -90,6 +91,7 @@ void main() {
     test('copyWith works correctly and clamps timerSeconds and style bounds', () {
       const settings = SettingsModel();
       final updated = settings.copyWith(
+        showWatermark: false,
         appName: 'TEST',
         showAltitude: false,
         timerSeconds: 999,
@@ -99,6 +101,7 @@ void main() {
         fontScalePercent: 200.0,
         stampBgOpacity: 1.5,
       );
+      expect(updated.showWatermark, isFalse);
       expect(updated.appName, 'TEST');
       expect(updated.showAltitude, isFalse);
       expect(updated.timerSeconds, 60);
@@ -112,6 +115,7 @@ void main() {
 
     test('serialization roundtrip preserves all legacy and Pro fields', () {
       const settings = SettingsModel(
+        showWatermark: false,
         showAppName: true,
         appName: 'EXPEDITION',
         showDateTime: false,
@@ -193,17 +197,19 @@ void main() {
       expect(negInf.stampBgOpacity, 0.0);
 
       SharedPreferences.setMockInitialValues({
+        'fulook_show_watermark': 'invalid_bool',
         'fulook_show_app_name': 'corrupted_string_instead_of_bool',
         'fulook_watermark_style': 'invalid_int',
         'fulook_font_scale_percent': double.nan,
-        'fulook_project_name': 'DA-AUDIT • Cầu Giấy',
+        'fulook_project_name': 'DA-01 • Trạm biến áp',
         'fulook_save_original': false,
       });
       final loaded = await SettingsModel.load();
+      expect(loaded.showWatermark, isTrue);
       expect(loaded.showAppName, isTrue);
       expect(loaded.watermarkStyle, 0);
       expect(loaded.fontScalePercent, 100.0);
-      expect(loaded.projectName, 'DA-AUDIT • Cầu Giấy');
+      expect(loaded.projectName, 'DA-01 • Trạm biến áp');
       expect(loaded.saveOriginal, isFalse);
     });
   });
@@ -351,11 +357,11 @@ void main() {
       expect(LocationService.offlineVietnamProvinceCount, 63);
       expect(
         LocationService.lookupOfflineVietnamProvince(21.0361, 105.7908),
-        'Hà Nội, Việt Nam (Offline)',
+        'Hà Nội, Việt Nam',
       );
       expect(
         LocationService.lookupOfflineVietnamProvince(10.7769, 106.7009),
-        'TP. Hồ Chí Minh, Việt Nam (Offline)',
+        'TP. Hồ Chí Minh, Việt Nam',
       );
       expect(
         LocationService.lookupOfflineVietnamProvince(48.8566, 2.3522),
@@ -472,6 +478,7 @@ void main() {
       final rawJpeg = createSyntheticJpeg();
       final service = WatermarkService.instance;
       const settings = SettingsModel(
+        showWatermark: false,
         showAppName: true,
         appName: 'FULOOK TEST',
         showDateTime: true,
@@ -484,7 +491,7 @@ void main() {
         imageBytes: rawJpeg,
         settings: settings,
         position: _makePosition(),
-        address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+        address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
         compassHeading: 135.0,
         timestamp: DateTime(2026, 12, 3, 20, 37, 4),
       );
@@ -520,7 +527,7 @@ void main() {
           imageBytes: rawJpeg,
           settings: settings,
           position: _makePosition(),
-          address: '353 Cầu Giấy, Hà Nội',
+          address: 'Hoàn Kiếm, Hà Nội',
           compassHeading: 90.0,
           timestamp: DateTime(2026, 12, 3, 20, 37, 4),
         );
@@ -554,7 +561,7 @@ void main() {
         final overlayFile = await service.renderWatermarkOverlayPng(
           settings: settings,
           position: _makePosition(),
-          address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+          address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
           compassHeading: 180.0,
           timestamp: DateTime(2026, 12, 3, 20, 37, 4),
           width: 720,
@@ -624,7 +631,7 @@ void main() {
           showHash: true,
           showSensorData: true,
           showProject: true,
-          projectName: 'NT-CG26 • Nghiệm thu Cầu Giấy',
+          projectName: 'DA-01 • Trạm biến áp',
           showInspector: true,
           inspectorName: 'KS. Minh',
           showCustomNote: true,
@@ -641,7 +648,7 @@ void main() {
           imageBytes: rawJpeg,
           settings: settings,
           position: _makePosition(),
-          address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+          address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
           compassHeading: 135.0,
           timestamp: DateTime(2026, 12, 3, 20, 37, 4),
           gnss: gnss,
@@ -656,6 +663,43 @@ void main() {
         expect(decoded.height, 675);
       }
     });
+
+    test('showWatermark == false skips watermark stamping & overlay cleanly with isolate fallback', () async {
+      final rawJpeg = createSyntheticJpeg(width: 800, height: 600);
+      final service = WatermarkService.instance;
+
+      const offFull = SettingsModel(
+        showWatermark: false,
+        aspectRatio: CameraAspectRatio.ratioFull,
+      );
+      final passthrough = await service.applyWatermarkToBytes(
+        imageBytes: rawJpeg,
+        settings: offFull,
+        position: _makePosition(),
+        address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
+      );
+      expect(passthrough, equals(rawJpeg));
+
+      const offSquare = SettingsModel(
+        showWatermark: false,
+        aspectRatio: CameraAspectRatio.ratio1_1,
+      );
+      final croppedOnly = await service.applyWatermarkToBytes(
+        imageBytes: rawJpeg,
+        settings: offSquare,
+        position: _makePosition(),
+      );
+      final decodedCropped = img.decodeImage(croppedOnly);
+      expect(decodedCropped, isNotNull);
+      expect(decodedCropped!.width, 600);
+      expect(decodedCropped.height, 600);
+
+      final emptyOverlay = await service.renderWatermarkOverlayPng(
+        settings: offFull,
+        position: _makePosition(),
+      );
+      expect(emptyOverlay, isNull);
+    });
   });
 
   group('VideoMetadata & StorageService Tests', () {
@@ -667,7 +711,7 @@ void main() {
         altitude: 12.5,
         accuracy: 6.2,
         heading: 215.4,
-        address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+        address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
         appName: 'FULOOK PRO',
         showAppName: true,
         customNote: 'Tuyến cáp quang #4',
@@ -683,7 +727,7 @@ void main() {
       expect(decoded.hashCode, equals(original.hashCode));
       expect(decoded.burnedIn, isTrue);
       expect(decoded.watermarkPosition, WatermarkPosition.topRight);
-      expect(decoded.address, '353 Cầu Giấy, Hà Nội, Việt Nam');
+      expect(decoded.address, 'Hoàn Kiếm, Hà Nội, Việt Nam');
 
       final copy = original.copyWith(burnedIn: false, customNote: 'Updated');
       expect(copy.burnedIn, isFalse);
@@ -745,7 +789,7 @@ void main() {
           altitude: 11.8,
           accuracy: 5.0,
           heading: 88.0,
-          address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+          address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
           appName: 'FULOOK',
           showAppName: true,
           customNote: 'Trụ đèn T2',
@@ -844,8 +888,8 @@ void main() {
           altitude: 12.4,
           accuracy: 4.5,
           heading: 180.0,
-          address: '353 Cầu Giấy, Hà Nội, Việt Nam',
-          projectName: 'NT-CG26 • Nghiệm thu Cầu Giấy',
+          address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
+          projectName: 'DA-01 • Trạm biến áp',
           inspectorName: 'KS. An',
           zoomLevel: 2.0,
           aspectRatio: '4:3',
@@ -903,7 +947,7 @@ void main() {
         expect(noted.timestamp, capturedAt);
         expect(noted.latitude, 21.0361);
         expect(noted.longitude, 105.7908);
-        expect(noted.address, '353 Cầu Giấy, Hà Nội, Việt Nam');
+        expect(noted.address, 'Hoàn Kiếm, Hà Nội, Việt Nam');
         expect(noted.sha256Hash, loaded.sha256Hash);
 
         // Tampering photo bytes triggers IntegrityState.tampered

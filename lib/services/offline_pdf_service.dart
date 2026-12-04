@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -66,6 +67,8 @@ class OfflinePdfService {
   static const int _pageHeight = 1754;
   static const int _itemsPerPage = 5;
   static const int _jpegQuality = 88;
+  static const MethodChannel _imageEncodeChannel =
+      MethodChannel('com.fulook.fulook/image_encode');
 
   /// Generate an offline PDF field report under `Fulook/Reports/` and return
   /// the created [File].
@@ -83,7 +86,7 @@ class OfflinePdfService {
     final now = DateTime.now();
     final effectiveProject = projectName.trim().isNotEmpty
         ? projectName.trim()
-        : 'Dự án Hiện trường FULOOK';
+        : 'Báo cáo hiện trường';
     final effectiveInspector = inspectorName?.trim() ?? '';
 
     final totalPages =
@@ -236,40 +239,29 @@ class OfflinePdfService {
         );
 
         final kTp = layoutText(
-          'BÁO CÁO HIỆN TRƯỜNG OFFLINE',
+          'BÁO CÁO HIỆN TRƯỜNG',
           const TextStyle(
             color: Color(0xFF0284C7),
             fontSize: 17,
             fontWeight: FontWeight.w700,
             letterSpacing: 1.1,
           ),
-          maxWidth: contentW - 280,
+          maxWidth: contentW - 140,
         );
         kTp.paint(canvas, Offset(marginX + 28, cursorY + 26));
 
-        // Verified GNSS emerald badge
-        const badgeW = 224.0;
-        const badgeH = 34.0;
-        final badgeRect = RRect.fromRectAndRadius(
-          Rect.fromLTWH(marginX + contentW - badgeW - 28, cursorY + 22, badgeW, badgeH),
-          const Radius.circular(17),
-        );
-        canvas.drawRRect(badgeRect, Paint()..color = const Color(0xFFD1FAE5));
-        final badgeTp = layoutText(
-          '✓ Đã xác thực GNSS',
+        final pageTagTp = layoutText(
+          'Trang ${pageIndex + 1}/$totalPages',
           const TextStyle(
-            color: Color(0xFF059669),
+            color: Color(0xFF64748B),
             fontSize: 16,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w600,
           ),
-          maxWidth: badgeW - 20,
+          maxWidth: 120,
         );
-        badgeTp.paint(
+        pageTagTp.paint(
           canvas,
-          Offset(
-            badgeRect.left + (badgeW - badgeTp.width) / 2.0,
-            badgeRect.top + (badgeH - badgeTp.height) / 2.0,
-          ),
+          Offset(marginX + contentW - pageTagTp.width - 28, cursorY + 26),
         );
 
         final projTp = layoutText(
@@ -288,8 +280,8 @@ class OfflinePdfService {
 
         final dateStr = DateFormat('HH:mm • dd/MM/yyyy').format(generatedAt);
         final metaLine = [
-          'Xuất cục bộ 100% Offline lúc $dateStr',
-          '$totalItemsCount tài liệu chứng cứ',
+          'Ngày xuất: $dateStr',
+          '$totalItemsCount ảnh/video',
           if (inspectorName.isNotEmpty) 'Người thực hiện: $inspectorName',
         ].join('   •   ');
 
@@ -323,7 +315,7 @@ class OfflinePdfService {
         );
 
         final titleTp = layoutText(
-          'BÁO CÁO HIỆN TRƯỜNG OFFLINE  •  $projectName',
+          'BÁO CÁO HIỆN TRƯỜNG  •  $projectName',
           const TextStyle(
             color: Color(0xFF0F172A),
             fontSize: 19,
@@ -354,7 +346,7 @@ class OfflinePdfService {
 
       if (pageItems.isEmpty) {
         final emptyTp = layoutText(
-          'Chưa có tài liệu chứng cứ nào được chọn trong báo cáo này.',
+          'Chưa có ảnh hoặc video nào được chọn.',
           const TextStyle(
             color: Color(0xFF64748B),
             fontSize: 22,
@@ -430,7 +422,7 @@ class OfflinePdfService {
               Paint()..color = const Color(0xFF0F172A),
             );
             final placeholderTp = layoutText(
-              isVid ? 'VIDEO\nMP4' : 'ẢNH\nOFFLINE',
+              isVid ? 'VIDEO\nMP4' : 'ẢNH',
               const TextStyle(
                 color: Color(0xFF38BDF8),
                 fontSize: 22,
@@ -455,7 +447,7 @@ class OfflinePdfService {
 
           final addrStr = (meta?.address != null && meta!.address!.trim().isNotEmpty)
               ? meta.address!.trim()
-              : 'Chưa có địa chỉ đường phố (Offline)';
+              : 'Chưa có địa chỉ GPS';
           final titleTp = layoutText(
             '#$itemNum • $addrStr',
             const TextStyle(
@@ -551,9 +543,7 @@ class OfflinePdfService {
               ..color =
                   hasHash ? const Color(0xFFECFDF5) : const Color(0xFFF1F5F9),
           );
-          final hashText = hasHash
-              ? 'SHA-256: $fullHash'
-              : 'SHA-256: Chưa có chữ ký (tệp cũ)';
+          final hashText = hasHash ? 'SHA-256: $fullHash' : 'SHA-256: --';
           final hashTp = layoutText(
             hashText,
             TextStyle(
@@ -582,7 +572,7 @@ class OfflinePdfService {
           ..strokeWidth = 1.2,
       );
       final footerLeftTp = layoutText(
-        'FULOOK Offline Pro • Chứng cứ hiện trường 100% cục bộ',
+        'FULOOK • Báo cáo hiện trường',
         const TextStyle(
           color: Color(0xFF64748B),
           fontSize: 15,
@@ -622,6 +612,23 @@ class OfflinePdfService {
       }
       pageImage?.dispose();
       picture?.dispose();
+    }
+
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final nativeBytes = await _imageEncodeChannel.invokeMethod<Uint8List>(
+          'encodeRgbaToJpeg',
+          {
+            'rgbaBytes': rgbaBytes,
+            'width': _pageWidth,
+            'height': _pageHeight,
+            'quality': _jpegQuality,
+          },
+        );
+        if (nativeBytes != null && nativeBytes.isNotEmpty) {
+          return nativeBytes;
+        }
+      } catch (_) {}
     }
 
     return compute(

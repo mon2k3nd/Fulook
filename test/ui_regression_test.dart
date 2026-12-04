@@ -110,7 +110,7 @@ void main() {
                 settings: settings,
                 timestamp: DateTime(2026, 12, 3, 21, 30, 5),
                 position: pos,
-                address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+                address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
                 compassHeading: 135.0,
                 shortHash: 'SHA256:BA7816BF...15AD',
               ),
@@ -118,6 +118,22 @@ void main() {
           ),
         );
       }
+
+      // Master toggle showWatermark == false renders zero-size widget
+      await _pumpAndCheckNoOverflow(
+        tester,
+        Scaffold(
+          body: Center(
+            child: FulookWatermarkWidget(
+              settings: const SettingsModel(showWatermark: false),
+              timestamp: DateTime(2026, 12, 3, 21, 30, 5),
+              position: pos,
+              address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
+            ),
+          ),
+        ),
+      );
+      expect(tester.getSize(find.byType(FulookWatermarkWidget)), Size.zero);
     });
   });
 
@@ -205,7 +221,7 @@ void main() {
               timestamp: DateTime(2026, 12, 3, 21, 15, 0),
               latitude: 21.0361,
               longitude: 105.7908,
-              address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+              address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
               sha256Hash:
                   'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD',
               customNote: 'Nghiệm thu cột C4',
@@ -214,7 +230,7 @@ void main() {
             await _pumpAndCheckNoOverflow(
               tester,
               OfflineReportModal(
-                projectName: 'NT-CG26 • Nghiệm thu Cầu Giấy',
+                projectName: 'DA-01 • Trạm biến áp',
                 inspectorName: 'KS. Minh',
                 items: [
                   ReportEvidenceItem(
@@ -252,15 +268,54 @@ void main() {
       );
     });
 
-    testWidgets('StampStudioScreen switches tabs and updates corner position',
+    testWidgets('StampStudioScreen toggles master watermark, switches tabs, toggles DateTime/Address freely, and updates corner position',
         (tester) async {
       _setViewport(tester, const Size(396, 858));
       await _pumpAndCheckNoOverflow(tester, const StampStudioScreen());
 
+      // Master toggle for showWatermark
+      expect(find.text('Hiển thị tem trên ảnh & video'), findsOneWidget);
+      final masterSwitch = find.descendant(
+        of: find.ancestor(
+          of: find.text('Hiển thị tem trên ảnh & video'),
+          matching: find.byType(Row),
+        ).first,
+        matching: find.byType(FulookIosSwitch),
+      );
+      await tester.tap(masterSwitch);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(SettingsController.instance.settings.showWatermark, isFalse);
+      await tester.tap(masterSwitch);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(SettingsController.instance.settings.showWatermark, isTrue);
+
       await tester.tap(find.text('Dữ liệu'));
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Giờ & Ngày nguyên tử'), findsOneWidget);
-      expect(find.text('Địa chỉ Offline GNSS'), findsOneWidget);
+      expect(find.text('Ngày & Giờ'), findsOneWidget);
+      expect(find.text('Địa chỉ'), findsOneWidget);
+
+      // Verify DateTime & Address are freely toggleable with zero lock barriers
+      final dateTimeSwitch = find.descendant(
+        of: find.ancestor(
+          of: find.text('Ngày & Giờ'),
+          matching: find.byType(Row),
+        ).first,
+        matching: find.byType(FulookIosSwitch),
+      );
+      await tester.tap(dateTimeSwitch);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.showDateTime, isFalse);
+
+      final addressSwitch = find.descendant(
+        of: find.ancestor(
+          of: find.text('Địa chỉ'),
+          matching: find.byType(Row),
+        ).first,
+        matching: find.byType(FulookIosSwitch),
+      );
+      await tester.tap(addressSwitch);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.showAddress, isFalse);
 
       await tester.tap(find.text('Giao diện'));
       await tester.pump(const Duration(milliseconds: 250));
@@ -307,7 +362,7 @@ void main() {
           coordinateFormat: CoordinateFormat.utm,
           showHash: true,
           showProject: true,
-          projectName: 'Dự án Nghiệm thu Cầu Giấy Giai đoạn 2026',
+          projectName: 'Dự án Trạm biến áp 2026',
           showInspector: true,
           inspectorName: 'KS. Nguyễn Văn An',
           showSensorData: true,
@@ -324,7 +379,7 @@ void main() {
                 settings: tightSettings,
                 timestamp: DateTime(2026, 12, 3, 21, 30, 5),
                 position: pos,
-                address: '353 Đường Cầu Giấy, Phường Dịch Vọng, Quận Cầu Giấy, Hà Nội',
+                address: 'Phố Tràng Tiền, Quận Hoàn Kiếm, Hà Nội, Việt Nam',
                 compassHeading: 135.0,
                 shortHash: 'SHA256:BA7816BF...15AD',
                 maxWidth: 220.0,
@@ -406,7 +461,7 @@ void main() {
             timestamp: DateTime(2026, 12, 4, 10, i, 0),
             latitude: 21.0361,
             longitude: 105.7908,
-            address: '353 Cầu Giấy, Hà Nội',
+            address: 'Hoàn Kiếm, Hà Nội',
             projectName: longProject,
             burnedIn: true,
           ),
@@ -428,7 +483,7 @@ void main() {
       expect(projectChip, findsOneWidget);
       await tester.tap(projectChip);
       await tester.pump(const Duration(milliseconds: 200));
-      expect(find.text('Không có ảnh trong dự án hiện tại'), findsNothing);
+      expect(find.text('Chưa có ảnh thuộc dự án này'), findsNothing);
     });
 
     testWidgets('OfflineReportModal renders video-only breakdown cleanly without overflow',
@@ -438,14 +493,14 @@ void main() {
         timestamp: DateTime(2026, 12, 4, 11, 0, 0),
         latitude: 21.0361,
         longitude: 105.7908,
-        address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+        address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
         sha256Hash:
             'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD',
       );
       await _pumpAndCheckNoOverflow(
         tester,
         OfflineReportModal(
-          projectName: 'NT-CG26 • Nghiệm thu Cầu Giấy',
+          projectName: 'DA-01 • Trạm biến áp',
           inspectorName: 'KS. Minh',
           items: [
             ReportEvidenceItem(

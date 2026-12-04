@@ -114,7 +114,7 @@ enum WatermarkShadowStyle {
   }
 }
 
-/// Offline settings model storing user theme, watermark, and camera preferences.
+/// Persisted user theme, watermark, and camera preferences.
 @immutable
 class SettingsModel {
   static const List<String> watermarkStyleNames = [
@@ -133,7 +133,7 @@ class SettingsModel {
     0xFFF43F5E,
   ];
 
-  // Core watermark & camera fields
+  final bool showWatermark;
   final bool showAppName;
   final String appName;
   final bool showDateTime;
@@ -149,7 +149,6 @@ class SettingsModel {
   final WatermarkPosition watermarkPosition;
   final CameraAspectRatio aspectRatio;
 
-  // FULOOK Offline Pro theme, stamp studio & hardware fields
   final FulookThemeMode themeMode;
   final int watermarkStyle;
   final bool use24HourFormat;
@@ -172,6 +171,7 @@ class SettingsModel {
   final bool offlineMode;
 
   const SettingsModel({
+    this.showWatermark = true,
     this.showAppName = true,
     this.appName = 'FULOOK',
     this.showDateTime = true,
@@ -194,8 +194,8 @@ class SettingsModel {
     this.coordinateFormat = CoordinateFormat.dec,
     this.showHash = true,
     this.showSensorData = false,
-    this.showProject = true,
-    this.projectName = 'NT-CG26 • Nghiệm thu Cầu Giấy',
+    this.showProject = false,
+    this.projectName = '',
     this.showInspector = false,
     this.inspectorName = '',
     this.fontScalePercent = 100.0,
@@ -211,6 +211,7 @@ class SettingsModel {
   String get watermarkStyleDisplayName =>
       watermarkStyleNames[watermarkStyle.clamp(0, watermarkStyleNames.length - 1)];
 
+  static const String _keyShowWatermark = 'fulook_show_watermark';
   static const String _keyShowAppName = 'fulook_show_app_name';
   static const String _keyAppName = 'fulook_app_name';
   static const String _keyShowDateTime = 'fulook_show_date_time';
@@ -257,6 +258,7 @@ class SettingsModel {
   }
 
   SettingsModel copyWith({
+    bool? showWatermark,
     bool? showAppName,
     String? appName,
     bool? showDateTime,
@@ -293,6 +295,7 @@ class SettingsModel {
     bool? offlineMode,
   }) {
     return SettingsModel(
+      showWatermark: showWatermark ?? this.showWatermark,
       showAppName: showAppName ?? this.showAppName,
       appName: appName ?? this.appName,
       showDateTime: showDateTime ?? this.showDateTime,
@@ -342,6 +345,7 @@ class SettingsModel {
 
   Map<String, dynamic> toMap() {
     return {
+      'showWatermark': showWatermark,
       'showAppName': showAppName,
       'appName': appName,
       'showDateTime': showDateTime,
@@ -408,6 +412,7 @@ class SettingsModel {
     }
 
     return SettingsModel(
+      showWatermark: readBool('showWatermark', true),
       showAppName: readBool('showAppName', true),
       appName: readString('appName', 'FULOOK'),
       showDateTime: readBool('showDateTime', true),
@@ -442,8 +447,8 @@ class SettingsModel {
       ),
       showHash: readBool('showHash', true),
       showSensorData: readBool('showSensorData', false),
-      showProject: readBool('showProject', true),
-      projectName: readString('projectName', 'NT-CG26 • Nghiệm thu Cầu Giấy'),
+      showProject: readBool('showProject', false),
+      projectName: readString('projectName', ''),
       showInspector: readBool('showInspector', false),
       inspectorName: readString('inspectorName', ''),
       fontScalePercent:
@@ -472,7 +477,7 @@ class SettingsModel {
     return const SettingsModel();
   }
 
-  /// Load persisted settings from SharedPreferences (with graceful defaults).
+  /// Load persisted settings from SharedPreferences.
   static Future<SettingsModel> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -510,33 +515,13 @@ class SettingsModel {
         );
       }
 
-      final posString = readString(_keyWatermarkPosition, '');
-      final position = WatermarkPosition.values.firstWhere(
-        (e) => e.name == posString,
-        orElse: () => WatermarkPosition.bottomLeft,
-      );
-      final ratioString = readString(_keyAspectRatio, '');
-      final ratio = CameraAspectRatio.values.firstWhere(
-        (e) => e.name == ratioString,
-        orElse: () => CameraAspectRatio.ratio4_3,
-      );
-      final themeString = readString(_keyThemeMode, '');
-      final theme = FulookThemeMode.values.firstWhere(
-        (e) => e.name == themeString,
-        orElse: () => FulookThemeMode.soft,
-      );
-      final coordFormatString = readString(_keyCoordinateFormat, '');
-      final coordFormat = CoordinateFormat.values.firstWhere(
-        (e) => e.name == coordFormatString,
-        orElse: () => CoordinateFormat.dec,
-      );
-      final shadowString = readString(_keyShadowStyle, '');
-      final shadow = WatermarkShadowStyle.values.firstWhere(
-        (e) => e.name == shadowString,
-        orElse: () => WatermarkShadowStyle.soft,
-      );
+      T readEnum<T extends Enum>(String key, List<T> values, T fallback) {
+        final name = readString(key, '');
+        return values.firstWhere((e) => e.name == name, orElse: () => fallback);
+      }
 
       return SettingsModel(
+        showWatermark: readBool(_keyShowWatermark, true),
         showAppName: readBool(_keyShowAppName, true),
         appName: readString(_keyAppName, 'FULOOK'),
         showDateTime: readBool(_keyShowDateTime, true),
@@ -549,19 +534,34 @@ class SettingsModel {
         timerSeconds: readInt(_keyTimerSeconds, 0, min: 0, max: 60),
         showCustomNote: readBool(_keyShowCustomNote, false),
         customNote: readString(_keyCustomNote, ''),
-        watermarkPosition: position,
-        aspectRatio: ratio,
-        themeMode: theme,
+        watermarkPosition: readEnum(
+          _keyWatermarkPosition,
+          WatermarkPosition.values,
+          WatermarkPosition.bottomLeft,
+        ),
+        aspectRatio: readEnum(
+          _keyAspectRatio,
+          CameraAspectRatio.values,
+          CameraAspectRatio.ratio4_3,
+        ),
+        themeMode: readEnum(
+          _keyThemeMode,
+          FulookThemeMode.values,
+          FulookThemeMode.soft,
+        ),
         watermarkStyle: readInt(_keyWatermarkStyle, 0, min: 0, max: 4),
         use24HourFormat: readBool(_keyUse24HourFormat, true),
         showSeconds: readBool(_keyShowSeconds, false),
         showWeekday: readBool(_keyShowWeekday, true),
-        coordinateFormat: coordFormat,
+        coordinateFormat: readEnum(
+          _keyCoordinateFormat,
+          CoordinateFormat.values,
+          CoordinateFormat.dec,
+        ),
         showHash: readBool(_keyShowHash, true),
         showSensorData: readBool(_keyShowSensorData, false),
-        showProject: readBool(_keyShowProject, true),
-        projectName:
-            readString(_keyProjectName, 'NT-CG26 • Nghiệm thu Cầu Giấy'),
+        showProject: readBool(_keyShowProject, false),
+        projectName: readString(_keyProjectName, ''),
         showInspector: readBool(_keyShowInspector, false),
         inspectorName: readString(_keyInspectorName, ''),
         fontScalePercent:
@@ -569,7 +569,11 @@ class SettingsModel {
         stampBgOpacity:
             readDouble(_keyStampBgOpacity, 0.0, min: 0.0, max: 0.65),
         accentBarColorValue: readInt(_keyAccentBarColorValue, 0xFF38BDF8),
-        shadowStyle: shadow,
+        shadowStyle: readEnum(
+          _keyShadowStyle,
+          WatermarkShadowStyle.values,
+          WatermarkShadowStyle.soft,
+        ),
         showLevel: readBool(_keyShowLevel, true),
         saveOriginal: readBool(_keySaveOriginal, true),
         shutterSound: readBool(_keyShutterSound, true),
@@ -586,6 +590,7 @@ class SettingsModel {
     try {
       final prefs = await SharedPreferences.getInstance();
       await Future.wait([
+        prefs.setBool(_keyShowWatermark, showWatermark),
         prefs.setBool(_keyShowAppName, showAppName),
         prefs.setString(_keyAppName, appName),
         prefs.setBool(_keyShowDateTime, showDateTime),
@@ -637,6 +642,7 @@ class SettingsModel {
       identical(this, other) ||
       other is SettingsModel &&
           runtimeType == other.runtimeType &&
+          showWatermark == other.showWatermark &&
           showAppName == other.showAppName &&
           appName == other.appName &&
           showDateTime == other.showDateTime &&
@@ -674,6 +680,7 @@ class SettingsModel {
 
   @override
   int get hashCode => Object.hashAll([
+        showWatermark,
         showAppName,
         appName,
         showDateTime,
@@ -712,11 +719,10 @@ class SettingsModel {
 
   @override
   String toString() =>
-      'SettingsModel(appName: $appName, theme: ${themeMode.name}, style: $watermarkStyle, pos: ${watermarkPosition.name}, ratio: ${aspectRatio.name}, coord: ${coordinateFormat.tag})';
+      'SettingsModel(wm: $showWatermark, app: $appName, theme: ${themeMode.name}, style: $watermarkStyle, pos: ${watermarkPosition.name}, ratio: ${aspectRatio.name}, coord: ${coordinateFormat.tag})';
 }
 
-/// Global observable controller for settings state with serialized persistence
-/// so rapid consecutive edits never race or overwrite newer values on disk.
+/// Global observable controller for settings state with serialized persistence.
 class SettingsController extends ChangeNotifier {
   static final SettingsController instance = SettingsController._();
   SettingsController._();
@@ -748,7 +754,6 @@ class SettingsController extends ChangeNotifier {
 
     final snapshot = _settings;
     final future = _saveQueue.then((_) async {
-      // If a newer update already replaced this snapshot, let the newer queued write persist it.
       if (!identical(snapshot, _settings)) return;
       await snapshot.save();
     });
@@ -758,6 +763,7 @@ class SettingsController extends ChangeNotifier {
 
   /// Partially update settings and persist.
   Future<void> updateSettings({
+    bool? showWatermark,
     bool? showAppName,
     String? appName,
     bool? showDateTime,
@@ -794,6 +800,7 @@ class SettingsController extends ChangeNotifier {
     bool? offlineMode,
   }) async {
     final updated = _settings.copyWith(
+      showWatermark: showWatermark,
       showAppName: showAppName,
       appName: appName,
       showDateTime: showDateTime,

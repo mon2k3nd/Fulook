@@ -412,7 +412,7 @@ class FulookIosSwitch extends StatelessWidget {
         child: Opacity(
           opacity: enabled ? 1.0 : 0.45,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 240),
+            duration: const Duration(milliseconds: 160),
             curve: Curves.easeOutCubic,
             width: width,
             height: height,
@@ -428,7 +428,7 @@ class FulookIosSwitch extends StatelessWidget {
                     ),
             ),
             child: AnimatedAlign(
-              duration: const Duration(milliseconds: 240),
+              duration: const Duration(milliseconds: 160),
               curve: Curves.easeOutCubic,
               alignment: value ? Alignment.centerRight : Alignment.centerLeft,
               child: Container(

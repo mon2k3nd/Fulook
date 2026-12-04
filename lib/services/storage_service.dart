@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -611,9 +612,9 @@ class StorageService {
     return imageFile.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
   }
 
-  /// Save stamped photo file to local app storage, compute real SHA-256 digest,
-  /// optionally archive unwatermarked [originalRawFile] into `Fulook/Originals/`,
-  /// write `<savedPath>.meta.json`, and sync to native device album.
+  /// Save stamped photo file to local app storage with minimal I/O, compute
+  /// SHA-256 off-thread, optionally archive [originalRawFile], write sidecar
+  /// `.meta.json`, and sync to device album non-blocking.
   Future<File> savePhoto(
     File imageFile, {
     MediaMetadata? metadata,
@@ -621,49 +622,88 @@ class StorageService {
   }) async {
     if (kIsWeb) return imageFile;
     final dir = await _photosDirectory;
-    final ext = await _detectImageExtension(imageFile);
-    final destinationPath = await _uniquePath(dir, 'FUL', ext);
+    final fileLen = await imageFile.length();
 
-    // Copy stamped photo to permanent app storage
-    final savedFile = await imageFile.copy(destinationPath);
-
-    // Optionally archive unwatermarked raw photo copy in Fulook/Originals/
-    String? savedOriginalPath = metadata?.originalPath;
-    if (originalRawFile != null) {
+    Future<String?> archiveOriginal() async {
+      String? savedOriginalPath = metadata?.originalPath;
+      if (originalRawFile == null) return savedOriginalPath;
       try {
         if (await originalRawFile.exists()) {
           final origDir = await _originalsDirectory;
           final origExt = await _detectImageExtension(originalRawFile);
           final origDest = await _uniquePath(origDir, 'ORIG', origExt);
           final copiedOrig = await originalRawFile.copy(origDest);
-          savedOriginalPath = copiedOrig.path;
+          return copiedOrig.path;
         }
       } catch (e) {
         debugPrint('StorageService: original raw archive warning: $e');
       }
+      return savedOriginalPath;
     }
 
-    // Compute real SHA-256 of the saved stamped photo and write sidecar .meta.json
+    final File savedFile;
+    final String sha256;
+    final String? savedOriginalPath;
+
+    if (fileLen <= _fullHashMaxBytes) {
+      // Single read in memory -> detect header + write + isolate hash + archive concurrently
+      final bytes = await imageFile.readAsBytes();
+      final ext = (bytes.length >= 4 &&
+              bytes[0] == 0x89 &&
+              bytes[1] == 0x50 &&
+              bytes[2] == 0x4E &&
+              bytes[3] == 0x47)
+          ? 'png'
+          : (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8)
+              ? 'jpg'
+              : (imageFile.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg');
+      final destinationPath = await _uniquePath(dir, 'FUL', ext);
+      savedFile = File(destinationPath);
+
+      final writeFuture = savedFile.writeAsBytes(bytes, flush: false);
+      final hashFuture = bytes.length > 256 * 1024
+          ? compute(_computeSha256Isolate, bytes)
+          : Future.value(computeSha256Hex(bytes));
+      final origFuture = archiveOriginal();
+
+      final results = await Future.wait([writeFuture, hashFuture, origFuture]);
+      sha256 = results[1] as String;
+      savedOriginalPath = results[2] as String?;
+    } else {
+      final ext = await _detectImageExtension(imageFile);
+      final destinationPath = await _uniquePath(dir, 'FUL', ext);
+      savedFile = await imageFile.copy(destinationPath);
+      final results = await Future.wait([
+        computeFileSha256Hex(savedFile),
+        archiveOriginal(),
+      ]);
+      sha256 = results[0] as String;
+      savedOriginalPath = results[1];
+    }
+
     try {
-      final sha256 = await computeFileSha256Hex(savedFile);
       final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
       final finalMeta = baseMeta.copyWith(
         sha256Hash: sha256,
         originalPath: savedOriginalPath,
       );
-      final metaFile = File(metadataPathFor(savedFile.path));
-      await _writeMetadataAtomically(metaFile, finalMeta);
+      await _writeMetadataAtomically(
+        File(metadataPathFor(savedFile.path)),
+        finalMeta,
+      );
     } catch (e) {
       debugPrint('StorageService: Failed to write photo metadata sidecar: $e');
     }
 
-    // Save directly to the device native photo album asynchronously in background
+    // Non-blocking native device album sync
     try {
-      Gal.putImage(savedFile.path, album: albumName).catchError((Object e) {
-        debugPrint(
-          'StorageService: Gal.putImage warning (offline save persisted): $e',
-        );
-      });
+      unawaited(
+        Gal.putImage(savedFile.path, album: albumName).catchError((Object e) {
+          debugPrint(
+            'StorageService: Gal.putImage warning (offline save persisted): $e',
+          );
+        }),
+      );
     } catch (e) {
       debugPrint('StorageService: Gal.putImage sync warning: $e');
     }
@@ -671,34 +711,35 @@ class StorageService {
     return savedFile;
   }
 
-  /// Save recorded video file to app directory, compute real SHA-256 digest,
-  /// persist sidecar `<savedPath>.meta.json`, and sync into native device album.
+  /// Save recorded video file to app directory, compute SHA-256 digest,
+  /// persist sidecar `<savedPath>.meta.json`, and sync to device album non-blocking.
   Future<File> saveVideo(File videoFile, {MediaMetadata? metadata}) async {
     if (kIsWeb) return videoFile;
     final dir = await _photosDirectory;
     final destinationPath = await _uniquePath(dir, 'VID', 'mp4');
-
-    // Copy video to permanent app storage
     final savedFile = await videoFile.copy(destinationPath);
 
-    // Compute real SHA-256 & persist sidecar metadata JSON
     try {
       final sha256 = await computeFileSha256Hex(savedFile);
       final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
       final finalMeta = baseMeta.copyWith(sha256Hash: sha256);
-      final metaFile = File(metadataPathFor(savedFile.path));
-      await _writeMetadataAtomically(metaFile, finalMeta);
+      await _writeMetadataAtomically(
+        File(metadataPathFor(savedFile.path)),
+        finalMeta,
+      );
     } catch (e) {
       debugPrint('StorageService: Failed to write video metadata sidecar: $e');
     }
 
-    // Save directly to the device native video album asynchronously in background
+    // Non-blocking native device album sync
     try {
-      Gal.putVideo(savedFile.path, album: albumName).catchError((Object e) {
-        debugPrint(
-          'StorageService: Gal.putVideo warning (offline save persisted): $e',
-        );
-      });
+      unawaited(
+        Gal.putVideo(savedFile.path, album: albumName).catchError((Object e) {
+          debugPrint(
+            'StorageService: Gal.putVideo warning (offline save persisted): $e',
+          );
+        }),
+      );
     } catch (e) {
       debugPrint('StorageService: Gal.putVideo sync warning: $e');
     }

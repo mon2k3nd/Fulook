@@ -31,8 +31,8 @@ void main() async {
   runApp(const FulookApp());
 }
 
-/// Root widget wiring FULOOK Offline Pro's live 3-mode Soft Daylight theme
-/// system, adaptive SystemUiOverlayStyle, and top-level routes.
+/// Root widget wiring FULOOK's 3-mode theme and top-level routes
+/// with zero redundant MaterialApp/ThemeData rebuilds on non-theme setting changes.
 class FulookApp extends StatefulWidget {
   const FulookApp({super.key});
 
@@ -41,12 +41,23 @@ class FulookApp extends StatefulWidget {
 }
 
 class _FulookAppState extends State<FulookApp> {
-  FulookThemeMode? _lastOverlayMode;
+  static final Map<String, WidgetBuilder> _routes = {
+    '/camera': (_) => const CameraScreen(),
+    '/gallery': (_) => const GalleryScreen(),
+    '/settings': (_) => const SettingsScreen(),
+    '/offline-hub': (_) => const OfflineHubScreen(),
+    '/stamp-studio': (_) => const StampStudioScreen(),
+  };
+
+  late FulookThemeMode _themeMode;
+  late ThemeData _themeData;
 
   @override
   void initState() {
     super.initState();
-    _syncSystemUi(SettingsController.instance.settings.themeMode);
+    _themeMode = SettingsController.instance.settings.themeMode;
+    _themeData = buildFulookTheme(_themeMode);
+    SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(_themeMode));
     SettingsController.instance.addListener(_onSettingsChanged);
   }
 
@@ -57,41 +68,31 @@ class _FulookAppState extends State<FulookApp> {
   }
 
   void _onSettingsChanged() {
-    _syncSystemUi(SettingsController.instance.settings.themeMode);
-  }
-
-  void _syncSystemUi(FulookThemeMode mode) {
-    if (_lastOverlayMode == mode) return;
-    _lastOverlayMode = mode;
-    SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(mode));
+    final nextMode = SettingsController.instance.settings.themeMode;
+    if (nextMode == _themeMode) return;
+    SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(nextMode));
+    if (mounted) {
+      setState(() {
+        _themeMode = nextMode;
+        _themeData = buildFulookTheme(nextMode);
+      });
+    } else {
+      _themeMode = nextMode;
+      _themeData = buildFulookTheme(nextMode);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: SettingsController.instance,
-      builder: (context, _) {
-        final settings = SettingsController.instance.settings;
-        final mode = settings.themeMode;
-        final themeData = buildFulookTheme(mode);
-
-        return MaterialApp(
-          title: 'FULOOK Offline Pro',
-          debugShowCheckedModeBanner: false,
-          themeMode:
-              mode == FulookThemeMode.dark ? ThemeMode.dark : ThemeMode.light,
-          theme: themeData,
-          darkTheme: themeData,
-          home: const CameraScreen(),
-          routes: {
-            '/camera': (context) => const CameraScreen(),
-            '/gallery': (context) => const GalleryScreen(),
-            '/settings': (context) => const SettingsScreen(),
-            '/offline-hub': (context) => const OfflineHubScreen(),
-            '/stamp-studio': (context) => const StampStudioScreen(),
-          },
-        );
-      },
+    return MaterialApp(
+      title: 'FULOOK',
+      debugShowCheckedModeBanner: false,
+      themeMode:
+          _themeMode == FulookThemeMode.dark ? ThemeMode.dark : ThemeMode.light,
+      theme: _themeData,
+      darkTheme: _themeData,
+      home: const CameraScreen(),
+      routes: _routes,
     );
   }
 }

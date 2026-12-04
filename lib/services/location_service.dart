@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -47,7 +49,7 @@ class GnssSatellite {
       Object.hash(constellation, azimuth, elevation, cn0, usedInFix);
 }
 
-/// Snapshot of tracked and used GNSS satellites for radar skyplot and stamps.
+/// Snapshot of tracked and used GNSS satellites for skyplot and stamps.
 @immutable
 class GnssSnapshot {
   final int usedCount;
@@ -112,15 +114,52 @@ class _VietnamProvinceEntry {
   const _VietnamProvinceEntry(this.name, this.lat, this.lng);
 }
 
+class _CachedAddressEntry {
+  final double lat;
+  final double lng;
+  final String address;
+
+  const _CachedAddressEntry({
+    required this.lat,
+    required this.lng,
+    required this.address,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'lat': lat,
+        'lng': lng,
+        'addr': address,
+      };
+
+  static _CachedAddressEntry? fromDynamic(dynamic raw) {
+    if (raw is! Map) return null;
+    final lat = raw['lat'];
+    final lng = raw['lng'];
+    final addr = raw['addr'];
+    if (lat is num &&
+        lng is num &&
+        addr is String &&
+        lat.toDouble().isFinite &&
+        lng.toDouble().isFinite &&
+        addr.trim().isNotEmpty) {
+      return _CachedAddressEntry(
+        lat: lat.toDouble(),
+        lng: lng.toDouble(),
+        address: addr.trim(),
+      );
+    }
+    return null;
+  }
+}
+
 /// Hardware GPS positioning, native magnetometer compass, EGM96 MSL altitude
-/// correction, and offline-capable reverse geocoding service.
+/// correction, and 0ms offline-first reverse geocoding service.
 class LocationService {
   static final LocationService instance = LocationService._();
   LocationService._() {
     _init();
   }
 
-  /// Factory constructor returning the singleton instance.
   factory LocationService() => instance;
 
   static const EventChannel _compassChannel =
@@ -131,17 +170,16 @@ class LocationService {
       EventChannel('com.fulook.fulook/level');
   static const EventChannel _envChannel =
       EventChannel('com.fulook.fulook/env');
+  static const MethodChannel _networkChannel =
+      MethodChannel('com.fulook.fulook/network');
 
-  /// Built-in 63 provinces and municipalities of Vietnam for 100% offline fallback.
   static const int offlineVietnamProvinceCount = 63;
   static const List<_VietnamProvinceEntry> _vietnamProvinces = [
-    // 5 Centrally-governed municipalities
     _VietnamProvinceEntry('Hà Nội', 21.0285, 105.8542),
     _VietnamProvinceEntry('TP. Hồ Chí Minh', 10.7769, 106.7009),
     _VietnamProvinceEntry('Hải Phòng', 20.8449, 106.6881),
     _VietnamProvinceEntry('Đà Nẵng', 16.0544, 108.2022),
     _VietnamProvinceEntry('Cần Thơ', 10.0452, 105.7469),
-    // Northern Midland & Mountains (14)
     _VietnamProvinceEntry('Hà Giang', 22.8233, 104.9836),
     _VietnamProvinceEntry('Cao Bằng', 22.6657, 106.2579),
     _VietnamProvinceEntry('Bắc Kạn', 22.1470, 105.8348),
@@ -156,7 +194,6 @@ class LocationService {
     _VietnamProvinceEntry('Lạng Sơn', 21.8537, 106.7615),
     _VietnamProvinceEntry('Bắc Giang', 21.2731, 106.1946),
     _VietnamProvinceEntry('Phú Thọ', 21.3227, 105.4020),
-    // Red River Delta (9)
     _VietnamProvinceEntry('Vĩnh Phúc', 21.3089, 105.6049),
     _VietnamProvinceEntry('Bắc Ninh', 21.1861, 106.0763),
     _VietnamProvinceEntry('Quảng Ninh', 20.9599, 107.0425),
@@ -166,7 +203,6 @@ class LocationService {
     _VietnamProvinceEntry('Hà Nam', 20.5411, 105.9229),
     _VietnamProvinceEntry('Nam Định', 20.4388, 106.1621),
     _VietnamProvinceEntry('Ninh Bình', 20.2506, 105.9745),
-    // North Central & South Central Coast (13)
     _VietnamProvinceEntry('Thanh Hóa', 19.8067, 105.7852),
     _VietnamProvinceEntry('Nghệ An', 18.6796, 105.6813),
     _VietnamProvinceEntry('Hà Tĩnh', 18.3428, 105.9057),
@@ -180,19 +216,16 @@ class LocationService {
     _VietnamProvinceEntry('Khánh Hòa', 12.2388, 109.1967),
     _VietnamProvinceEntry('Ninh Thuận', 11.5643, 108.9886),
     _VietnamProvinceEntry('Bình Thuận', 10.9289, 108.1021),
-    // Central Highlands (5)
     _VietnamProvinceEntry('Kon Tum', 14.3497, 108.0005),
     _VietnamProvinceEntry('Gia Lai', 13.9833, 108.0000),
     _VietnamProvinceEntry('Đắk Lắk', 12.6667, 108.0500),
     _VietnamProvinceEntry('Đắk Nông', 12.0033, 107.6907),
     _VietnamProvinceEntry('Lâm Đồng', 11.9404, 108.4583),
-    // Southeast (5)
     _VietnamProvinceEntry('Bình Phước', 11.5350, 106.8832),
     _VietnamProvinceEntry('Tây Ninh', 11.3100, 106.0983),
     _VietnamProvinceEntry('Bình Dương', 10.9804, 106.6519),
     _VietnamProvinceEntry('Đồng Nai', 10.9574, 106.8427),
     _VietnamProvinceEntry('Bà Rịa - Vũng Tàu', 10.4114, 107.1362),
-    // Mekong Delta (12)
     _VietnamProvinceEntry('Long An', 10.5359, 106.4137),
     _VietnamProvinceEntry('Tiền Giang', 10.3600, 106.3600),
     _VietnamProvinceEntry('Bến Tre', 10.2433, 106.3756),
@@ -215,37 +248,24 @@ class LocationService {
   static const String _keyCachedAddrLat = 'fulook_cached_addr_lat';
   static const String _keyCachedAddrLng = 'fulook_cached_addr_lng';
   static const String _keyCachedAddress = 'fulook_cached_address';
+  static const String _keyCachedAddrLru = 'fulook_cached_addr_lru';
+  static const int _maxAddressLruEntries = 20;
 
   /// Approximate global EGM96 geoid undulation N (meters above WGS84 ellipsoid)
-  /// sampled every 15° in latitude (+90° down to -90°, 13 rows) and every 15°
-  /// in longitude (-180° up to +165°, 24 columns).
-  /// Orthometric MSL elevation is computed as: H_msl = h_wgs84 - N(lat, lon).
+  /// sampled every 15° in latitude (+90° down to -90°) and longitude (-180° to +165°).
   static const List<List<int>> _egm96Grid15 = [
-    // +90° N
     [14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14],
-    // +75° N
     [3, 1, -2, -5, -8, -10, -7, 4, 21, 36, 46, 52, 50, 40, 29, 21, 14, 7, 1, -1, 0, 2, 4, 4],
-    // +60° N
     [-1, 6, 12, 6, -12, -30, -42, -39, -15, 22, 52, 63, 47, 29, 17, 11, 1, -11, -20, -25, -21, -8, 6, 4],
-    // +45° N
     [-14, -14, -17, -23, -18, -16, -32, -34, -27, 12, 46, 53, 48, 43, 31, 14, -12, -32, -37, -40, -10, 21, 18, 2],
-    // +30° N
     [-11, -16, -24, -36, -38, -22, -26, -38, -42, -16, 26, 42, 34, 28, 17, -4, -32, -45, -38, -41, 10, 35, 24, 3],
-    // +15° N
     [7, 2, -6, -23, -34, -27, -7, -26, -35, -35, -5, 23, 28, 25, 11, -22, -55, -78, -63, -22, 38, 42, 27, 15],
-    // 0° (Equator)
     [21, 13, 1, -11, -20, -14, 10, 26, -15, -24, -1, 17, 17, 9, -6, -36, -68, -104, -64, 10, 56, 73, 62, 39],
-    // -15° S
     [25, 11, 2, -6, -15, -13, 5, 36, 17, -14, -14, 1, 18, 29, 25, -4, -33, -53, -39, 13, 47, 63, 61, 47],
-    // -30° S
     [17, 2, -9, -15, -19, -14, 2, 29, 17, -6, -9, 1, 17, 30, 34, 14, -4, -14, -22, -11, 5, 21, 35, 34],
-    // -45° S
     [5, -8, -16, -21, -22, -16, -3, 14, 16, 10, 12, 19, 27, 36, 42, 41, 27, 10, -8, -18, -14, -3, 9, 14],
-    // -60° S
     [-22, -29, -31, -30, -24, -13, 2, 16, 22, 23, 21, 20, 22, 26, 30, 28, 19, 4, -13, -27, -33, -32, -27, -23],
-    // -75° S
     [-45, -47, -45, -39, -31, -20, -9, 0, 6, 9, 10, 11, 12, 13, 13, 10, 4, -5, -15, -24, -31, -37, -41, -43],
-    // -90° S
     [-30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30, -30],
   ];
 
@@ -259,6 +279,7 @@ class LocationService {
   GnssSnapshot _currentGnss = const GnssSnapshot();
   LevelReading _currentLevel = const LevelReading();
   EnvironmentData _currentEnvironment = const EnvironmentData();
+  final List<_CachedAddressEntry> _addressLru = [];
 
   StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<dynamic>? _compassSubscription;
@@ -271,11 +292,10 @@ class LocationService {
   bool _envUnavailable = false;
   Future<bool>? _permissionCheckInFlight;
 
-  // Throttling & lock states for reverse geocoding & cache writes
   bool _isResolvingAddress = false;
-  DateTime? _lastResolvedTime;
-  double? _lastResolvedLat;
-  double? _lastResolvedLng;
+  DateTime? _lastOnlineResolvedTime;
+  double? _lastOnlineResolvedLat;
+  double? _lastOnlineResolvedLng;
   DateTime? _lastPositionCacheTime;
   double? _lastCachedPosLat;
   double? _lastCachedPosLng;
@@ -299,12 +319,8 @@ class LocationService {
   GnssSnapshot get currentGnss => _currentGnss;
   LevelReading get currentLevel => _currentLevel;
   EnvironmentData get currentEnvironment => _currentEnvironment;
-
-  /// True when the current [currentPosition] came from offline cache or a stale
-  /// last-known fix rather than a fresh live GPS lock.
   bool get isUsingCachedLocation => _isUsingCachedLocation;
 
-  /// True only when a fresh live GPS fix is locked within 100m accuracy.
   bool get isGpsLocked =>
       !_isUsingCachedLocation &&
       _gpsStatus == GpsStatus.locked &&
@@ -320,255 +336,231 @@ class LocationService {
   Stream<EnvironmentData> get environmentStream => _envController.stream;
 
   void _init() {
+    // Run offline cache load, OS last-known position, compass, and GPS stream
+    // simultaneously so coordinates and province appear with 0ms startup wait.
     _loadOfflineCacheOnStartup();
+    _loadOsLastKnownImmediate();
     _ensureCompassStarted();
     checkAndRequestPermission();
   }
 
-  /// Lazily and safely subscribe to native Android compass EventChannel.
-  /// Silently no-ops on Web, desktop, and `flutter test` environments.
-  void _ensureCompassStarted() {
-    if (kIsWeb || _compassSubscription != null || _compassUnavailable) return;
+  void _loadOsLastKnownImmediate() {
+    if (kIsWeb) return;
+    Geolocator.getLastKnownPosition().then((last) {
+      if (last != null &&
+          (_currentPosition == null || _isUsingCachedLocation)) {
+        _applyPosition(last, isLive: false);
+      }
+    }).catchError((_) {});
+  }
+
+  StreamSubscription<dynamic>? _listenEventChannel(
+    EventChannel channel,
+    void Function(dynamic event) onEvent,
+    VoidCallback onUnavailable,
+    String label,
+  ) {
+    if (kIsWeb) return null;
     try {
-      _compassSubscription = _compassChannel.receiveBroadcastStream().listen(
-        (dynamic event) {
-          if (event is num) {
-            final raw = event.toDouble();
-            if (raw.isFinite) {
-              final normalized = ((raw % 360.0) + 360.0) % 360.0;
-              _compassHeading = normalized;
-              if (!_headingController.isClosed) {
-                _headingController.add(normalized);
-              }
-            }
-          }
-        },
+      return channel.receiveBroadcastStream().listen(
+        onEvent,
         onError: (Object error) {
-          // Expected on non-Android platforms or unit tests without native plugin
-          debugPrint('LocationService compass channel unavailable: $error');
-          _compassSubscription = null;
-          _compassUnavailable = true;
+          debugPrint('LocationService $label channel unavailable: $error');
+          onUnavailable();
         },
         cancelOnError: true,
       );
     } catch (e) {
-      debugPrint('LocationService compass subscribe skipped: $e');
-      _compassSubscription = null;
-      _compassUnavailable = true;
+      debugPrint('LocationService $label subscribe skipped: $e');
+      onUnavailable();
+      return null;
     }
   }
 
-  /// Explicitly start or restart the native compass stream (e.g. on app resume).
+  void _ensureCompassStarted() {
+    if (_compassSubscription != null || _compassUnavailable) return;
+    _compassSubscription = _listenEventChannel(
+      _compassChannel,
+      (dynamic event) {
+        if (event is num) {
+          final raw = event.toDouble();
+          if (raw.isFinite) {
+            final normalized = ((raw % 360.0) + 360.0) % 360.0;
+            _compassHeading = normalized;
+            if (!_headingController.isClosed) {
+              _headingController.add(normalized);
+            }
+          }
+        }
+      },
+      () {
+        _compassSubscription = null;
+        _compassUnavailable = true;
+      },
+      'compass',
+    );
+  }
+
   void startCompass({bool force = false}) {
-    if (force) {
-      _compassUnavailable = false;
-    }
+    if (force) _compassUnavailable = false;
     _ensureCompassStarted();
   }
 
-  /// Stop the native compass stream to conserve sensor power if needed.
   void stopCompass() {
     final sub = _compassSubscription;
     _compassSubscription = null;
     sub?.cancel();
   }
 
-  /// Lazily and safely subscribe to native Android GNSS satellite skyplot channel.
   void _ensureGnssStarted() {
-    if (kIsWeb || _gnssSubscription != null || _gnssUnavailable) return;
-    try {
-      _gnssSubscription = _gnssChannel.receiveBroadcastStream().listen(
-        (dynamic event) {
-          if (event is Map) {
-            final usedRaw = event['usedCount'];
-            final totalRaw = event['totalCount'];
-            final satsRaw = event['satellites'];
-            final satellites = <GnssSatellite>[];
-            if (satsRaw is List) {
-              for (final item in satsRaw) {
-                if (item is Map) {
-                  final az = (item['azimuth'] is num)
-                      ? (item['azimuth'] as num).toDouble()
-                      : 0.0;
-                  final el = (item['elevation'] is num)
-                      ? (item['elevation'] as num).toDouble()
-                      : 0.0;
-                  final cn0 = (item['cn0'] is num)
-                      ? (item['cn0'] as num).toDouble()
-                      : 0.0;
-                  final used = item['usedInFix'] == true;
-                  final constellation =
-                      (item['constellation'] is String &&
-                              (item['constellation'] as String).isNotEmpty)
-                          ? (item['constellation'] as String).toLowerCase()
-                          : 'other';
-                  if (az.isFinite && el.isFinite && cn0.isFinite) {
-                    satellites.add(
-                      GnssSatellite(
-                        constellation: constellation,
-                        azimuth: ((az % 360.0) + 360.0) % 360.0,
-                        elevation: el.clamp(0.0, 90.0).toDouble(),
-                        cn0: math.max(0.0, cn0),
-                        usedInFix: used,
-                      ),
-                    );
-                  }
-                }
-              }
-            }
-            final usedCount = usedRaw is num
-                ? usedRaw.toInt().clamp(0, 999)
-                : satellites.where((s) => s.usedInFix).length;
-            final totalCount = totalRaw is num
-                ? totalRaw.toInt().clamp(0, 999)
-                : satellites.length;
-            _currentGnss = GnssSnapshot(
-              usedCount: usedCount,
-              totalCount: totalCount,
-              satellites: List<GnssSatellite>.unmodifiable(satellites),
-            );
-            if (!_gnssController.isClosed) {
-              _gnssController.add(_currentGnss);
+    if (_gnssSubscription != null || _gnssUnavailable) return;
+    _gnssSubscription = _listenEventChannel(
+      _gnssChannel,
+      (dynamic event) {
+        if (event is! Map) return;
+        final usedRaw = event['usedCount'];
+        final totalRaw = event['totalCount'];
+        final satsRaw = event['satellites'];
+        final satellites = <GnssSatellite>[];
+        if (satsRaw is List) {
+          for (final item in satsRaw) {
+            if (item is! Map) continue;
+            final az = (item['azimuth'] is num)
+                ? (item['azimuth'] as num).toDouble()
+                : 0.0;
+            final el = (item['elevation'] is num)
+                ? (item['elevation'] as num).toDouble()
+                : 0.0;
+            final cn0 =
+                (item['cn0'] is num) ? (item['cn0'] as num).toDouble() : 0.0;
+            final used = item['usedInFix'] == true;
+            final constellation = (item['constellation'] is String &&
+                    (item['constellation'] as String).isNotEmpty)
+                ? (item['constellation'] as String).toLowerCase()
+                : 'other';
+            if (az.isFinite && el.isFinite && cn0.isFinite) {
+              satellites.add(
+                GnssSatellite(
+                  constellation: constellation,
+                  azimuth: ((az % 360.0) + 360.0) % 360.0,
+                  elevation: el.clamp(0.0, 90.0).toDouble(),
+                  cn0: math.max(0.0, cn0),
+                  usedInFix: used,
+                ),
+              );
             }
           }
-        },
-        onError: (Object error) {
-          debugPrint('LocationService GNSS channel unavailable: $error');
-          _gnssSubscription = null;
-          _gnssUnavailable = true;
-        },
-        cancelOnError: true,
-      );
-    } catch (e) {
-      debugPrint('LocationService GNSS subscribe skipped: $e');
-      _gnssSubscription = null;
-      _gnssUnavailable = true;
-    }
+        }
+        final usedCount = usedRaw is num
+            ? usedRaw.toInt().clamp(0, 999)
+            : satellites.where((s) => s.usedInFix).length;
+        final totalCount = totalRaw is num
+            ? totalRaw.toInt().clamp(0, 999)
+            : satellites.length;
+        _currentGnss = GnssSnapshot(
+          usedCount: usedCount,
+          totalCount: totalCount,
+          satellites: List<GnssSatellite>.unmodifiable(satellites),
+        );
+        if (!_gnssController.isClosed) {
+          _gnssController.add(_currentGnss);
+        }
+      },
+      () {
+        _gnssSubscription = null;
+        _gnssUnavailable = true;
+      },
+      'GNSS',
+    );
   }
 
-  /// Start native Android GNSS satellite monitoring (`com.fulook.fulook/gnss`).
   void startGnssMonitoring({bool force = false}) {
-    if (force) {
-      _gnssUnavailable = false;
-    }
+    if (force) _gnssUnavailable = false;
     _ensureGnssStarted();
   }
 
-  /// Stop native Android GNSS satellite monitoring.
   void stopGnssMonitoring() {
     final sub = _gnssSubscription;
     _gnssSubscription = null;
     sub?.cancel();
   }
 
-  /// Lazily and safely subscribe to native Android horizon spirit level channel.
   void _ensureLevelStarted() {
-    if (kIsWeb || _levelSubscription != null || _levelUnavailable) return;
-    try {
-      _levelSubscription = _levelChannel.receiveBroadcastStream().listen(
-        (dynamic event) {
-          if (event is Map) {
-            final rollRaw = event['roll'] ?? event['rollDegrees'];
-            final pitchRaw = event['pitch'] ?? event['pitchDegrees'];
-            final roll = rollRaw is num ? rollRaw.toDouble() : 0.0;
-            final pitch = pitchRaw is num ? pitchRaw.toDouble() : 0.0;
-            if (roll.isFinite && pitch.isFinite) {
-              _currentLevel = LevelReading(
-                rollDegrees: roll,
-                pitchDegrees: pitch,
-              );
-              if (!_levelController.isClosed) {
-                _levelController.add(_currentLevel);
-              }
-            }
+    if (_levelSubscription != null || _levelUnavailable) return;
+    _levelSubscription = _listenEventChannel(
+      _levelChannel,
+      (dynamic event) {
+        if (event is! Map) return;
+        final rollRaw = event['roll'] ?? event['rollDegrees'];
+        final pitchRaw = event['pitch'] ?? event['pitchDegrees'];
+        final roll = rollRaw is num ? rollRaw.toDouble() : 0.0;
+        final pitch = pitchRaw is num ? pitchRaw.toDouble() : 0.0;
+        if (roll.isFinite && pitch.isFinite) {
+          _currentLevel = LevelReading(rollDegrees: roll, pitchDegrees: pitch);
+          if (!_levelController.isClosed) {
+            _levelController.add(_currentLevel);
           }
-        },
-        onError: (Object error) {
-          debugPrint('LocationService level channel unavailable: $error');
-          _levelSubscription = null;
-          _levelUnavailable = true;
-        },
-        cancelOnError: true,
-      );
-    } catch (e) {
-      debugPrint('LocationService level subscribe skipped: $e');
-      _levelSubscription = null;
-      _levelUnavailable = true;
-    }
+        }
+      },
+      () {
+        _levelSubscription = null;
+        _levelUnavailable = true;
+      },
+      'level',
+    );
   }
 
-  /// Start native Android horizon spirit level monitoring (`com.fulook.fulook/level`).
   void startLevelMonitoring({bool force = false}) {
-    if (force) {
-      _levelUnavailable = false;
-    }
+    if (force) _levelUnavailable = false;
     _ensureLevelStarted();
   }
 
-  /// Stop native Android horizon spirit level monitoring.
   void stopLevelMonitoring() {
     final sub = _levelSubscription;
     _levelSubscription = null;
     sub?.cancel();
   }
 
-  /// Lazily and safely subscribe to native Android barometer/thermometer channel.
   void _ensureEnvStarted() {
-    if (kIsWeb || _envSubscription != null || _envUnavailable) return;
-    try {
-      _envSubscription = _envChannel.receiveBroadcastStream().listen(
-        (dynamic event) {
-          if (event is Map) {
-            final tempRaw = event['temperatureC'];
-            final pressureRaw = event['pressureHpa'];
-            final double? temp =
-                (tempRaw is num && tempRaw.toDouble().isFinite)
-                    ? tempRaw.toDouble()
-                    : null;
-            final double? pressure =
-                (pressureRaw is num && pressureRaw.toDouble().isFinite)
-                    ? pressureRaw.toDouble()
-                    : null;
-            _currentEnvironment = EnvironmentData(
-              temperatureC: temp,
-              pressureHpa: pressure,
-            );
-            if (!_envController.isClosed) {
-              _envController.add(_currentEnvironment);
-            }
-          }
-        },
-        onError: (Object error) {
-          debugPrint('LocationService env channel unavailable: $error');
-          _envSubscription = null;
-          _envUnavailable = true;
-        },
-        cancelOnError: true,
-      );
-    } catch (e) {
-      debugPrint('LocationService env subscribe skipped: $e');
-      _envSubscription = null;
-      _envUnavailable = true;
-    }
+    if (_envSubscription != null || _envUnavailable) return;
+    _envSubscription = _listenEventChannel(
+      _envChannel,
+      (dynamic event) {
+        if (event is! Map) return;
+        final tempRaw = event['temperatureC'];
+        final pressureRaw = event['pressureHpa'];
+        final double? temp = (tempRaw is num && tempRaw.toDouble().isFinite)
+            ? tempRaw.toDouble()
+            : null;
+        final double? pressure =
+            (pressureRaw is num && pressureRaw.toDouble().isFinite)
+                ? pressureRaw.toDouble()
+                : null;
+        _currentEnvironment =
+            EnvironmentData(temperatureC: temp, pressureHpa: pressure);
+        if (!_envController.isClosed) {
+          _envController.add(_currentEnvironment);
+        }
+      },
+      () {
+        _envSubscription = null;
+        _envUnavailable = true;
+      },
+      'env',
+    );
   }
 
-  /// Start native Android barometer & temperature monitoring (`com.fulook.fulook/env`).
   void startEnvironmentMonitoring({bool force = false}) {
-    if (force) {
-      _envUnavailable = false;
-    }
+    if (force) _envUnavailable = false;
     _ensureEnvStarted();
   }
 
-  /// Stop native Android barometer & temperature monitoring.
   void stopEnvironmentMonitoring() {
     final sub = _envSubscription;
     _envSubscription = null;
     sub?.cancel();
   }
 
-  /// Allows unit tests to inject a deterministic compass heading without
-  /// requiring a native Android magnetometer.
   @visibleForTesting
   void debugSetCompassHeading(double? heading) {
     if (heading == null || !heading.isFinite || heading < 0) {
@@ -581,13 +573,8 @@ class LocationService {
     }
   }
 
-  /// Returns the best valid compass heading in degrees (`0.0 .. < 360.0`),
-  /// or `null` if no trustworthy direction is available.
-  ///
-  /// Uses real hardware magnetometer [_compassHeading] first; otherwise falls
-  /// back to GPS course-over-ground (`pos.heading`) ONLY while genuinely moving
-  /// (`pos.speed > 1.0` m/s and `pos.headingAccuracy > 0`) so stationary indoor
-  /// GPS `heading == 0.0` is never misrepresented as fake `0° N (Bắc)`.
+  /// Uses real magnetometer [_compassHeading] first; falls back to GPS course
+  /// only while genuinely moving (`speed > 1.0` m/s and `headingAccuracy > 0`).
   double? effectiveHeading([Position? pos]) {
     if (_compassHeading != null &&
         _compassHeading!.isFinite &&
@@ -608,17 +595,41 @@ class LocationService {
     return null;
   }
 
-  /// Load last cached position/address from SharedPreferences at startup so the
-  /// user has immediate offline context without falsely reporting a live GPS lock.
   Future<void> _loadOfflineCacheOnStartup() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+
+      // Load 20-entry LRU address cache into memory for 0ms synchronous lookup
+      final lruRaw = prefs.getString(_keyCachedAddrLru);
+      if (lruRaw != null && lruRaw.isNotEmpty) {
+        final decoded = jsonDecode(lruRaw);
+        if (decoded is List) {
+          _addressLru.clear();
+          for (final item in decoded) {
+            final entry = _CachedAddressEntry.fromDynamic(item);
+            if (entry != null) _addressLru.add(entry);
+            if (_addressLru.length >= _maxAddressLruEntries) break;
+          }
+        }
+      } else {
+        // Migrate legacy single cached address if present
+        final legacyLat = prefs.getDouble(_keyCachedAddrLat);
+        final legacyLng = prefs.getDouble(_keyCachedAddrLng);
+        final legacyAddr = prefs.getString(_keyCachedAddress);
+        if (legacyLat != null &&
+            legacyLng != null &&
+            legacyAddr != null &&
+            legacyAddr.trim().isNotEmpty) {
+          _addressLru.add(_CachedAddressEntry(
+            lat: legacyLat,
+            lng: legacyLng,
+            address: legacyAddr.trim(),
+          ));
+        }
+      }
+
       final lat = prefs.getDouble(_keyCachedLat);
       final lng = prefs.getDouble(_keyCachedLng);
-      final addrLat = prefs.getDouble(_keyCachedAddrLat);
-      final addrLng = prefs.getDouble(_keyCachedAddrLng);
-      final addr = prefs.getString(_keyCachedAddress);
-
       if (_currentPosition == null &&
           lat != null &&
           lng != null &&
@@ -627,19 +638,15 @@ class LocationService {
           (lat != 0.0 || lng != 0.0)) {
         final rawAlt = prefs.getDouble(_keyCachedAlt) ?? 0.0;
         final rawAcc = prefs.getDouble(_keyCachedAcc) ?? 0.0;
-        final alt = rawAlt.isFinite ? rawAlt : 0.0;
-        final acc = (rawAcc.isFinite && rawAcc >= 0) ? rawAcc : 0.0;
         final tsMillis = prefs.getInt(_keyCachedTs);
-        final ts = tsMillis != null
-            ? DateTime.fromMillisecondsSinceEpoch(tsMillis)
-            : DateTime.fromMillisecondsSinceEpoch(0);
-
         final cachedPos = Position(
           latitude: lat,
           longitude: lng,
-          timestamp: ts,
-          accuracy: acc,
-          altitude: alt,
+          timestamp: tsMillis != null
+              ? DateTime.fromMillisecondsSinceEpoch(tsMillis)
+              : DateTime.fromMillisecondsSinceEpoch(0),
+          accuracy: (rawAcc.isFinite && rawAcc >= 0) ? rawAcc : 0.0,
+          altitude: rawAlt.isFinite ? rawAlt : 0.0,
           altitudeAccuracy: 0.0,
           heading: -1.0,
           headingAccuracy: 0.0,
@@ -656,34 +663,75 @@ class LocationService {
         }
       }
 
-      if (_currentAddress == null &&
-          addr != null &&
-          addr.trim().isNotEmpty &&
-          addrLat != null &&
-          addrLng != null) {
-        final refPos = _currentPosition;
-        final isNearRef = refPos == null ||
-            Geolocator.distanceBetween(
-                  refPos.latitude,
-                  refPos.longitude,
-                  addrLat,
-                  addrLng,
-                ) <
-                1500;
-        if (isNearRef) {
-          _currentAddress = addr;
-          _currentAddressLat = addrLat;
-          _currentAddressLng = addrLng;
-          if (!_addressController.isClosed) {
-            _addressController.add(addr);
-          }
-        }
+      if (_currentAddress == null && _currentPosition != null) {
+        _applyInstantOfflineAddress(
+          _currentPosition!.latitude,
+          _currentPosition!.longitude,
+        );
       }
     } catch (_) {}
   }
 
-  /// Check permission and service availability, then start streaming if granted.
-  /// Concurrent calls share the same in-flight future to prevent duplicate prompts.
+  /// Synchronously resolve nearest cached street (within 1.5 km) or Vietnam
+  /// province in 0ms from memory so UI & stamps never wait on network.
+  _CachedAddressEntry? _findNearestCachedAddress(double lat, double lng) {
+    _CachedAddressEntry? best;
+    double bestMeters = 1500.0;
+    for (final entry in _addressLru) {
+      final meters = Geolocator.distanceBetween(lat, lng, entry.lat, entry.lng);
+      if (meters < bestMeters) {
+        bestMeters = meters;
+        best = entry;
+      }
+    }
+    return best;
+  }
+
+  void _setAddressAndNotify(String? addr, double? lat, double? lng) {
+    if (_currentAddress == addr &&
+        _currentAddressLat == lat &&
+        _currentAddressLng == lng) {
+      return;
+    }
+    _currentAddress = addr;
+    _currentAddressLat = lat;
+    _currentAddressLng = lng;
+    if (!_addressController.isClosed) {
+      _addressController.add(addr);
+    }
+  }
+
+  /// Applies instant offline address (LRU cache or 63-province lookup) if the
+  /// current address is empty or stale (>= 1.5 km away). Returns true if resolved.
+  bool _applyInstantOfflineAddress(double lat, double lng) {
+    final bool stale = _currentAddress == null ||
+        _currentAddressLat == null ||
+        _currentAddressLng == null ||
+        Geolocator.distanceBetween(
+              lat,
+              lng,
+              _currentAddressLat!,
+              _currentAddressLng!,
+            ) >=
+            1500;
+    if (!stale) return true;
+
+    final near = _findNearestCachedAddress(lat, lng);
+    if (near != null) {
+      _setAddressAndNotify(near.address, near.lat, near.lng);
+      return true;
+    }
+
+    final province = lookupOfflineVietnamProvince(lat, lng);
+    if (province != null) {
+      _setAddressAndNotify(province, lat, lng);
+      return true;
+    }
+
+    _setAddressAndNotify(null, null, null);
+    return false;
+  }
+
   Future<bool> checkAndRequestPermission() {
     if (_permissionCheckInFlight != null) {
       return _permissionCheckInFlight!;
@@ -740,14 +788,13 @@ class LocationService {
 
     if (isLive) {
       _isUsingCachedLocation = false;
-      if (position.accuracy > 0 && position.accuracy <= 100) {
-        _updateStatus(GpsStatus.locked);
-      } else {
-        _updateStatus(GpsStatus.searching);
-      }
+      _updateStatus(
+        (position.accuracy > 0 && position.accuracy <= 100)
+            ? GpsStatus.locked
+            : GpsStatus.searching,
+      );
       _saveCachedPositionThrottled(position);
     } else {
-      // Only treat last-known OS fix as locked if very recent (<= 60s old)
       final ageSeconds =
           DateTime.now().difference(position.timestamp).inSeconds.abs();
       final isFreshLastKnown =
@@ -759,13 +806,15 @@ class LocationService {
     if (!_positionController.isClosed) {
       _positionController.add(position);
     }
+
+    // Populate 0ms offline street/province synchronously before async geocoding
+    _applyInstantOfflineAddress(position.latitude, position.longitude);
     resolveAddress(position.latitude, position.longitude);
   }
 
   void _startPositionStream() {
     _positionSubscription?.cancel();
 
-    // High accuracy GPS positioning settings for field and camera use
     const locationSettings = LocationSettings(
       accuracy: LocationAccuracy.high,
       distanceFilter: 1,
@@ -775,33 +824,17 @@ class LocationService {
       _positionSubscription = Geolocator.getPositionStream(
         locationSettings: locationSettings,
       ).listen(
-        (Position position) {
-          _applyPosition(position, isLive: true);
-        },
-        onError: (Object error) {
-          debugPrint('Location stream error: $error');
-        },
+        (Position position) => _applyPosition(position, isLive: true),
+        onError: (Object error) => debugPrint('Location stream error: $error'),
       );
     } catch (e) {
       debugPrint('LocationService getPositionStream error: $e');
     }
 
-    // Load OS last-known position on startup for fast initial coordinates
-    // while waiting for a fresh live GPS lock (unsupported on Web).
-    if (!kIsWeb) {
-      Geolocator.getLastKnownPosition().then((last) {
-        if (last != null &&
-            (_currentPosition == null || _isUsingCachedLocation)) {
-          _applyPosition(last, isLive: false);
-        }
-      }).catchError((_) {});
-    }
-
-    // Also fetch fresh current position with high accuracy
+    _loadOsLastKnownImmediate();
     getCurrentPosition();
   }
 
-  /// Persist last known position for offline startup without spamming disk I/O.
   Future<void> _saveCachedPositionThrottled(Position pos) async {
     final now = DateTime.now();
     final elapsed10s = _lastPositionCacheTime == null ||
@@ -834,200 +867,138 @@ class LocationService {
     } catch (_) {}
   }
 
-  /// Save resolved address alongside its own coordinate keys for offline cache lookup.
-  Future<void> _saveCachedAddress(double lat, double lng, String address) async {
+  Future<void> _saveAddressToLru(double lat, double lng, String address) async {
+    final clean = address.trim();
+    if (clean.isEmpty) return;
+
+    _addressLru.removeWhere((e) {
+      final d = Geolocator.distanceBetween(lat, lng, e.lat, e.lng);
+      return d < 50.0 || (e.address == clean && d < 300.0);
+    });
+    _addressLru.insert(
+      0,
+      _CachedAddressEntry(lat: lat, lng: lng, address: clean),
+    );
+    if (_addressLru.length > _maxAddressLruEntries) {
+      _addressLru.removeRange(_maxAddressLruEntries, _addressLru.length);
+    }
+
     try {
       final prefs = await SharedPreferences.getInstance();
-      await Future.wait([
-        prefs.setDouble(_keyCachedAddrLat, lat),
-        prefs.setDouble(_keyCachedAddrLng, lng),
-        prefs.setString(_keyCachedAddress, address),
-      ]);
+      final encoded = jsonEncode(_addressLru.map((e) => e.toMap()).toList());
+      await prefs.setString(_keyCachedAddrLru, encoded);
     } catch (_) {}
   }
 
-  /// If offline, return the previously cached address ONLY if within 1.5 km
-  /// of the coordinates where that address was actually resolved (never stamp
-  /// a stale address from another city).
-  Future<({String address, double lat, double lng})?> _getCachedAddressIfNear(
-      double lat, double lng) async {
+  /// Fast <1ms connectivity check via native Android ConnectivityManager.
+  Future<bool> _isNetworkOnline() async {
+    if (kIsWeb) return false;
+    if (!Platform.isAndroid) return true;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final cLat = prefs.getDouble(_keyCachedAddrLat);
-      final cLng = prefs.getDouble(_keyCachedAddrLng);
-      final cAddr = prefs.getString(_keyCachedAddress);
-      if (cLat != null &&
-          cLng != null &&
-          cAddr != null &&
-          cAddr.trim().isNotEmpty) {
-        final distanceMeters = Geolocator.distanceBetween(lat, lng, cLat, cLng);
-        if (distanceMeters < 1500) {
-          return (address: cAddr, lat: cLat, lng: cLng);
-        }
-      }
-      return null;
+      final online = await _networkChannel
+          .invokeMethod<bool>('isOnline')
+          .timeout(const Duration(milliseconds: 250));
+      return online == true;
     } catch (_) {
-      return null;
+      return false;
     }
   }
 
-  /// Reverse geocode GPS coordinates into a clean, deduplicated Vietnamese street address.
-  /// Automatically re-queries when moving > 25m or after 8s, with safe offline fallback.
+  /// 0ms offline-first address resolution (20-entry LRU cache + 63 Vietnam
+  /// provinces), enriching online via Geocoding ONLY when native network is
+  /// validated online and capped at a 2s timeout.
   Future<String?> resolveAddress(double latitude, double longitude) async {
+    if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
+
+    // 0ms immediate local/province resolution
+    _applyInstantOfflineAddress(latitude, longitude);
+
     if (_isResolvingAddress) {
       return _currentAddress;
     }
 
     final now = DateTime.now();
-    final bool isAddressNull = _currentAddress == null;
-    final bool elapsed8s = _lastResolvedTime == null ||
-        now.difference(_lastResolvedTime!).inSeconds >= 8;
-    final bool movedOver25m = _lastResolvedLat == null ||
-        _lastResolvedLng == null ||
+    final bool elapsed8s = _lastOnlineResolvedTime == null ||
+        now.difference(_lastOnlineResolvedTime!).inSeconds >= 8;
+    final bool movedOver25m = _lastOnlineResolvedLat == null ||
+        _lastOnlineResolvedLng == null ||
         Geolocator.distanceBetween(
               latitude,
               longitude,
-              _lastResolvedLat!,
-              _lastResolvedLng!,
+              _lastOnlineResolvedLat!,
+              _lastOnlineResolvedLng!,
             ) >
             25;
 
-    if (!isAddressNull && !elapsed8s && !movedOver25m) {
+    if (!elapsed8s && !movedOver25m) {
+      return _currentAddress;
+    }
+
+    // Skip HTTP geocoding immediately (<1ms) when offline or in Airplane mode
+    if (!await _isNetworkOnline()) {
       return _currentAddress;
     }
 
     _isResolvingAddress = true;
-    _lastResolvedTime = now;
-    _lastResolvedLat = latitude;
-    _lastResolvedLng = longitude;
-
-    // Fast offline fallback when address is still empty (strictly within 1.5 km)
-    if (_currentAddress == null) {
-      final quickCached = await _getCachedAddressIfNear(latitude, longitude);
-      if (quickCached != null && _currentAddress == null) {
-        _currentAddress = quickCached.address;
-        _currentAddressLat = quickCached.lat;
-        _currentAddressLng = quickCached.lng;
-        if (!_addressController.isClosed) {
-          _addressController.add(quickCached.address);
-        }
-      }
-    }
+    _lastOnlineResolvedTime = now;
+    _lastOnlineResolvedLat = latitude;
+    _lastOnlineResolvedLng = longitude;
 
     try {
-      if (!kIsWeb) {
-        final geocoding = Geocoding();
-        final placemarks = await geocoding
-            .placemarkFromCoordinates(latitude, longitude)
-            .timeout(const Duration(milliseconds: 2500));
+      final geocoding = Geocoding();
+      final placemarks = await geocoding
+          .placemarkFromCoordinates(latitude, longitude)
+          .timeout(const Duration(seconds: 2));
 
-        if (placemarks.isNotEmpty) {
-          final p = placemarks.first;
-          final parts = <String>[];
+      if (placemarks.isNotEmpty) {
+        final p = placemarks.first;
+        final parts = <String>[];
 
-          void addUniquePart(String? raw) {
-            if (raw == null) return;
-            final trimmed = raw.trim();
-            if (trimmed.isEmpty || trimmed.contains('+')) return;
+        void addUniquePart(String? raw) {
+          if (raw == null) return;
+          final trimmed = raw.trim();
+          if (trimmed.isEmpty || trimmed.contains('+')) return;
 
-            final tokens = trimmed
-                .split(',')
-                .map((s) => s.trim())
-                .where((s) => s.isNotEmpty && !s.contains('+'));
-
-            for (final token in tokens) {
-              final lower = token.toLowerCase();
-              final isDuplicate = parts.any((existing) {
-                final exLower = existing.toLowerCase();
-                if (exLower == lower) return true;
-                // Guard against tiny numeric house numbers (< 3 chars) suppressing ward names
-                if (lower.length >= 3 && exLower.contains(lower)) return true;
-                if (exLower.length >= 3 && lower.contains(exLower)) return true;
-                return false;
-              });
-              if (!isDuplicate) {
-                parts.add(token);
-              }
-            }
+          for (final token in trimmed
+              .split(',')
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty && !s.contains('+'))) {
+            final lower = token.toLowerCase();
+            final isDuplicate = parts.any((existing) {
+              final exLower = existing.toLowerCase();
+              if (exLower == lower) return true;
+              if (lower.length >= 3 && exLower.contains(lower)) return true;
+              if (exLower.length >= 3 && lower.contains(exLower)) return true;
+              return false;
+            });
+            if (!isDuplicate) parts.add(token);
           }
+        }
 
-          // Build clean hierarchical Vietnamese address without repetitive tokens
-          addUniquePart(p.street);
-          addUniquePart(p.thoroughfare);
-          addUniquePart(p.subLocality);
-          addUniquePart(p.locality);
-          addUniquePart(p.subAdministrativeArea);
-          addUniquePart(p.administrativeArea);
-          addUniquePart(p.country);
+        addUniquePart(p.street);
+        addUniquePart(p.thoroughfare);
+        addUniquePart(p.subLocality);
+        addUniquePart(p.locality);
+        addUniquePart(p.subAdministrativeArea);
+        addUniquePart(p.administrativeArea);
+        addUniquePart(p.country);
 
-          if (parts.isNotEmpty) {
-            final formatted = parts.join(', ');
-            _currentAddress = formatted;
-            _currentAddressLat = latitude;
-            _currentAddressLng = longitude;
-            if (!_addressController.isClosed) {
-              _addressController.add(formatted);
-            }
-            _saveCachedAddress(latitude, longitude, formatted);
-            return formatted;
-          }
+        if (parts.isNotEmpty) {
+          final formatted = parts.join(', ');
+          _setAddressAndNotify(formatted, latitude, longitude);
+          _saveAddressToLru(latitude, longitude, formatted);
+          return formatted;
         }
       }
     } catch (e) {
-      debugPrint('LocationService geocoding offline/network unavailable: $e');
+      debugPrint('LocationService geocoding skipped/timeout: $e');
     } finally {
       _isResolvingAddress = false;
-    }
-
-    // Offline fallback: return cached address only if still near its resolved location
-    final cached = await _getCachedAddressIfNear(latitude, longitude);
-    if (cached != null) {
-      _currentAddress = cached.address;
-      _currentAddressLat = cached.lat;
-      _currentAddressLng = cached.lng;
-      if (!_addressController.isClosed) {
-        _addressController.add(cached.address);
-      }
-      return cached.address;
-    }
-
-    // Clear stale in-memory address if user moved >= 1.5 km away while offline
-    if (_currentAddress != null &&
-        _currentAddressLat != null &&
-        _currentAddressLng != null &&
-        Geolocator.distanceBetween(
-              latitude,
-              longitude,
-              _currentAddressLat!,
-              _currentAddressLng!,
-            ) >=
-            1500) {
-      _currentAddress = null;
-      _currentAddressLat = null;
-      _currentAddressLng = null;
-      if (!_addressController.isClosed) {
-        _addressController.add(null);
-      }
-    }
-
-    // 100% Offline fallback: built-in 63-province Vietnam coordinate lookup
-    if (_currentAddress == null) {
-      final offlineProvince = lookupOfflineVietnamProvince(latitude, longitude);
-      if (offlineProvince != null) {
-        _currentAddress = offlineProvince;
-        _currentAddressLat = latitude;
-        _currentAddressLng = longitude;
-        if (!_addressController.isClosed) {
-          _addressController.add(offlineProvince);
-        }
-        return offlineProvince;
-      }
     }
 
     return _currentAddress;
   }
 
-  /// Get current position with quick timeout fallback to last known position.
   Future<Position?> getCurrentPosition({
     Duration timeout = const Duration(seconds: 4),
   }) async {
@@ -1074,7 +1045,6 @@ class LocationService {
     }
   }
 
-  /// Open system location settings safely (no-op on Web/unsupported platforms).
   Future<bool> openLocationSettings() async {
     if (kIsWeb) return false;
     try {
@@ -1084,7 +1054,6 @@ class LocationService {
     }
   }
 
-  /// Open app permission settings safely (no-op on Web/unsupported platforms).
   Future<bool> openAppSettings() async {
     if (kIsWeb) return false;
     try {
@@ -1103,60 +1072,37 @@ class LocationService {
     }
   }
 
-  /// Bilinear interpolation of the EGM96 geoid undulation N (in meters) at
-  /// ([latitude], [longitude]). Subtract N from WGS84 ellipsoidal height to
-  /// obtain approximate orthometric height above Mean Sea Level (MSL).
-  ///
-  /// Example: In Hanoi (21.03°N, 105.80°E), N ≈ -27m, so raw Android WGS84
-  /// height of -15m corresponds to ~+12m above Mean Sea Level.
+  /// Bilinear interpolation of EGM96 geoid undulation N (meters).
   static double estimateGeoidUndulation(double latitude, double longitude) {
     if (!latitude.isFinite || !longitude.isFinite) return 0.0;
 
     final lat = latitude.clamp(-90.0, 90.0);
     double lon = ((longitude + 180.0) % 360.0);
     if (lon < 0) lon += 360.0;
-    lon -= 180.0; // now in [-180, 180)
+    lon -= 180.0;
 
-    // Row 0 = +90°N, Row 12 = -90°S (step 15°)
     final rowF = (90.0 - lat) / 15.0;
     final r0 = rowF.floor().clamp(0, 12);
     final r1 = (r0 + 1).clamp(0, 12);
     final ty = rowF - r0;
 
-    // Col 0 = -180°, Col 23 = +165° (step 15°, wraps cyclically)
     final colF = (lon + 180.0) / 15.0;
     final c0 = colF.floor() % 24;
     final c1 = (c0 + 1) % 24;
     final tx = colF - colF.floor();
 
-    final v00 = _egm96Grid15[r0][c0].toDouble();
-    final v01 = _egm96Grid15[r0][c1].toDouble();
-    final v10 = _egm96Grid15[r1][c0].toDouble();
-    final v11 = _egm96Grid15[r1][c1].toDouble();
-
-    final top = v00 * (1.0 - tx) + v01 * tx;
-    final bottom = v10 * (1.0 - tx) + v11 * tx;
+    final top = _egm96Grid15[r0][c0] * (1.0 - tx) + _egm96Grid15[r0][c1] * tx;
+    final bottom =
+        _egm96Grid15[r1][c0] * (1.0 - tx) + _egm96Grid15[r1][c1] * tx;
     return top * (1.0 - ty) + bottom * ty;
   }
 
-  /// Compute reliable Mean Sea Level (MSL) altitude from a GPS [Position],
-  /// returning `null` if altitude is missing (`0.0` with no accuracy) or
-  /// vertical accuracy is too poor (`> 50m`, typical indoor GPS noise).
-  ///
-  /// On Android and Web, `Position.altitude` is raw WGS84 ellipsoid height
-  /// (roughly 27–30m lower than sea level in northern Vietnam, causing ground
-  /// level indoors in Hanoi to read `-15m`). This applies the EGM96 geoid
-  /// undulation offset to produce accurate MSL elevation.
+  /// Orthometric MSL altitude (rejects unavailable or noisy >50m indoor fixes).
   static double? effectiveAltitude(Position? position) {
-    if (position == null) return null;
-    if (!position.altitude.isFinite) return null;
-
-    // Network/2D fix with no altitude data
+    if (position == null || !position.altitude.isFinite) return null;
     if (position.altitude == 0.0 && position.altitudeAccuracy <= 0.0) {
       return null;
     }
-
-    // Reject implausible / noisy indoor vertical readings (> 50m error)
     if (position.altitudeAccuracy.isFinite && position.altitudeAccuracy > 50.0) {
       return null;
     }
@@ -1174,20 +1120,15 @@ class LocationService {
           estimateGeoidUndulation(position.latitude, position.longitude);
     }
 
-    // Clamp mild negative indoor vertical noise near sea level only when 0m
-    // lies within the reported vertical uncertainty bar (preserves genuine
-    // below-sea-level locations like the Dead Sea).
     if (msl < 0.0 &&
         position.altitudeAccuracy.isFinite &&
         position.altitudeAccuracy > 0.0 &&
         msl + position.altitudeAccuracy >= 0.0) {
       msl = 0.0;
     }
-
     return msl;
   }
 
-  /// Pure-Dart Haversine distance in kilometers between two WGS84 points.
   static double _haversineKm(
     double lat1,
     double lng1,
@@ -1207,15 +1148,16 @@ class LocationService {
     return earthRadiusKm * c;
   }
 
-  /// Offline 63-province Vietnam coordinate lookup (returns e.g.
-  /// `"Hà Nội, Việt Nam (Offline)"` if within 180 km of any Vietnam province).
+  /// Offline 63-province Vietnam lookup (e.g. `"Hà Nội, Việt Nam"`).
   static String? lookupOfflineVietnamProvince(
     double latitude,
     double longitude,
   ) {
     if (!latitude.isFinite || !longitude.isFinite) return null;
-    // Quick bounding-box reject outside Vietnam region
-    if (latitude < 7.0 || latitude > 24.5 || longitude < 101.0 || longitude > 112.0) {
+    if (latitude < 7.0 ||
+        latitude > 24.5 ||
+        longitude < 101.0 ||
+        longitude > 112.0) {
       return null;
     }
 
@@ -1230,27 +1172,22 @@ class LocationService {
     }
 
     if (nearest != null && bestKm <= 180.0) {
-      return '${nearest.name}, Việt Nam (Offline)';
+      return '${nearest.name}, Việt Nam';
     }
     return null;
   }
 
-  /// Format latitude & longitude cleanly, e.g. "10.7769° N, 106.7009° E".
   static String formatCoordinates(Position? position) {
     if (position == null) return 'Chưa có tín hiệu GPS';
     return formatCoordinatesFromLatLng(position.latitude, position.longitude);
   }
 
-  /// Format raw latitude and longitude numbers in decimal degrees (DEC).
   static String formatCoordinatesFromLatLng(double latitude, double longitude) {
     final latDir = latitude >= 0 ? 'N' : 'S';
     final lonDir = longitude >= 0 ? 'E' : 'W';
-    final latStr = latitude.abs().toStringAsFixed(4);
-    final lonStr = longitude.abs().toStringAsFixed(4);
-    return '$latStr° $latDir, $lonStr° $lonDir';
+    return '${latitude.abs().toStringAsFixed(4)}° $latDir, ${longitude.abs().toStringAsFixed(4)}° $lonDir';
   }
 
-  /// Format [Position] according to the chosen [CoordinateFormat] (`DEC`, `DMS`, `UTM`).
   static String formatCoordinatesWithFormat(
     Position? pos,
     CoordinateFormat format,
@@ -1263,7 +1200,6 @@ class LocationService {
     );
   }
 
-  /// Format raw latitude/longitude using DEC, DMS, or genuine WGS84 UTM projection.
   static String formatCoordinatesFromLatLngWithFormat(
     double lat,
     double lng,
@@ -1274,9 +1210,7 @@ class LocationService {
       case CoordinateFormat.dec:
         return formatCoordinatesFromLatLng(lat, lng);
       case CoordinateFormat.dms:
-        final latDms = _formatSingleDms(lat, 'N', 'S');
-        final lngDms = _formatSingleDms(lng, 'E', 'W');
-        return '$latDms, $lngDms';
+        return '${_formatSingleDms(lat, 'N', 'S')}, ${_formatSingleDms(lng, 'E', 'W')}';
       case CoordinateFormat.utm:
         return _formatUtmWgs84(lat, lng);
     }
@@ -1291,25 +1225,19 @@ class LocationService {
     final tenths = rem % 600;
     final secWhole = (tenths ~/ 10).toString().padLeft(2, '0');
     final secFrac = (tenths % 10).toString();
-    final minStr = min.toString().padLeft(2, '0');
-    return '$deg°$minStr\'$secWhole.$secFrac"$dir';
+    return '$deg°${min.toString().padLeft(2, '0')}\'$secWhole.$secFrac"$dir';
   }
 
-  /// Authentic WGS84 Transverse Mercator UTM conversion.
-  /// Example: Hanoi `(21.0361, 105.7908)` -> `48Q 582148E 2326452N (UTM)`.
   static String _formatUtmWgs84(double lat, double lng) {
-    // UTM is defined for latitudes [-80°, +84°]; fall back to DEC in polar zones.
     if (lat < -80.0 || lat > 84.0) {
       return formatCoordinatesFromLatLng(lat, lng);
     }
 
-    // Normalize longitude into [-180, 180)
     double lon = ((lng + 180.0) % 360.0);
     if (lon < 0) lon += 360.0;
     lon -= 180.0;
 
     int zoneNumber = ((lon + 180.0) / 6.0).floor() + 1;
-    // Standard Norway & Svalbard UTM zone exceptions
     if (lat >= 56.0 && lat < 64.0 && lon >= 3.0 && lon < 12.0) {
       zoneNumber = 32;
     } else if (lat >= 72.0 && lat < 84.0) {
@@ -1330,7 +1258,6 @@ class LocationService {
         (((lat + 80.0) / 8.0).floor()).clamp(0, bandLetters.length - 1);
     final String band = bandLetters[bandIndex];
 
-    // WGS84 ellipsoid parameters
     const double a = 6378137.0;
     const double f = 1.0 / 298.257223563;
     const double e2 = f * (2.0 - f);
@@ -1394,44 +1321,30 @@ class LocationService {
     return '$zoneNumber$band ${easting.round()}E ${northing.round()}N (UTM)';
   }
 
-  /// Format altitude cleanly in MSL meters, e.g. "15m", or "--" if unavailable/unreliable.
   static String formatAltitude(Position? position) {
     final alt = effectiveAltitude(position);
-    if (alt == null) return '--';
-    return formatAltitudeFromNum(alt);
+    return alt == null ? '--' : formatAltitudeFromNum(alt);
   }
 
-  /// Format raw altitude number, e.g. "15m".
-  static String formatAltitudeFromNum(double altitude) {
-    return '${altitude.round()}m';
-  }
+  static String formatAltitudeFromNum(double altitude) => '${altitude.round()}m';
 
-  /// Format compass heading / direction, e.g. "124° SE (Đông Nam)".
   static String formatHeading(double? heading) {
     if (heading == null || !heading.isFinite || heading < 0) return '';
     final deg = heading.round() % 360;
-    String dir;
-    if (deg >= 337.5 || deg < 22.5) {
-      dir = 'N (Bắc)';
-    } else if (deg < 67.5) {
-      dir = 'NE (Đông Bắc)';
-    } else if (deg < 112.5) {
-      dir = 'E (Đông)';
-    } else if (deg < 157.5) {
-      dir = 'SE (Đông Nam)';
-    } else if (deg < 202.5) {
-      dir = 'S (Nam)';
-    } else if (deg < 247.5) {
-      dir = 'SW (Tây Nam)';
-    } else if (deg < 292.5) {
-      dir = 'W (Tây)';
-    } else {
-      dir = 'NW (Tây Bắc)';
-    }
-    return '$deg° $dir';
+    const dirs = [
+      'N (Bắc)',
+      'NE (Đông Bắc)',
+      'E (Đông)',
+      'SE (Đông Nam)',
+      'S (Nam)',
+      'SW (Tây Nam)',
+      'W (Tây)',
+      'NW (Tây Bắc)',
+    ];
+    final idx = ((deg + 22.5) ~/ 45) % 8;
+    return '$deg° ${dirs[idx]}';
   }
 
-  /// Format GPS fix accuracy, e.g. "±3m" or ">1km".
   static String formatAccuracy(double? accuracy) {
     if (accuracy == null || !accuracy.isFinite || accuracy <= 0) return '';
     if (accuracy >= 1000) return '>1km';

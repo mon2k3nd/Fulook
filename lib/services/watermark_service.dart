@@ -11,7 +11,6 @@ import '../models/settings_model.dart';
 import '../widgets/fulook_watermark_widget.dart';
 import 'location_service.dart';
 
-/// Immutable isolate payload for background JPEG encoding.
 class _JpegEncodeRequest {
   final Uint8List rgbaBytes;
   final int width;
@@ -26,8 +25,6 @@ class _JpegEncodeRequest {
   });
 }
 
-/// Top-level isolate worker: converts raw RGBA pixels into high-quality JPEG
-/// bytes off the UI thread so shutter-to-save stays fast and jank-free.
 Uint8List _encodeJpegFromRgba(_JpegEncodeRequest req) {
   final image = img.Image.fromBytes(
     width: req.width,
@@ -40,11 +37,8 @@ Uint8List _encodeJpegFromRgba(_JpegEncodeRequest req) {
   return Uint8List.fromList(img.encodeJpg(image, quality: req.quality));
 }
 
-/// Draw operation inside the unified Skia watermark layout.
 typedef _CanvasDrawOp = void Function(Canvas canvas, Offset contentOrigin);
 
-/// Prepared watermark layout & painters shared 1:1 between still photo stamping
-/// and transparent PNG overlay rendering for native MP4 video burn-in.
 class _PreparedWatermark {
   final List<TextPainter> _painters;
   final List<_CanvasDrawOp> _drawOps;
@@ -124,11 +118,24 @@ class _PreparedWatermark {
   }
 }
 
-/// Flagship High-Performance image & video-overlay watermark stamping service.
-/// Uses hardware-accelerated Skia/Impeller Canvas & TextPainter to render all 5
-/// FULOOK Offline Pro styles with crisp Vietnamese UTF-8 typography, contrast
-/// shadows, offline vector mini-map, deterministic GPU resource cleanup, and
-/// off-thread JPEG quality-92 encoding.
+class _CanvasRenderResult {
+  final Uint8List? rgbaBytes;
+  final Uint8List? fallbackPngBytes;
+  final int width;
+  final int height;
+  final bool skippedNoOp;
+
+  const _CanvasRenderResult({
+    this.rgbaBytes,
+    this.fallbackPngBytes,
+    this.width = 0,
+    this.height = 0,
+    this.skippedNoOp = false,
+  });
+}
+
+/// High-performance Skia/Impeller watermark renderer with native Android
+/// hardware JPEG encoding (`com.fulook.fulook/image_encode`) and isolate fallback.
 class WatermarkService {
   static final WatermarkService instance = WatermarkService._();
   WatermarkService._();
@@ -136,15 +143,33 @@ class WatermarkService {
   factory WatermarkService() => instance;
 
   static const int _jpegQuality = 92;
+  static const MethodChannel _imageEncodeChannel =
+      MethodChannel('com.fulook.fulook/image_encode');
 
-  /// Singleton cached brand logo (decoded once, reused across captures).
   static ui.Image? _cachedLogoImage;
   static Future<ui.Image?>? _logoLoadFuture;
 
-  /// Legacy helper for safe ASCII conversion if needed.
   static String normalizeVietnamese(String str) => _normalizeVietnamese(str);
 
-  /// Load and cache `assets/images/fulook_icon.png` once with concurrency guard.
+  static bool _isJpegBytes(Uint8List bytes) =>
+      bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+
+  static bool _isPngBytes(Uint8List bytes) =>
+      bytes.length > 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47;
+
+  static String _withExtension(String path, String ext) {
+    final lastSlash = math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    final lastDot = path.lastIndexOf('.');
+    if (lastDot > lastSlash) {
+      return '${path.substring(0, lastDot)}.$ext';
+    }
+    return '$path.$ext';
+  }
+
   Future<ui.Image?> _getLogoImage() async {
     if (_cachedLogoImage != null) return _cachedLogoImage;
     if (_logoLoadFuture != null) return _logoLoadFuture;
@@ -175,17 +200,7 @@ class WatermarkService {
     }
   }
 
-  /// Replace or append file extension cleanly without crashing on extensionless paths.
-  static String _withExtension(String path, String ext) {
-    final lastSlash = math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-    final lastDot = path.lastIndexOf('.');
-    if (lastDot > lastSlash) {
-      return '${path.substring(0, lastDot)}.$ext';
-    }
-    return '$path.$ext';
-  }
-
-  /// Apply watermark on image file at [imagePath], returning the stamped [File].
+  /// Apply watermark (and optional aspect-ratio crop) to image file at [imagePath].
   Future<File> applyWatermark({
     required String imagePath,
     required SettingsModel settings,
@@ -198,11 +213,23 @@ class WatermarkService {
     String? shortHash,
   }) async {
     if (kIsWeb) {
-      throw UnsupportedError('applyWatermark(File) is unsupported on Web; use applyWatermarkToBytes.');
+      throw UnsupportedError(
+        'applyWatermark(File) is unsupported on Web; use applyWatermarkToBytes.',
+      );
     }
     final rawFile = File(imagePath);
+
+    // 0ms fast-path when watermark is OFF and full aspect ratio is already JPEG
+    if (!settings.showWatermark &&
+        settings.aspectRatio == CameraAspectRatio.ratioFull) {
+      final lower = imagePath.toLowerCase();
+      if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+        return rawFile;
+      }
+    }
+
     final bytes = await rawFile.readAsBytes();
-    final stampedBytes = await applyWatermarkToBytes(
+    final rendered = await _renderToRgba(
       imageBytes: bytes,
       settings: settings,
       position: position,
@@ -214,39 +241,334 @@ class WatermarkService {
       shortHash: shortHash,
     );
 
-    final isPng = stampedBytes.length > 8 &&
-        stampedBytes[0] == 0x89 &&
-        stampedBytes[1] == 0x50 &&
-        stampedBytes[2] == 0x4E &&
-        stampedBytes[3] == 0x47;
-    final isJpeg = stampedBytes.length > 2 &&
-        stampedBytes[0] == 0xFF &&
-        stampedBytes[1] == 0xD8;
+    if (rendered.skippedNoOp) {
+      return rawFile;
+    }
 
     String outputPath = imagePath;
-    if (isJpeg &&
-        !imagePath.toLowerCase().endsWith('.jpg') &&
+    if (!imagePath.toLowerCase().endsWith('.jpg') &&
         !imagePath.toLowerCase().endsWith('.jpeg')) {
       outputPath = _withExtension(imagePath, 'jpg');
-    } else if (isPng && !imagePath.toLowerCase().endsWith('.png')) {
-      outputPath = _withExtension(imagePath, 'png');
     }
 
-    final outputFile = File(outputPath);
-    await outputFile.writeAsBytes(stampedBytes, flush: true);
-
-    if (outputPath != imagePath) {
-      try {
-        if (await rawFile.exists()) {
-          await rawFile.delete();
+    if (rendered.rgbaBytes != null &&
+        rendered.width > 0 &&
+        rendered.height > 0) {
+      // Fast Android native hardware JPEG compression straight to outputPath (~30ms)
+      if (Platform.isAndroid) {
+        try {
+          final encodedPath = await _imageEncodeChannel.invokeMethod<String>(
+            'encodeRgbaToJpeg',
+            {
+              'rgbaBytes': rendered.rgbaBytes!,
+              'width': rendered.width,
+              'height': rendered.height,
+              'quality': _jpegQuality,
+              'outputPath': outputPath,
+            },
+          );
+          if (encodedPath != null &&
+              encodedPath.isNotEmpty &&
+              await File(encodedPath).exists()) {
+            if (encodedPath != imagePath) {
+              try {
+                if (await rawFile.exists()) await rawFile.delete();
+              } catch (_) {}
+            }
+            return File(encodedPath);
+          }
+        } catch (e) {
+          debugPrint('WatermarkService native JPEG file encode fallback: $e');
         }
-      } catch (_) {}
+      }
+
+      // Isolate fallback
+      try {
+        final jpegBytes = await compute(
+          _encodeJpegFromRgba,
+          _JpegEncodeRequest(
+            rgbaBytes: rendered.rgbaBytes!,
+            width: rendered.width,
+            height: rendered.height,
+            quality: _jpegQuality,
+          ),
+        );
+        final outFile = File(outputPath);
+        await outFile.writeAsBytes(jpegBytes, flush: false);
+        if (outputPath != imagePath) {
+          try {
+            if (await rawFile.exists()) await rawFile.delete();
+          } catch (_) {}
+        }
+        return outFile;
+      } catch (e) {
+        debugPrint('WatermarkService isolate JPEG encode error: $e');
+      }
     }
 
-    return outputFile;
+    if (rendered.fallbackPngBytes != null) {
+      final pngPath = _isPngBytes(rendered.fallbackPngBytes!)
+          ? _withExtension(imagePath, 'png')
+          : outputPath;
+      final outFile = File(pngPath);
+      await outFile.writeAsBytes(rendered.fallbackPngBytes!, flush: false);
+      if (pngPath != imagePath) {
+        try {
+          if (await rawFile.exists()) await rawFile.delete();
+        } catch (_) {}
+      }
+      return outFile;
+    }
+
+    return rawFile;
   }
 
-  /// Build shared watermark layout & typography matching [FulookWatermarkWidget] 1:1.
+  /// Apply watermark directly on raw image bytes, returning JPEG (q=92) bytes.
+  Future<Uint8List> applyWatermarkToBytes({
+    required Uint8List imageBytes,
+    required SettingsModel settings,
+    Position? position,
+    String? address,
+    double? compassHeading,
+    DateTime? timestamp,
+    GnssSnapshot? gnss,
+    EnvironmentData? env,
+    String? shortHash,
+  }) async {
+    // 0ms fast-path when watermark is OFF, ratioFull is selected, and input is JPEG
+    if (!settings.showWatermark &&
+        settings.aspectRatio == CameraAspectRatio.ratioFull &&
+        _isJpegBytes(imageBytes)) {
+      return imageBytes;
+    }
+
+    final rendered = await _renderToRgba(
+      imageBytes: imageBytes,
+      settings: settings,
+      position: position,
+      address: address,
+      compassHeading: compassHeading,
+      timestamp: timestamp,
+      gnss: gnss,
+      env: env,
+      shortHash: shortHash,
+    );
+
+    if (rendered.skippedNoOp) {
+      return imageBytes;
+    }
+
+    if (rendered.rgbaBytes != null &&
+        rendered.width > 0 &&
+        rendered.height > 0) {
+      // Native Android C++/Bitmap hardware JPEG encoder (~25-50ms)
+      if (!kIsWeb && Platform.isAndroid) {
+        try {
+          final encoded = await _imageEncodeChannel.invokeMethod<Uint8List>(
+            'encodeRgbaToJpeg',
+            {
+              'rgbaBytes': rendered.rgbaBytes!,
+              'width': rendered.width,
+              'height': rendered.height,
+              'quality': _jpegQuality,
+            },
+          );
+          if (encoded != null && encoded.isNotEmpty) {
+            return encoded;
+          }
+        } catch (e) {
+          debugPrint('WatermarkService native JPEG encode fallback: $e');
+        }
+      }
+
+      try {
+        return await compute(
+          _encodeJpegFromRgba,
+          _JpegEncodeRequest(
+            rgbaBytes: rendered.rgbaBytes!,
+            width: rendered.width,
+            height: rendered.height,
+            quality: _jpegQuality,
+          ),
+        );
+      } catch (e) {
+        debugPrint('WatermarkService JPEG encode error: $e');
+      }
+    }
+
+    return rendered.fallbackPngBytes ?? imageBytes;
+  }
+
+  Future<_CanvasRenderResult> _renderToRgba({
+    required Uint8List imageBytes,
+    required SettingsModel settings,
+    Position? position,
+    String? address,
+    double? compassHeading,
+    DateTime? timestamp,
+    GnssSnapshot? gnss,
+    EnvironmentData? env,
+    String? shortHash,
+  }) async {
+    ui.Codec? codec;
+    ui.Image? photo;
+    ui.Picture? picture;
+    ui.Image? stamped;
+    _PreparedWatermark? prepared;
+
+    try {
+      codec = await ui.instantiateImageCodec(imageBytes);
+      final frame = await codec.getNextFrame();
+      photo = frame.image;
+
+      final isLandscape = photo.width > photo.height;
+      double? targetRatio = settings.aspectRatio.portraitRatio;
+      if (targetRatio != null && isLandscape) {
+        targetRatio = 1.0 / targetRatio;
+      }
+
+      double outputWidth = photo.width.toDouble();
+      double outputHeight = photo.height.toDouble();
+      Rect srcRect = Rect.fromLTWH(0, 0, outputWidth, outputHeight);
+      bool needsCrop = false;
+
+      if (targetRatio != null) {
+        final currentRatio = outputWidth / outputHeight;
+        if (currentRatio > targetRatio + 0.01) {
+          final cropWidth = outputHeight * targetRatio;
+          srcRect = Rect.fromLTWH(
+            (outputWidth - cropWidth) / 2.0,
+            0,
+            cropWidth,
+            outputHeight,
+          );
+          outputWidth = cropWidth;
+          needsCrop = true;
+        } else if (currentRatio < targetRatio - 0.01) {
+          final cropHeight = outputWidth / targetRatio;
+          srcRect = Rect.fromLTWH(
+            0,
+            (outputHeight - cropHeight) / 2.0,
+            outputWidth,
+            cropHeight,
+          );
+          outputHeight = cropHeight;
+          needsCrop = true;
+        }
+      }
+
+      // Fast-path: watermark OFF, no aspect-ratio crop needed, already JPEG
+      if (!settings.showWatermark && !needsCrop && _isJpegBytes(imageBytes)) {
+        return const _CanvasRenderResult(skippedNoOp: true);
+      }
+
+      final outW = outputWidth.round().clamp(1, 16384);
+      final outH = outputHeight.round().clamp(1, 16384);
+
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      final dstRect = Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble());
+      canvas.drawRect(dstRect, Paint()..color = Colors.black);
+      canvas.drawImageRect(
+        photo,
+        srcRect,
+        dstRect,
+        Paint()..filterQuality = FilterQuality.high,
+      );
+
+      if (settings.showWatermark) {
+        final minDim = math.min(outW.toDouble(), outH.toDouble());
+        final scale = (minDim / 720.0).clamp(0.85, 6.0).toDouble();
+        final margin = (minDim * 0.04).clamp(16.0, 160.0).toDouble();
+        final availableTextWidth = math.max(1.0, outW - margin * 2);
+        final maxTextWidth = (outW * 0.80)
+            .clamp(math.min(240.0, availableTextWidth), availableTextWidth)
+            .toDouble();
+
+        prepared = await _prepareWatermark(
+          settings: settings,
+          scale: scale,
+          maxTextWidth: maxTextWidth,
+          position: position,
+          address: address,
+          compassHeading: compassHeading,
+          timestamp: timestamp,
+          gnss: gnss,
+          env: env,
+          shortHash: shortHash,
+        );
+
+        if (!prepared.isEmpty) {
+          final double startX;
+          final double startY;
+          switch (settings.watermarkPosition) {
+            case WatermarkPosition.topLeft:
+              startX = margin;
+              startY = margin;
+              break;
+            case WatermarkPosition.topRight:
+              startX = outW - margin - prepared.totalWidth;
+              startY = margin;
+              break;
+            case WatermarkPosition.bottomRight:
+              startX = outW - margin - prepared.totalWidth;
+              startY = outH - margin - prepared.totalHeight;
+              break;
+            case WatermarkPosition.bottomLeft:
+              startX = margin;
+              startY = outH - margin - prepared.totalHeight;
+              break;
+          }
+
+          prepared.paint(
+            canvas,
+            Offset(
+              startX.clamp(0.0, math.max(0.0, outW - prepared.totalWidth)),
+              startY.clamp(0.0, math.max(0.0, outH - prepared.totalHeight)),
+            ),
+          );
+        }
+      }
+
+      picture = recorder.endRecording();
+      stamped = await picture.toImage(outW, outH);
+
+      final rawData = await stamped.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (rawData != null) {
+        return _CanvasRenderResult(
+          rgbaBytes: rawData.buffer.asUint8List(
+            rawData.offsetInBytes,
+            rawData.lengthInBytes,
+          ),
+          width: outW,
+          height: outH,
+        );
+      }
+
+      final pngData = await stamped.toByteData(format: ui.ImageByteFormat.png);
+      if (pngData != null) {
+        return _CanvasRenderResult(
+          fallbackPngBytes: pngData.buffer.asUint8List(
+            pngData.offsetInBytes,
+            pngData.lengthInBytes,
+          ),
+          width: outW,
+          height: outH,
+        );
+      }
+      return const _CanvasRenderResult(skippedNoOp: true);
+    } catch (e) {
+      debugPrint('WatermarkService canvas error: $e');
+      return const _CanvasRenderResult(skippedNoOp: true);
+    } finally {
+      prepared?.dispose();
+      stamped?.dispose();
+      picture?.dispose();
+      photo?.dispose();
+      codec?.dispose();
+    }
+  }
+
   Future<_PreparedWatermark> _prepareWatermark({
     required SettingsModel settings,
     required double scale,
@@ -259,6 +581,8 @@ class WatermarkService {
     EnvironmentData? env,
     String? shortHash,
   }) async {
+    if (!settings.showWatermark) return const _PreparedWatermark.empty();
+
     final cleanHash = shortHash?.trim() ?? '';
     final cleanBrand = settings.appName.trim().toUpperCase();
     final cleanProject = settings.projectName.trim();
@@ -266,24 +590,29 @@ class WatermarkService {
     final cleanAddress = address?.trim() ?? '';
     final cleanNote = settings.customNote.trim();
 
-    final bool hasAnyCoreContent = (settings.showAppName && cleanBrand.isNotEmpty) ||
+    final showBrand = settings.showAppName && cleanBrand.isNotEmpty;
+    final showProject = settings.showProject && cleanProject.isNotEmpty;
+    final showInspector = settings.showInspector && cleanInspector.isNotEmpty;
+    final showAddress = settings.showAddress && cleanAddress.isNotEmpty;
+    final showNote = settings.showCustomNote && cleanNote.isNotEmpty;
+    final showHashRow = settings.showHash && cleanHash.isNotEmpty;
+
+    final hasContent = showBrand ||
         settings.showDateTime ||
         settings.showCoordinates ||
         settings.showAltitude ||
         settings.showAccuracy ||
         settings.showHeading ||
-        (settings.showAddress && cleanAddress.isNotEmpty) ||
-        (settings.showCustomNote && cleanNote.isNotEmpty) ||
-        (settings.showProject && cleanProject.isNotEmpty) ||
-        (settings.showInspector && cleanInspector.isNotEmpty) ||
+        showAddress ||
+        showNote ||
+        showProject ||
+        showInspector ||
         settings.showSensorData ||
-        (settings.showHash && cleanHash.isNotEmpty);
+        showHashRow;
 
-    if (!hasAnyCoreContent) {
-      return const _PreparedWatermark.empty();
-    }
+    if (!hasContent) return const _PreparedWatermark.empty();
 
-    final logoImage = settings.showAppName ? await _getLogoImage() : null;
+    final logoImage = showBrand ? await _getLogoImage() : null;
     final now = timestamp ?? DateTime.now();
     final s = scale;
     final fs = s * (settings.fontScalePercent.clamp(85.0, 115.0) / 100.0);
@@ -294,7 +623,7 @@ class WatermarkService {
 
     final padX = bgOpacity > 0.005 ? 12.0 * s : 0.0;
     final padY = bgOpacity > 0.005 ? 10.0 * s : 0.0;
-    final double innerMaxW = math.max(80.0, maxTextWidth - padX * 2);
+    final innerMaxW = math.max(80.0, maxTextWidth - padX * 2);
 
     final isRightAligned =
         settings.watermarkPosition == WatermarkPosition.topRight ||
@@ -323,72 +652,87 @@ class WatermarkService {
       return tp;
     }
 
-    // Reserve Style 4 mini-map width if active without overflowing innerMaxW
-    final double miniMapSize = styleIndex == 4 ? 64.0 * s : 0.0;
-    final double miniMapGap = styleIndex == 4 ? 10.0 * s : 0.0;
-    final double textColumnMaxW = styleIndex == 4
+    final miniMapSize = styleIndex == 4 ? 64.0 * s : 0.0;
+    final miniMapGap = styleIndex == 4 ? 10.0 * s : 0.0;
+    final textColumnMaxW = styleIndex == 4
         ? math.max(40.0, innerMaxW - miniMapSize - miniMapGap)
         : innerMaxW;
 
-    // Collect vertical blocks for the text column (drawn right or left of mini-map)
-    final colBlocks = <({double height, double width, void Function(Canvas, double x, double y, double colW) paint})>[];
+    final colBlocks = <({
+      double height,
+      double width,
+      void Function(Canvas, double x, double y, double colW) paint,
+    })>[];
 
-    final showBrand = settings.showAppName && cleanBrand.isNotEmpty;
-    final showProject = settings.showProject && cleanProject.isNotEmpty;
-    final showInspector = settings.showInspector && cleanInspector.isNotEmpty;
-    final showAddress = settings.showAddress && cleanAddress.isNotEmpty;
-    final showNote = settings.showCustomNote && cleanNote.isNotEmpty;
-    final showHashRow = settings.showHash && cleanHash.isNotEmpty;
+    void addTextBlock(
+      String text,
+      TextStyle style, {
+      int? maxLines,
+      String? ellipsis,
+    }) {
+      final tp = makePainter(
+        TextSpan(text: text, style: style),
+        maxW: textColumnMaxW,
+        maxLines: maxLines,
+        ellipsis: ellipsis,
+      );
+      colBlocks.add((
+        height: tp.height,
+        width: tp.width,
+        paint: (Canvas canvas, double x, double y, double colW) {
+          final tx = isRightAligned ? (x + colW - tp.width) : x;
+          tp.paint(canvas, Offset(tx, y));
+        },
+      ));
+    }
 
-    // Helper: add top badge row (Brand + optional Project pill)
-    void addTopBadgeRow({required bool projectFirst}) {
-      if (!showBrand && !showProject) return;
-
+    // 1. Top badge row (Brand + optional Project pill)
+    final includeProjectInBadge = styleIndex != 1 && showProject;
+    if (showBrand || includeProjectInBadge) {
       final iconSize = 15.0 * s;
       final iconGap = 5.0 * s;
       final gapBetween = 6.0 * s;
 
-      TextPainter? brandTp;
-      if (showBrand) {
-        brandTp = makePainter(
-          TextSpan(
-            text: cleanBrand,
-            style: TextStyle(
-              color: const Color(0xFF7DD3FC),
-              fontSize: 11.0 * fs,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.0,
-              shadows: shadows,
-            ),
-          ),
-          maxW: math.max(40.0, textColumnMaxW - (logoImage != null ? iconSize + iconGap : 0.0)),
-        );
-      }
+      final brandTp = showBrand
+          ? makePainter(
+              TextSpan(
+                text: cleanBrand,
+                style: TextStyle(
+                  color: const Color(0xFF7DD3FC),
+                  fontSize: 11.0 * fs,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                  shadows: shadows,
+                ),
+              ),
+              maxW: math.max(
+                40.0,
+                textColumnMaxW - (logoImage != null ? iconSize + iconGap : 0.0),
+              ),
+            )
+          : null;
 
-      TextPainter? projTp;
-      double pillW = 0;
-      double pillH = 0;
-      final double pillPadX = 8.0 * s;
-      final double pillPadY = 3.0 * s;
-      if (showProject) {
-        projTp = makePainter(
-          TextSpan(
-            text: cleanProject,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 10.5 * fs,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.2,
-            ),
-          ),
-          maxW: math.max(40.0, textColumnMaxW - pillPadX * 2),
-          maxLines: 1,
-          ellipsis: '…',
-        );
-        pillW = projTp.width + pillPadX * 2;
-        pillH = projTp.height + pillPadY * 2;
-      }
+      final pillPadX = 8.0 * s;
+      final pillPadY = 3.0 * s;
+      final projTp = includeProjectInBadge
+          ? makePainter(
+              TextSpan(
+                text: cleanProject,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 10.5 * fs,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.2,
+                ),
+              ),
+              maxW: math.max(40.0, textColumnMaxW - pillPadX * 2),
+              maxLines: 1,
+              ellipsis: '…',
+            )
+          : null;
 
+      final pillW = projTp != null ? projTp.width + pillPadX * 2 : 0.0;
+      final pillH = projTp != null ? projTp.height + pillPadY * 2 : 0.0;
       final brandW = brandTp != null
           ? (logoImage != null ? iconSize + iconGap : 0.0) + brandTp.width
           : 0.0;
@@ -396,16 +740,16 @@ class WatermarkService {
           ? (logoImage != null ? math.max(iconSize, brandTp.height) : brandTp.height)
           : 0.0;
 
-      final bool singleLine =
-          (brandW + (brandTp != null && projTp != null ? gapBetween : 0.0) + pillW) <=
-              textColumnMaxW;
-
-      final double blockW = singleLine
-          ? brandW + (brandTp != null && projTp != null ? gapBetween : 0.0) + pillW
+      final both = brandTp != null && projTp != null;
+      final singleLine =
+          (brandW + (both ? gapBetween : 0.0) + pillW) <= textColumnMaxW;
+      final blockW = singleLine
+          ? brandW + (both ? gapBetween : 0.0) + pillW
           : math.max(brandW, pillW);
-      final double blockH = singleLine
+      final blockH = singleLine
           ? math.max(brandH, pillH)
-          : brandH + (brandTp != null && projTp != null ? 4.0 * s : 0.0) + pillH;
+          : brandH + (both ? 4.0 * s : 0.0) + pillH;
+      final projectFirst = styleIndex == 3;
 
       colBlocks.add((
         height: blockH,
@@ -414,22 +758,15 @@ class WatermarkService {
           void paintBrand(double bx, double by) {
             if (brandTp == null) return;
             if (logoImage != null) {
-              final src = Rect.fromLTWH(
-                0,
-                0,
-                logoImage.width.toDouble(),
-                logoImage.height.toDouble(),
-              );
-              final dst = Rect.fromLTWH(
-                bx,
-                by + (brandH - iconSize) / 2.0,
-                iconSize,
-                iconSize,
-              );
               canvas.drawImageRect(
                 logoImage,
-                src,
-                dst,
+                Rect.fromLTWH(
+                  0,
+                  0,
+                  logoImage.width.toDouble(),
+                  logoImage.height.toDouble(),
+                ),
+                Rect.fromLTWH(bx, by + (brandH - iconSize) / 2.0, iconSize, iconSize),
                 Paint()
                   ..filterQuality = FilterQuality.high
                   ..isAntiAlias = true,
@@ -445,15 +782,17 @@ class WatermarkService {
 
           void paintPill(double px, double py) {
             if (projTp == null) return;
-            final rr = RRect.fromRectAndRadius(
-              Rect.fromLTWH(px, py, pillW, pillH),
-              Radius.circular(6.0 * s),
+            canvas.drawRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromLTWH(px, py, pillW, pillH),
+                Radius.circular(6.0 * s),
+              ),
+              Paint()..color = const Color(0xD90EA5E9),
             );
-            canvas.drawRRect(rr, Paint()..color = const Color(0xD90EA5E9));
             projTp.paint(canvas, Offset(px + pillPadX, py + pillPadY));
           }
 
-          final double startX = isRightAligned ? (x + colW - blockW) : x;
+          final startX = isRightAligned ? (x + colW - blockW) : x;
           if (singleLine) {
             double curX = startX;
             if (projectFirst) {
@@ -461,99 +800,46 @@ class WatermarkService {
                 paintPill(curX, y + (blockH - pillH) / 2.0);
                 curX += pillW + gapBetween;
               }
-              if (brandTp != null) {
-                paintBrand(curX, y + (blockH - brandH) / 2.0);
-              }
+              paintBrand(curX, y + (blockH - brandH) / 2.0);
             } else {
               if (brandTp != null) {
                 paintBrand(curX, y + (blockH - brandH) / 2.0);
                 curX += brandW + gapBetween;
               }
-              if (projTp != null) {
-                paintPill(curX, y + (blockH - pillH) / 2.0);
-              }
+              paintPill(curX, y + (blockH - pillH) / 2.0);
             }
           } else {
             double curY = y;
+            void drawStackedBrand() {
+              if (brandTp == null) return;
+              paintBrand(isRightAligned ? (x + colW - brandW) : x, curY);
+              curY += brandH + 4.0 * s;
+            }
+
+            void drawStackedPill() {
+              if (projTp == null) return;
+              paintPill(isRightAligned ? (x + colW - pillW) : x, curY);
+              curY += pillH + 4.0 * s;
+            }
+
             if (projectFirst) {
-              if (projTp != null) {
-                final px = isRightAligned ? (x + colW - pillW) : x;
-                paintPill(px, curY);
-                curY += pillH + 4.0 * s;
-              }
-              if (brandTp != null) {
-                final bx = isRightAligned ? (x + colW - brandW) : x;
-                paintBrand(bx, curY);
-              }
+              drawStackedPill();
+              drawStackedBrand();
             } else {
-              if (brandTp != null) {
-                final bx = isRightAligned ? (x + colW - brandW) : x;
-                paintBrand(bx, curY);
-                curY += brandH + 4.0 * s;
-              }
-              if (projTp != null) {
-                final px = isRightAligned ? (x + colW - pillW) : x;
-                paintPill(px, curY);
-              }
+              drawStackedBrand();
+              drawStackedPill();
             }
           }
         },
       ));
     }
 
-    // Build top badge row according to style
-    if (styleIndex == 1) {
-      // Minimal: brand only at top
-      if (showBrand) {
-        final iconSize = 15.0 * s;
-        final iconGap = 5.0 * s;
-        final brandTp = makePainter(
-          TextSpan(
-            text: cleanBrand,
-            style: TextStyle(
-              color: const Color(0xFF7DD3FC),
-              fontSize: 11.0 * fs,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.0,
-              shadows: shadows,
-            ),
-          ),
-          maxW: math.max(40.0, textColumnMaxW - (logoImage != null ? iconSize + iconGap : 0.0)),
-        );
-        final brandW = (logoImage != null ? iconSize + iconGap : 0.0) + brandTp.width;
-        final brandH = logoImage != null ? math.max(iconSize, brandTp.height) : brandTp.height;
-        colBlocks.add((
-          height: brandH,
-          width: brandW,
-          paint: (Canvas canvas, double x, double y, double colW) {
-            final bx = isRightAligned ? (x + colW - brandW) : x;
-            if (logoImage != null) {
-              canvas.drawImageRect(
-                logoImage,
-                Rect.fromLTWH(0, 0, logoImage.width.toDouble(), logoImage.height.toDouble()),
-                Rect.fromLTWH(bx, y + (brandH - iconSize) / 2.0, iconSize, iconSize),
-                Paint()
-                  ..filterQuality = FilterQuality.high
-                  ..isAntiAlias = true,
-              );
-              brandTp.paint(canvas, Offset(bx + iconSize + iconGap, y + (brandH - brandTp.height) / 2.0));
-            } else {
-              brandTp.paint(canvas, Offset(bx, y));
-            }
-          },
-        ));
-      }
-    } else {
-      addTopBadgeRow(projectFirst: styleIndex == 3);
-    }
-
-    // Time + Date / Accent bar block
+    // 2. Date & Time block
     final timeStr = FulookWatermarkFormatter.formatTime(now, settings);
     if (settings.showDateTime) {
       if (styleIndex == 0 || styleIndex == 2 || styleIndex == 3) {
-        final double clockSize = styleIndex == 0
-            ? 38.0 * fs
-            : (styleIndex == 3 ? 32.0 * fs : 26.0 * fs);
+        final clockSize =
+            (styleIndex == 0 ? 38.0 : (styleIndex == 3 ? 32.0 : 26.0)) * fs;
         final clockTp = makePainter(
           TextSpan(
             text: timeStr,
@@ -577,7 +863,7 @@ class WatermarkService {
         final barH = (styleIndex == 2 ? 24.0 : (styleIndex == 3 ? 26.0 : 30.0)) * fs;
         final gap = (styleIndex == 0 ? 10.0 : (styleIndex == 3 ? 9.0 : 8.0)) * s;
 
-        TextPainter metaTp;
+        final TextPainter metaTp;
         if (styleIndex == 2) {
           final dashDate =
               FulookWatermarkFormatter.formatShortDate(now, sep: '-');
@@ -598,7 +884,9 @@ class WatermarkService {
             TextSpan(
               children: [
                 TextSpan(
-                  text: settings.showWeekday ? '$dashDate ($dayShort)\n' : '$dashDate\n',
+                  text: settings.showWeekday
+                      ? '$dashDate ($dayShort)\n'
+                      : '$dashDate\n',
                   style: TextStyle(
                     color: const Color(0xFFF8FAFC),
                     fontSize: 11.2 * fs,
@@ -663,11 +951,11 @@ class WatermarkService {
 
         final rawRowW = clockTp.width + gap + barW + gap + metaTp.width;
         final rawRowH = math.max(clockTp.height, math.max(barH, metaTp.height));
-        final double rowScale =
+        final rowScale =
             rawRowW > textColumnMaxW ? (textColumnMaxW / rawRowW) : 1.0;
         final rowW = rawRowW * rowScale;
         final rowH = rawRowH * rowScale;
-        final bool mirrorRow = isRightAligned && styleIndex == 0;
+        final mirrorRow = isRightAligned && styleIndex == 0;
 
         colBlocks.add((
           height: rowH,
@@ -676,39 +964,26 @@ class WatermarkService {
             final startX = isRightAligned ? (x + colW - rowW) : x;
             canvas.save();
             canvas.translate(startX, y);
-            if (rowScale < 1.0) {
-              canvas.scale(rowScale);
-            }
-            if (mirrorRow) {
-              metaTp.paint(canvas, Offset(0, (rawRowH - metaTp.height) / 2.0));
-              final bx = metaTp.width + gap;
-              final barRect = RRect.fromRectAndRadius(
+            if (rowScale < 1.0) canvas.scale(rowScale);
+            final leftTp = mirrorRow ? metaTp : clockTp;
+            final rightTp = mirrorRow ? clockTp : metaTp;
+            leftTp.paint(canvas, Offset(0, (rawRowH - leftTp.height) / 2.0));
+            final bx = leftTp.width + gap;
+            canvas.drawRRect(
+              RRect.fromRectAndRadius(
                 Rect.fromLTWH(bx, (rawRowH - barH) / 2.0, barW, barH),
                 Radius.circular(2.0 * s),
-              );
-              canvas.drawRRect(barRect, Paint()..color = accentColor);
-              clockTp.paint(
-                canvas,
-                Offset(bx + barW + gap, (rawRowH - clockTp.height) / 2.0),
-              );
-            } else {
-              clockTp.paint(canvas, Offset(0, (rawRowH - clockTp.height) / 2.0));
-              final bx = clockTp.width + gap;
-              final barRect = RRect.fromRectAndRadius(
-                Rect.fromLTWH(bx, (rawRowH - barH) / 2.0, barW, barH),
-                Radius.circular(2.0 * s),
-              );
-              canvas.drawRRect(barRect, Paint()..color = accentColor);
-              metaTp.paint(
-                canvas,
-                Offset(bx + barW + gap, (rawRowH - metaTp.height) / 2.0),
-              );
-            }
+              ),
+              Paint()..color = accentColor,
+            );
+            rightTp.paint(
+              canvas,
+              Offset(bx + barW + gap, (rawRowH - rightTp.height) / 2.0),
+            );
             canvas.restore();
           },
         ));
       } else {
-        // Style 1 & Style 4: inline clock + short date
         final shortDate = FulookWatermarkFormatter.formatShortDate(now);
         final dayShort = FulookWatermarkFormatter.weekdayVi(now, short: true);
         final dateMeta =
@@ -744,14 +1019,13 @@ class WatermarkService {
           height: tp.height,
           width: tp.width,
           paint: (Canvas canvas, double x, double y, double colW) {
-            final tx = isRightAligned ? (x + colW - tp.width) : x;
-            tp.paint(canvas, Offset(tx, y));
+            tp.paint(canvas, Offset(isRightAligned ? (x + colW - tp.width) : x, y));
           },
         ));
       }
     }
 
-    // Telemetry lines
+    // 3. Address & telemetry
     final telemetryItems = FulookWatermarkFormatter.buildTelemetryItems(
       settings: settings,
       position: position,
@@ -760,91 +1034,51 @@ class WatermarkService {
       env: env,
     );
 
-    void addTextBlock(
-      String text,
-      TextStyle style, {
-      int? maxLines,
-      String? ellipsis,
-    }) {
-      final tp = makePainter(
-        TextSpan(text: text, style: style),
-        maxW: textColumnMaxW,
-        maxLines: maxLines,
-        ellipsis: ellipsis,
+    void addAddress() {
+      if (!showAddress) return;
+      addTextBlock(
+        cleanAddress,
+        TextStyle(
+          color: Colors.white,
+          fontSize: (styleIndex == 0
+                  ? 12.5
+                  : (styleIndex == 4 ? 11.6 : (styleIndex == 2 ? 11.8 : 12.0))) *
+              fs,
+          fontWeight: FontWeight.w600,
+          height: 1.3,
+          shadows: shadows,
+        ),
+        maxLines: 3,
+        ellipsis: '…',
       );
-      colBlocks.add((
-        height: tp.height,
-        width: tp.width,
-        paint: (Canvas canvas, double x, double y, double colW) {
-          final tx = isRightAligned ? (x + colW - tp.width) : x;
-          tp.paint(canvas, Offset(tx, y));
-        },
-      ));
+    }
+
+    void addTelemetry() {
+      if (telemetryItems.isEmpty) return;
+      addTextBlock(
+        telemetryItems.join(styleIndex == 2 ? ' | ' : ' • '),
+        TextStyle(
+          color: styleIndex == 2 ? const Color(0xFFF1F5F9) : const Color(0xFFE2E8F0),
+          fontSize: (styleIndex == 0 ? 11.2 : 10.8) * fs,
+          fontFamily: styleIndex == 2 ? 'monospace' : null,
+          fontWeight: FontWeight.w500,
+          height: 1.3,
+          shadows: shadows,
+        ),
+        maxLines: 3,
+        ellipsis: '…',
+      );
     }
 
     if (styleIndex == 2) {
-      // Telemetry style places telemetry strip before address
-      if (telemetryItems.isNotEmpty) {
-        addTextBlock(
-          telemetryItems.join(' | '),
-          TextStyle(
-            color: const Color(0xFFF1F5F9),
-            fontSize: 10.8 * fs,
-            fontFamily: 'monospace',
-            fontWeight: FontWeight.w500,
-            height: 1.32,
-            shadows: shadows,
-          ),
-          maxLines: 3,
-          ellipsis: '…',
-        );
-      }
-      if (showAddress) {
-        addTextBlock(
-          cleanAddress,
-          TextStyle(
-            color: Colors.white,
-            fontSize: 11.8 * fs,
-            fontWeight: FontWeight.w600,
-            height: 1.3,
-            shadows: shadows,
-          ),
-          maxLines: 3,
-          ellipsis: '…',
-        );
-      }
+      addTelemetry();
+      addAddress();
     } else {
-      if (showAddress) {
-        addTextBlock(
-          cleanAddress,
-          TextStyle(
-            color: Colors.white,
-            fontSize: (styleIndex == 0 ? 12.5 : (styleIndex == 4 ? 11.6 : 12.0)) * fs,
-            fontWeight: FontWeight.w600,
-            height: 1.3,
-            shadows: shadows,
-          ),
-          maxLines: 3,
-          ellipsis: '…',
-        );
-      }
-      if (telemetryItems.isNotEmpty) {
-        addTextBlock(
-          telemetryItems.join(' • '),
-          TextStyle(
-            color: const Color(0xFFE2E8F0),
-            fontSize: (styleIndex == 0 ? 11.2 : 10.8) * fs,
-            fontWeight: FontWeight.w500,
-            height: 1.3,
-            shadows: shadows,
-          ),
-          maxLines: 3,
-          ellipsis: '…',
-        );
-      }
+      addAddress();
+      addTelemetry();
     }
 
-    // Minimal style compact project/inspector line
+    // 4. Project / Inspector / Note / Hash
     if (styleIndex == 1 && (showProject || showInspector)) {
       addTextBlock(
         [
@@ -904,48 +1138,22 @@ class WatermarkService {
     }
 
     if (showHashRow) {
-      final hashTp = makePainter(
-        TextSpan(
-          children: [
-            TextSpan(
-              text: '✓ ',
-              style: TextStyle(
-                color: const Color(0xFF34D399),
-                fontSize: 10.6 * fs,
-                fontWeight: FontWeight.w700,
-                shadows: shadows,
-              ),
-            ),
-            TextSpan(
-              text: cleanHash,
-              style: TextStyle(
-                color: const Color(0xFF6EE7B7),
-                fontSize: 10.2 * fs,
-                fontWeight: FontWeight.w600,
-                fontFamily: 'monospace',
-                letterSpacing: 0.2,
-                shadows: shadows,
-              ),
-            ),
-          ],
+      addTextBlock(
+        cleanHash,
+        TextStyle(
+          color: const Color(0xFFE2E8F0),
+          fontSize: 9.8 * fs,
+          fontWeight: FontWeight.w500,
+          fontFamily: 'monospace',
+          letterSpacing: 0.2,
+          shadows: shadows,
         ),
-        maxW: textColumnMaxW,
         maxLines: 1,
         ellipsis: '…',
       );
-      colBlocks.add((
-        height: hashTp.height,
-        width: hashTp.width,
-        paint: (Canvas canvas, double x, double y, double colW) {
-          final tx = isRightAligned ? (x + colW - hashTp.width) : x;
-          hashTp.paint(canvas, Offset(tx, y));
-        },
-      ));
     }
 
-    if (colBlocks.isEmpty) {
-      return const _PreparedWatermark.empty();
-    }
+    if (colBlocks.isEmpty) return const _PreparedWatermark.empty();
 
     final blockGap = 3.2 * s;
     double colW = 0;
@@ -962,11 +1170,9 @@ class WatermarkService {
     if (styleIndex == 4) {
       contentW = miniMapSize + miniMapGap + colW;
       contentH = math.max(miniMapSize, colH);
-
       drawOps.add((Canvas canvas, Offset origin) {
-        final double mapX =
-            isRightAligned ? (origin.dx + colW + miniMapGap) : origin.dx;
-        final double mapY = origin.dy + (contentH - miniMapSize) / 2.0;
+        final mapX = isRightAligned ? (origin.dx + colW + miniMapGap) : origin.dx;
+        final mapY = origin.dy + (contentH - miniMapSize) / 2.0;
         final mapRect = Rect.fromLTWH(mapX, mapY, miniMapSize, miniMapSize);
         final mapRRect =
             RRect.fromRectAndRadius(mapRect, Radius.circular(11.0 * s));
@@ -990,7 +1196,7 @@ class WatermarkService {
             ..strokeWidth = 1.2 * s,
         );
 
-        final double textStartX =
+        final textStartX =
             isRightAligned ? origin.dx : (origin.dx + miniMapSize + miniMapGap);
         double curY = origin.dy + (contentH - colH) / 2.0;
         for (final b in colBlocks) {
@@ -1029,187 +1235,7 @@ class WatermarkService {
     );
   }
 
-  /// Apply watermark directly on raw image bytes using hardware-accelerated
-  /// Skia/Impeller Canvas, returning high-quality JPEG (q=92) bytes with zero
-  /// leaked GPU images.
-  Future<Uint8List> applyWatermarkToBytes({
-    required Uint8List imageBytes,
-    required SettingsModel settings,
-    Position? position,
-    String? address,
-    double? compassHeading,
-    DateTime? timestamp,
-    GnssSnapshot? gnss,
-    EnvironmentData? env,
-    String? shortHash,
-  }) async {
-    ui.Codec? codec;
-    ui.Image? photo;
-    ui.Picture? picture;
-    ui.Image? stamped;
-    _PreparedWatermark? prepared;
-
-    Uint8List? rgbaBytes;
-    Uint8List? fallbackPngBytes;
-    int outW = 0;
-    int outH = 0;
-
-    try {
-      // Note: Flutter's ui.instantiateImageCodec automatically applies EXIF orientation.
-      codec = await ui.instantiateImageCodec(imageBytes);
-      final frame = await codec.getNextFrame();
-      photo = frame.image;
-
-      final isLandscape = photo.width > photo.height;
-      double? targetRatio = settings.aspectRatio.portraitRatio;
-      if (targetRatio != null && isLandscape) {
-        targetRatio = 1.0 / targetRatio;
-      }
-
-      double outputWidth = photo.width.toDouble();
-      double outputHeight = photo.height.toDouble();
-      Rect srcRect = Rect.fromLTWH(0, 0, outputWidth, outputHeight);
-
-      // Crop cleanly to requested aspect ratio
-      if (targetRatio != null) {
-        final currentRatio = outputWidth / outputHeight;
-        if (currentRatio > targetRatio + 0.01) {
-          final cropWidth = outputHeight * targetRatio;
-          final offsetX = (outputWidth - cropWidth) / 2.0;
-          srcRect = Rect.fromLTWH(offsetX, 0, cropWidth, outputHeight);
-          outputWidth = cropWidth;
-        } else if (currentRatio < targetRatio - 0.01) {
-          final cropHeight = outputWidth / targetRatio;
-          final offsetY = (outputHeight - cropHeight) / 2.0;
-          srcRect = Rect.fromLTWH(0, offsetY, outputWidth, cropHeight);
-          outputHeight = cropHeight;
-        }
-      }
-
-      outW = outputWidth.round().clamp(1, 16384);
-      outH = outputHeight.round().clamp(1, 16384);
-
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      final dstRect = Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble());
-      canvas.drawRect(dstRect, Paint()..color = Colors.black);
-      canvas.drawImageRect(
-        photo,
-        srcRect,
-        dstRect,
-        Paint()..filterQuality = FilterQuality.high,
-      );
-
-      // Responsive scale factor based on minDim (scales cleanly from 720p up to 50MP)
-      final minDim = math.min(outW.toDouble(), outH.toDouble());
-      final scale = (minDim / 720.0).clamp(0.85, 6.0).toDouble();
-      final margin = (minDim * 0.04).clamp(16.0, 160.0).toDouble();
-      final double availableTextWidth = math.max(1.0, outW - margin * 2);
-      final double maxTextWidth = (outW * 0.80)
-          .clamp(math.min(240.0, availableTextWidth), availableTextWidth)
-          .toDouble();
-
-      prepared = await _prepareWatermark(
-        settings: settings,
-        scale: scale,
-        maxTextWidth: maxTextWidth,
-        position: position,
-        address: address,
-        compassHeading: compassHeading,
-        timestamp: timestamp,
-        gnss: gnss,
-        env: env,
-        shortHash: shortHash,
-      );
-
-      if (!prepared.isEmpty) {
-        double startX;
-        double startY;
-        switch (settings.watermarkPosition) {
-          case WatermarkPosition.topLeft:
-            startX = margin;
-            startY = margin;
-            break;
-          case WatermarkPosition.topRight:
-            startX = outW - margin - prepared.totalWidth;
-            startY = margin;
-            break;
-          case WatermarkPosition.bottomRight:
-            startX = outW - margin - prepared.totalWidth;
-            startY = outH - margin - prepared.totalHeight;
-            break;
-          case WatermarkPosition.bottomLeft:
-            startX = margin;
-            startY = outH - margin - prepared.totalHeight;
-            break;
-        }
-
-        // Clamp origin safely inside canvas bounds for very small images
-        startX = startX.clamp(0.0, math.max(0.0, outW - prepared.totalWidth));
-        startY = startY.clamp(0.0, math.max(0.0, outH - prepared.totalHeight));
-
-        prepared.paint(canvas, Offset(startX, startY));
-      }
-
-      picture = recorder.endRecording();
-      stamped = await picture.toImage(outW, outH);
-
-      // Fast GPU raw RGBA readback (eliminates slow 3-4s PNG zlib compression on UI thread)
-      final rawData = await stamped.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (rawData != null) {
-        rgbaBytes = rawData.buffer.asUint8List(
-          rawData.offsetInBytes,
-          rawData.lengthInBytes,
-        );
-      } else {
-        final pngData = await stamped.toByteData(format: ui.ImageByteFormat.png);
-        if (pngData != null) {
-          fallbackPngBytes = pngData.buffer.asUint8List(
-            pngData.offsetInBytes,
-            pngData.lengthInBytes,
-          );
-        }
-      }
-    } catch (e) {
-      debugPrint('WatermarkService canvas error: $e. Returning original image.');
-      return imageBytes;
-    } finally {
-      // Deterministic disposal of EVERY per-capture native/GPU object BEFORE JPEG encode!
-      // (_cachedLogoImage is a singleton and is intentionally NOT disposed.)
-      prepared?.dispose();
-      stamped?.dispose();
-      picture?.dispose();
-      photo?.dispose();
-      codec?.dispose();
-    }
-
-    if (rgbaBytes != null && outW > 0 && outH > 0) {
-      try {
-        return await compute(
-          _encodeJpegFromRgba,
-          _JpegEncodeRequest(
-            rgbaBytes: rgbaBytes,
-            width: outW,
-            height: outH,
-            quality: _jpegQuality,
-          ),
-        );
-      } catch (e) {
-        debugPrint('WatermarkService JPEG encode error: $e');
-      }
-    }
-
-    if (fallbackPngBytes != null) {
-      return fallbackPngBytes;
-    }
-
-    return imageBytes;
-  }
-
-  /// Render ONLY the crisp transparent watermark block (transparent background,
-  /// Fulook logo, shadows, full Vietnamese UTF-8 text) to a temporary PNG file.
-  /// Used by CameraScreen + Android `MethodChannel('com.fulook.fulook/video_watermark')`
-  /// to burn a 1:1 identical watermark directly into recorded MP4 videos.
+  /// Render transparent watermark PNG for MP4 burn-in, or null if watermark is OFF/empty.
   Future<File?> renderWatermarkOverlayPng({
     required SettingsModel settings,
     Position? position,
@@ -1221,7 +1247,7 @@ class WatermarkService {
     String? shortHash,
     int width = 720,
   }) async {
-    if (kIsWeb) return null;
+    if (kIsWeb || !settings.showWatermark) return null;
 
     _PreparedWatermark? prepared;
     ui.Picture? picture;
@@ -1246,9 +1272,7 @@ class WatermarkService {
         shortHash: shortHash,
       );
 
-      if (prepared.isEmpty) {
-        return null;
-      }
+      if (prepared.isEmpty) return null;
 
       final pad = prepared.shadowPad.ceilToDouble();
       final imgWidth = (prepared.totalWidth + pad * 2).ceil().clamp(2, 4096);
@@ -1260,15 +1284,13 @@ class WatermarkService {
 
       picture = recorder.endRecording();
       outImage = await picture.toImage(imgWidth, imgHeight);
-      final byteData =
-          await outImage.toByteData(format: ui.ImageByteFormat.png);
+      final byteData = await outImage.toByteData(format: ui.ImageByteFormat.png);
       if (byteData == null) return null;
 
       Directory tempDir;
       try {
         tempDir = await getTemporaryDirectory();
       } catch (_) {
-        // Graceful fallback for `flutter test` without path_provider mock
         tempDir = Directory.systemTemp;
       }
 
@@ -1280,7 +1302,7 @@ class WatermarkService {
           byteData.offsetInBytes,
           byteData.lengthInBytes,
         ),
-        flush: true,
+        flush: false,
       );
       return file;
     } catch (e) {
@@ -1294,7 +1316,6 @@ class WatermarkService {
   }
 }
 
-/// Fallback normalizer if ever needed.
 String _normalizeVietnamese(String str) {
   String result = str
       .replaceAll('…', '...')

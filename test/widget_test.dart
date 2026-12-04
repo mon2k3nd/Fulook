@@ -20,7 +20,14 @@ void main() {
 
     expect(find.byType(FulookApp), findsOneWidget);
 
-    // Default theme is Soft Daylight (#EEF4F9)
+    // Default theme is Soft Daylight (#EEF4F9) and clean watermark defaults
+    final defaults = SettingsController.instance.settings;
+    expect(defaults.showWatermark, isTrue);
+    expect(defaults.projectName, isEmpty);
+    expect(defaults.inspectorName, isEmpty);
+    expect(defaults.showProject, isFalse);
+    expect(defaults.showInspector, isFalse);
+
     final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
     final softColors = materialApp.theme?.extension<FulookColors>();
     expect(softColors, isNotNull);
