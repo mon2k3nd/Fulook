@@ -20,7 +20,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   final SettingsController _controller = SettingsController.instance;
   final LocationService _locationService = LocationService.instance;
 
@@ -36,6 +37,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onSettingsChanged);
 
     _gpsStatus = _locationService.gpsStatus;
@@ -63,11 +65,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _gpsStatusSub?.cancel();
     _positionSub?.cancel();
     _gnssSub?.cancel();
     _controller.removeListener(_onSettingsChanged);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshGpsAfterSettingsReturn();
+    }
+  }
+
+  Future<void> _refreshGpsAfterSettingsReturn() async {
+    await _locationService.checkAndRequestPermission();
+    if (mounted) {
+      setState(() {
+        _gpsStatus = _locationService.gpsStatus;
+        _currentPosition = _locationService.currentPosition;
+      });
+    }
   }
 
   void _onSettingsChanged() {
@@ -119,7 +139,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _handleEnableGps() async {
     HapticFeedback.lightImpact();
-    if (kIsWeb) return;
+    if (kIsWeb) {
+      final granted = await _locationService.checkAndRequestPermission();
+      if (!granted && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Vui lòng bật dịch vụ vị trí trong cài đặt trình duyệt.',
+            ),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+      return;
+    }
     await _locationService.openLocationSettings();
   }
 
@@ -129,8 +162,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _isRequestingPermission = true);
     try {
       final granted = await _locationService.checkAndRequestPermission();
-      if (!granted && !kIsWeb) {
-        await _locationService.openAppSettings();
+      if (!granted) {
+        if (!kIsWeb) {
+          await _locationService.openAppSettings();
+        } else if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Vui lòng cho phép quyền truy cập vị trí trên trình duyệt.',
+              ),
+              duration: Duration(seconds: 2),
+            ),
+          );
+        }
       }
     } finally {
       if (mounted) {
@@ -568,7 +612,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   duration: const Duration(milliseconds: 200),
                   curve: Curves.easeOutCubic,
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
+                    horizontal: 4,
                     vertical: 10,
                   ),
                   decoration: BoxDecoration(
@@ -592,36 +636,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ]
                         : null,
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: item.swatch,
-                          border: Border.all(
-                            color: selected ? c.skyDeep : c.muted.withValues(alpha: 0.45),
-                            width: selected ? 1.5 : 1.0,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: item.swatch,
+                            border: Border.all(
+                              color: selected
+                                  ? c.skyDeep
+                                  : c.muted.withValues(alpha: 0.45),
+                              width: selected ? 1.5 : 1.0,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
+                        const SizedBox(width: 5),
+                        Text(
                           item.label,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: selected ? c.ink : c.ink2,
-                            fontSize: 12.5,
+                            fontSize: 12,
                             fontWeight:
                                 selected ? FontWeight.w600 : FontWeight.w500,
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

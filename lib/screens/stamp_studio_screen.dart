@@ -376,32 +376,45 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     MediaQueryData media,
     bool isKeyboardOpen,
   ) {
-    final previewHeight = isKeyboardOpen ? 118.0 : 176.0;
-    final bottomPad = math.max(media.padding.bottom, 16.0) + 12.0;
+    final bottomPad = isKeyboardOpen
+        ? 12.0
+        : math.max(media.padding.bottom, 16.0) + 12.0;
 
-    return Column(
-      children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(16, isKeyboardOpen ? 8 : 12, 16, 10),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
-            height: previewHeight,
-            child: _buildLivePreviewCard(c, settings),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: _buildSegmentedControl(c),
-        ),
-        Expanded(
-          child: ListView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: EdgeInsets.fromLTRB(16, 2, 16, bottomPad),
-            children: _buildActiveTabChildren(c, settings),
-          ),
-        ),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final targetPreview = isKeyboardOpen ? 118.0 : 176.0;
+        final maxAllowedPreview = math.max(0.0, constraints.maxHeight - 96.0);
+        final previewHeight = math.min(targetPreview, maxAllowedPreview);
+        final vTop = isKeyboardOpen ? 6.0 : 12.0;
+        final vBottom = isKeyboardOpen ? 6.0 : 10.0;
+
+        return Column(
+          children: [
+            if (previewHeight >= 44.0)
+              Padding(
+                padding: EdgeInsets.fromLTRB(16, vTop, 16, vBottom),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  height: previewHeight,
+                  child: _buildLivePreviewCard(c, settings),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: _buildSegmentedControl(c),
+            ),
+            Expanded(
+              child: ListView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.fromLTRB(16, 2, 16, bottomPad),
+                children: _buildActiveTabChildren(c, settings),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -410,8 +423,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     SettingsModel settings,
     MediaQueryData media,
   ) {
+    final isKeyboardOpen = media.viewInsets.bottom > 100;
     final leftWidth = (media.size.width * 0.42).clamp(240.0, 340.0);
-    final bottomPad = math.max(media.padding.bottom, 14.0) + 10.0;
+    final bottomPad = isKeyboardOpen
+        ? 10.0
+        : math.max(media.padding.bottom, 14.0) + 10.0;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -419,32 +435,43 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         SizedBox(
           width: leftWidth,
           child: Padding(
-            padding: EdgeInsets.fromLTRB(14, 12, 8, bottomPad),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: Center(
-                    child: SizedBox(
-                      height: 176,
-                      width: double.infinity,
-                      child: _buildLivePreviewCard(c, settings),
+            padding: EdgeInsets.fromLTRB(14, 10, 8, bottomPad),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final reservedCaption = isKeyboardOpen ? 0.0 : 24.0;
+                final previewHeight = math.min(
+                  176.0,
+                  math.max(40.0, constraints.maxHeight - reservedCaption),
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Center(
+                        child: SizedBox(
+                          height: previewHeight,
+                          width: double.infinity,
+                          child: _buildLivePreviewCard(c, settings),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${StampStudioScreen.styleShortName(settings.watermarkStyle)} • ${settings.watermarkPosition.displayName}',
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: c.ink2,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
+                    if (!isKeyboardOpen) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '${StampStudioScreen.styleShortName(settings.watermarkStyle)} • ${settings.watermarkPosition.displayName}',
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.ink2,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -520,9 +547,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final maxStampWidth =
-                math.max(140.0, constraints.maxWidth - 24.0);
+                math.max(1.0, constraints.maxWidth - 24.0);
             final maxStampHeight =
-                math.max(60.0, constraints.maxHeight - 20.0);
+                math.max(1.0, constraints.maxHeight - 20.0);
 
             return Stack(
               fit: StackFit.expand,

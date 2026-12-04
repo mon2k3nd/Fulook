@@ -53,14 +53,29 @@ String _formatVideoDuration(Duration duration) {
 }
 
 /// Extracts short project code prefix from [projectName], e.g. `'NT-CG26'` from
-/// `'NT-CG26 • Nghiệm thu Cầu Giấy'`.
+/// `'NT-CG26 • Nghiệm thu Cầu Giấy'`, for display in the filter chip.
 String _extractProjectPrefix(String projectName) {
   final trimmed = projectName.trim();
   if (trimmed.isEmpty) return 'Dự án';
   final parts = trimmed.split(RegExp(r'\s*[•|—]\s*'));
-  final prefix = parts.first.trim();
-  if (prefix.isNotEmpty && prefix.length <= 18) return prefix;
-  return trimmed.length <= 18 ? trimmed : '${trimmed.substring(0, 16)}…';
+  final prefix = parts.firstWhere(
+    (p) => p.trim().isNotEmpty,
+    orElse: () => trimmed,
+  ).trim();
+  if (prefix.length <= 18) return prefix;
+  return '${prefix.substring(0, 16)}…';
+}
+
+/// Extracts the untruncated search needle from [projectName] for accurate
+/// project filtering regardless of project name length.
+String _extractProjectFilterNeedle(String projectName) {
+  final trimmed = projectName.trim();
+  if (trimmed.isEmpty) return '';
+  final parts = trimmed.split(RegExp(r'\s*[•|—]\s*'));
+  return parts.firstWhere(
+    (p) => p.trim().isNotEmpty,
+    orElse: () => trimmed,
+  ).trim().toLowerCase();
 }
 
 /// Extracts the first concise location segment from [metadata.address], or
@@ -288,6 +303,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   bool _isSelectionMode = false;
   final Set<String> _selectedPaths = {};
   String? _selectedMapPinPath;
+  final TransformationController _mapTransformController =
+      TransformationController();
 
   @override
   void initState() {
@@ -298,6 +315,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
   @override
   void dispose() {
     _VideoGridInfoCache.cancelPending();
+    _mapTransformController.dispose();
     super.dispose();
   }
 
@@ -384,11 +402,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
       case GalleryFilter.all:
         return _photos;
       case GalleryFilter.project:
-        final prefix = _extractProjectPrefix(settings.projectName).toLowerCase();
-        if (prefix.isEmpty || prefix == 'dự án') return _photos;
+        final needle = _extractProjectFilterNeedle(settings.projectName);
+        if (needle.isEmpty) return const [];
         return _photos.where((f) {
           final proj = _metadataCache[f.path]?.projectName.toLowerCase() ?? '';
-          return proj.contains(prefix);
+          return proj.contains(needle);
         }).toList();
       case GalleryFilter.today:
         return _photos.where((f) {
@@ -631,7 +649,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _buildHeader(c, padding),
+                      _buildHeader(c, padding, filtered.isNotEmpty),
                       _buildSegmentedControl(c, padding),
                       _buildFilterChips(c, padding, settings),
                     ],
@@ -678,8 +696,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
   }
 
-  Widget _buildHeader(FulookColors c, EdgeInsets padding) {
-    final canSelect = !_isLoading && _photos.isNotEmpty;
+  Widget _buildHeader(
+    FulookColors c,
+    EdgeInsets padding,
+    bool hasVisibleMedia,
+  ) {
+    final canSelect = !_isLoading && hasVisibleMedia;
     return SizedBox(
       height: 48,
       child: Padding(
@@ -707,7 +729,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ),
             Expanded(
               child: Text(
-                _isSelectionMode && _selectedPaths.isNotEmpty
+                _isSelectionMode
                     ? 'Đã chọn ${_selectedPaths.length}'
                     : 'Thư viện & Dự án',
                 textAlign: TextAlign.center,
@@ -1361,6 +1383,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
           Size(mapWidth, mapHeight),
         );
 
+        final sortedPins = List<_ProjectedPin>.from(projected);
+        if (selectedPin != null) {
+          final selPath = selectedPin.file.path;
+          sortedPins.sort((a, b) {
+            final aSel = a.item.file.path == selPath ? 1 : 0;
+            final bSel = b.item.file.path == selPath ? 1 : 0;
+            return aSel.compareTo(bSel);
+          });
+        }
+
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -1372,31 +1404,41 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 }
               },
               child: InteractiveViewer(
+                transformationController: _mapTransformController,
                 minScale: 1.0,
                 maxScale: 4.5,
                 boundaryMargin: const EdgeInsets.all(32),
                 child: SizedBox(
                   width: mapWidth,
                   height: mapHeight,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Positioned.fill(
-                        child: CustomPaint(
-                          painter: _OfflineVectorMapPainter(
-                            isDark: c.isDark,
-                            bounds: bounds,
+                  child: ValueListenableBuilder<Matrix4>(
+                    valueListenable: _mapTransformController,
+                    builder: (context, matrix, _) {
+                      final zoomScale =
+                          matrix.getMaxScaleOnAxis().clamp(1.0, 4.5);
+                      final pinInvScale = 1.0 / zoomScale;
+                      return Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _OfflineVectorMapPainter(
+                                isDark: c.isDark,
+                                bounds: bounds,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      for (final p in projected)
-                        _buildMapPin(
-                          c: c,
-                          projected: p,
-                          isSelected:
-                              selectedPin?.file.path == p.item.file.path,
-                        ),
-                    ],
+                          for (final p in sortedPins)
+                            _buildMapPin(
+                              c: c,
+                              projected: p,
+                              invScale: pinInvScale,
+                              isSelected:
+                                  selectedPin?.file.path == p.item.file.path,
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -1559,6 +1601,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
     final usableW = math.max(1.0, canvasSize.width - padLeft - padRight);
     final usableH = math.max(1.0, canvasSize.height - padTop - padBottom);
 
+    final minClampX = math.min(padLeft * 0.5, canvasSize.width * 0.5);
+    final maxClampX = math.max(minClampX, canvasSize.width - padRight * 0.5);
+    final minClampY = math.min(padTop * 0.7, canvasSize.height * 0.5);
+    final maxClampY = math.max(minClampY, canvasSize.height - padBottom * 0.5);
+    const double minPinDistSq = 28.0 * 28.0;
+
     final result = <_ProjectedPin>[];
     for (int i = 0; i < items.length; i++) {
       final item = items[i];
@@ -1569,25 +1617,34 @@ class _GalleryScreenState extends State<GalleryScreen> {
       final normY =
           (1.0 - ((lat - bounds.minLat) / bounds.latSpan)).clamp(0.0, 1.0);
 
-      double px = padLeft + normX * usableW;
-      double py = padTop + normY * usableH;
+      final double basePx = padLeft + normX * usableW;
+      final double basePy = padTop + normY * usableH;
+      double px = basePx;
+      double py = basePy;
 
-      // Deterministic micro-offset if another pin occupies the exact same spot
-      int overlapIndex = 0;
-      for (final existing in result) {
-        final dx = existing.position.dx - px;
-        final dy = existing.position.dy - py;
-        if (dx * dx + dy * dy < 196.0) {
-          overlapIndex++;
+      bool collides(double cx, double cy) {
+        for (final existing in result) {
+          final dx = existing.position.dx - cx;
+          final dy = existing.position.dy - cy;
+          if (dx * dx + dy * dy < minPinDistSq) {
+            return true;
+          }
         }
+        return false;
       }
-      if (overlapIndex > 0) {
-        final angle = overlapIndex * 2.2;
-        final radius = 16.0 + (overlapIndex ~/ 4) * 10.0;
-        px = (px + math.cos(angle) * radius)
-            .clamp(padLeft * 0.5, canvasSize.width - padRight * 0.5);
-        py = (py + math.sin(angle) * radius)
-            .clamp(padTop * 0.7, canvasSize.height - padBottom * 0.5);
+
+      if (collides(px, py)) {
+        for (int step = 1; step <= 24; step++) {
+          final angle = step * 2.399963229728653; // Golden angle spiral
+          final radius = 28.0 + 10.0 * math.sqrt(step.toDouble());
+          final candX =
+              (basePx + math.cos(angle) * radius).clamp(minClampX, maxClampX);
+          final candY =
+              (basePy + math.sin(angle) * radius).clamp(minClampY, maxClampY);
+          px = candX;
+          py = candY;
+          if (!collides(px, py)) break;
+        }
       }
 
       result.add(_ProjectedPin(item: item, position: Offset(px, py)));
@@ -1598,79 +1655,104 @@ class _GalleryScreenState extends State<GalleryScreen> {
   Widget _buildMapPin({
     required FulookColors c,
     required _ProjectedPin projected,
+    required double invScale,
     required bool isSelected,
   }) {
     final item = projected.item;
     final label = _shortLocationLabel(item.metadata, item.metadata.timestamp);
     final pinHalo = isSelected ? 34.0 : 28.0;
+    // Pin dot center sits at (54, 43) inside the 108×60 anchor box.
+    const double anchorW = 108.0;
+    const double anchorH = 60.0;
+    const double dotCenterY = 43.0;
 
     return Positioned(
-      left: projected.position.dx - 54,
-      top: projected.position.dy - 40,
-      width: 108,
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTap: () {
-          HapticFeedback.selectionClick();
-          setState(() => _selectedMapPinPath = item.file.path);
-        },
+      left: projected.position.dx - (anchorW / 2),
+      top: projected.position.dy - dotCenterY,
+      width: anchorW,
+      height: anchorH,
+      child: Transform.scale(
+        scale: invScale,
+        alignment: const Alignment(0.0, (dotCenterY - anchorH / 2) / (anchorH / 2)),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            // Crisp white/card pill label
-            Container(
-              constraints: const BoxConstraints(maxWidth: 106),
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: isSelected ? c.skyDeep : c.bgCard,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isSelected ? c.skyDeep : c.hairline,
-                  width: 0.9,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: c.isDark ? 0.35 : 0.14),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
+            // Crisp white/card pill label (tappable)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _selectedMapPinPath = item.file.path);
+              },
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 106),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isSelected ? c.skyDeep : c.bgCard,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isSelected ? c.skyDeep : c.hairline,
+                    width: 0.9,
                   ),
-                ],
-              ),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isSelected ? Colors.white : c.ink,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
+                  boxShadow: [
+                    BoxShadow(
+                      color:
+                          Colors.black.withValues(alpha: c.isDark ? 0.35 : 0.14),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isSelected ? Colors.white : c.ink,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
             const SizedBox(height: 3),
-            // Sky-blue circular pin with translucent ring halo
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              width: pinHalo,
-              height: pinHalo,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: c.sky.withValues(alpha: isSelected ? 0.32 : 0.22),
-              ),
-              child: Center(
-                child: Container(
-                  width: isSelected ? 16 : 13,
-                  height: isSelected ? 16 : 13,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: c.skyDeep,
-                    border: Border.all(color: Colors.white, width: 2.2),
-                    boxShadow: [
-                      BoxShadow(
-                        color: c.skyDeep.withValues(alpha: 0.45),
-                        blurRadius: 6,
+            // Sky-blue circular pin with translucent ring halo (tappable)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _selectedMapPinPath = item.file.path);
+              },
+              child: SizedBox(
+                width: 34,
+                height: 34,
+                child: Center(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    width: pinHalo,
+                    height: pinHalo,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: c.sky.withValues(alpha: isSelected ? 0.32 : 0.22),
+                    ),
+                    child: Center(
+                      child: Container(
+                        width: isSelected ? 16 : 13,
+                        height: isSelected ? 16 : 13,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: c.skyDeep,
+                          border: Border.all(color: Colors.white, width: 2.2),
+                          boxShadow: [
+                            BoxShadow(
+                              color: c.skyDeep.withValues(alpha: 0.45),
+                              blurRadius: 6,
+                            ),
+                          ],
+                        ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -3027,6 +3109,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                           _currentIndex = index;
                           _isPhotoZoomed = false;
                           _showNoteDrawer = false;
+                          _videoControlsVisible = true;
                         });
                         _loadPageDetails(_photos[index]);
                       },
@@ -3123,12 +3206,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                 padding: padding,
               ),
 
-            // Bottom Action Bar (64px portrait / 50px landscape, t-chrome, top hairline)
-            _buildBottomActionBar(
-              c: c,
-              isLandscape: isLandscape,
-              padding: padding,
-            ),
+            // Bottom Action Bar (hidden while keyboard is open to avoid cramped landscape overflow)
+            if (mediaQuery.viewInsets.bottom <= 80)
+              _buildBottomActionBar(
+                c: c,
+                isLandscape: isLandscape,
+                padding: padding,
+              ),
           ],
         ),
       ),
@@ -3276,9 +3360,16 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       if (fileSizeBytes > 0) _formatFileSize(fileSizeBytes),
     ];
 
+    final availHeight = math.max(
+      80.0,
+      screenHeight - padding.top - padding.bottom - 140.0,
+    );
     return Container(
       constraints: BoxConstraints(
-        maxHeight: math.max(120.0, screenHeight * (isLandscape ? 0.42 : 0.40)),
+        maxHeight: math.min(
+          availHeight,
+          math.max(120.0, screenHeight * (isLandscape ? 0.42 : 0.40)),
+        ),
       ),
       decoration: BoxDecoration(
         color: c.bgChrome,
@@ -4583,15 +4674,19 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                             : null,
                         onChangeEnd: durationMs > 0
                             ? (val) async {
-                                await controller.seekTo(
-                                  Duration(milliseconds: val.round()),
-                                );
-                                if (!mounted) return;
-                                setState(() {
-                                  _isScrubbing = false;
-                                });
-                                if (controller.value.isPlaying) {
-                                  _startHideControlsTimer();
+                                try {
+                                  await controller.seekTo(
+                                    Duration(milliseconds: val.round()),
+                                  );
+                                } finally {
+                                  if (mounted) {
+                                    setState(() {
+                                      _isScrubbing = false;
+                                    });
+                                    if (controller.value.isPlaying) {
+                                      _startHideControlsTimer();
+                                    }
+                                  }
                                 }
                               }
                             : null,

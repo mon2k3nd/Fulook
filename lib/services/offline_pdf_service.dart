@@ -117,7 +117,13 @@ class OfflinePdfService {
     final pdfBytes = buildPdf14Document(encodedPages);
     final reportsDir = await StorageService.instance.getReportsDirectory();
     final tsSlug = DateFormat('yyyyMMdd_HHmmss').format(now);
-    final outFile = File('${reportsDir.path}/FULOOK_Report_$tsSlug.pdf');
+    var outPath = '${reportsDir.path}/FULOOK_Report_$tsSlug.pdf';
+    var suffix = 2;
+    while (await File(outPath).exists()) {
+      outPath = '${reportsDir.path}/FULOOK_Report_${tsSlug}_$suffix.pdf';
+      suffix++;
+    }
+    final outFile = File(outPath);
     await outFile.writeAsBytes(pdfBytes, flush: true);
     return outFile;
   }
@@ -134,7 +140,7 @@ class OfflinePdfService {
   }) async {
     final painters = <TextPainter>[];
     final decodedThumbs = <ui.Image?>[];
-    final codecsToDispose = <ui.Codec>[];
+    final fallbackTimestamps = <DateTime>[];
     ui.Picture? picture;
     ui.Image? pageImage;
     Uint8List? rgbaBytes;
@@ -158,23 +164,36 @@ class OfflinePdfService {
     }
 
     try {
-      // Decode thumbnails for this page cleanly with bounded targetWidth
+      // Decode thumbnails for this page cleanly with bounded targetWidth and
+      // immediate codec disposal to keep peak memory minimal on Android.
       for (final item in pageItems) {
         ui.Image? thumb;
+        DateTime itemTime = item.metadata?.timestamp ?? generatedAt;
+        if (item.metadata == null) {
+          try {
+            itemTime = await item.file.lastModified();
+          } catch (_) {}
+        }
+        fallbackTimestamps.add(itemTime);
+
         if (!item.isVideo && !StorageService.isVideoFile(item.file)) {
+          ui.Codec? codec;
           try {
             if (await item.file.exists()) {
               final raw = await item.file.readAsBytes();
-              final codec = await ui.instantiateImageCodec(
-                raw,
-                targetWidth: 320,
-              );
-              codecsToDispose.add(codec);
-              final frame = await codec.getNextFrame();
-              thumb = frame.image;
+              if (raw.isNotEmpty) {
+                codec = await ui.instantiateImageCodec(
+                  raw,
+                  targetWidth: 320,
+                );
+                final frame = await codec.getNextFrame();
+                thumb = frame.image;
+              }
             }
           } catch (e) {
             debugPrint('OfflinePdfService thumb decode skipped: $e');
+          } finally {
+            codec?.dispose();
           }
         }
         decodedThumbs.add(thumb);
@@ -451,12 +470,7 @@ class OfflinePdfService {
           );
           titleTp.paint(canvas, Offset(textX, cardTop + 24));
 
-          DateTime captureTime = meta?.timestamp ?? generatedAt;
-          if (meta == null) {
-            try {
-              captureTime = item.file.lastModifiedSync();
-            } catch (_) {}
-          }
+          final captureTime = fallbackTimestamps[i];
           final captureStr = DateFormat('HH:mm:ss • dd/MM/yyyy').format(captureTime);
           final timeTp = layoutText(
             'Thời gian ghi nhận: $captureStr',
@@ -606,9 +620,6 @@ class OfflinePdfService {
       for (final imgItem in decodedThumbs) {
         imgItem?.dispose();
       }
-      for (final codec in codecsToDispose) {
-        codec.dispose();
-      }
       pageImage?.dispose();
       picture?.dispose();
     }
@@ -630,6 +641,9 @@ class OfflinePdfService {
   static Uint8List buildPdf14Document(
     List<({Uint8List jpegBytes, int width, int height})> pages,
   ) {
+    if (pages.isEmpty) {
+      throw ArgumentError('At least one page is required to build a PDF.');
+    }
     final builder = BytesBuilder(copy: false);
     final offsets = <int>[0]; // index 0 = free object 0
 

@@ -207,9 +207,16 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       alpha: c.isDark ? 0.16 : 0.11,
     );
 
-    return Scaffold(
-      backgroundColor: c.bgChrome,
-      body: Column(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          Navigator.of(context).pop(_savedPdfFile);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: c.bgChrome,
+        body: Column(
         children: [
           // Header (48px below SafeArea top, t-chrome)
           Container(
@@ -382,6 +389,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -535,9 +543,16 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     required int videoCount,
     required int verifiedCount,
   }) {
-    final countSubtitle = videoCount > 0
-        ? 'Xuất cục bộ không cần mạng • ${_resolvedItems.length} ảnh chứng cứ ($videoCount video)'
-        : 'Xuất cục bộ không cần mạng • ${_resolvedItems.length} ảnh chứng cứ';
+    final photoCount = _resolvedItems.length - videoCount;
+    final String evidenceBreakdown;
+    if (videoCount > 0 && photoCount > 0) {
+      evidenceBreakdown = '$photoCount ảnh • $videoCount video chứng cứ';
+    } else if (videoCount > 0) {
+      evidenceBreakdown = '$videoCount video chứng cứ';
+    } else {
+      evidenceBreakdown = '$photoCount ảnh chứng cứ';
+    }
+    final countSubtitle = 'Xuất cục bộ không cần mạng • $evidenceBreakdown';
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -793,8 +808,17 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                         ],
                       ),
                     )
-                  : Image.file(
-                      item.file,
+                  : kIsWeb
+                      ? Container(
+                          color: c.bgControl,
+                          child: Icon(
+                            Icons.photo_outlined,
+                            color: c.muted,
+                            size: 22,
+                          ),
+                        )
+                      : Image.file(
+                          item.file,
                       width: 64,
                       height: 64,
                       fit: BoxFit.cover,

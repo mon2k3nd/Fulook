@@ -211,25 +211,8 @@ class FulookWatermarkWidget extends StatelessWidget {
     this.maxWidth = 340,
   });
 
-  bool get _hasAnyCoreContent =>
-      settings.showAppName ||
-      settings.showDateTime ||
-      settings.showCoordinates ||
-      settings.showAltitude ||
-      settings.showAccuracy ||
-      settings.showHeading ||
-      settings.showAddress ||
-      settings.showCustomNote ||
-      settings.showInspector ||
-      settings.showSensorData ||
-      (shortHash != null && shortHash!.trim().isNotEmpty);
-
   @override
   Widget build(BuildContext context) {
-    if (!_hasAnyCoreContent) {
-      return const SizedBox.shrink();
-    }
-
     final s = previewScale.clamp(0.4, 3.0);
     final fs = s * (settings.fontScalePercent.clamp(85.0, 115.0) / 100.0);
     final styleIndex = settings.watermarkStyle.clamp(0, 4);
@@ -247,18 +230,38 @@ class FulookWatermarkWidget extends StatelessWidget {
       gnss: gnss,
       env: env,
     );
+    final cleanBrand = settings.appName.trim().toUpperCase();
     final cleanAddress = address?.trim() ?? '';
     final cleanProject = settings.projectName.trim();
     final cleanInspector = settings.inspectorName.trim();
     final cleanNote = settings.customNote.trim();
     final cleanHash = shortHash?.trim() ?? '';
 
-    final showProjectBadge = settings.showProject && cleanProject.isNotEmpty;
+    final showBrand = settings.showAppName && cleanBrand.isNotEmpty;
+    final showProjectBadge =
+        styleIndex != 1 && settings.showProject && cleanProject.isNotEmpty;
+    final showMinimalProjectOrInspector = styleIndex == 1 &&
+        ((settings.showProject && cleanProject.isNotEmpty) ||
+            (settings.showInspector && cleanInspector.isNotEmpty));
     final showInspectorRow =
         settings.showInspector && cleanInspector.isNotEmpty;
     final showAddressRow = settings.showAddress && cleanAddress.isNotEmpty;
     final showNoteRow = settings.showCustomNote && cleanNote.isNotEmpty;
     final showHashRow = settings.showHash && cleanHash.isNotEmpty;
+
+    final hasVisibleContent = showBrand ||
+        showProjectBadge ||
+        showMinimalProjectOrInspector ||
+        settings.showDateTime ||
+        telemetryItems.isNotEmpty ||
+        showAddressRow ||
+        showInspectorRow ||
+        showNoteRow ||
+        showHashRow;
+
+    if (!hasVisibleContent) {
+      return const SizedBox.shrink();
+    }
 
     Widget content;
     switch (styleIndex) {
@@ -276,7 +279,7 @@ class FulookWatermarkWidget extends StatelessWidget {
           cleanInspector: cleanInspector,
           cleanNote: cleanNote,
           cleanHash: cleanHash,
-          showProjectBadge: showProjectBadge,
+          showProjectBadge: settings.showProject && cleanProject.isNotEmpty,
           showInspectorRow: showInspectorRow,
           showAddressRow: showAddressRow,
           showNoteRow: showNoteRow,
@@ -374,35 +377,36 @@ class FulookWatermarkWidget extends StatelessWidget {
         break;
     }
 
-    final constrained = ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxWidth),
-      child: content,
-    );
-
     final bgOpacity = settings.stampBgOpacity.clamp(0.0, 0.65);
     if (bgOpacity <= 0.005) {
-      return constrained;
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: content,
+      );
     }
 
     final radius = BorderRadius.circular(14.0 * s);
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: 12.0 * s,
-            vertical: 10.0 * s,
-          ),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: bgOpacity),
-            borderRadius: radius,
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.18),
-              width: 0.85,
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: 12.0 * s,
+              vertical: 10.0 * s,
             ),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: bgOpacity),
+              borderRadius: radius,
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.18),
+                width: 0.85,
+              ),
+            ),
+            child: content,
           ),
-          child: constrained,
         ),
       ),
     );
@@ -429,14 +433,18 @@ class FulookWatermarkWidget extends StatelessWidget {
           ),
         ),
         SizedBox(width: 5 * s),
-        Text(
-          name,
-          style: TextStyle(
-            color: const Color(0xFF7DD3FC),
-            fontSize: 11 * fs,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.0,
-            shadows: shadows,
+        Flexible(
+          child: Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: const Color(0xFF7DD3FC),
+              fontSize: 11 * fs,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.0,
+              shadows: shadows,
+            ),
           ),
         ),
       ],
@@ -540,42 +548,45 @@ class FulookWatermarkWidget extends StatelessWidget {
         if (settings.showDateTime)
           Padding(
             padding: EdgeInsets.only(bottom: 5 * s),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (!rightAligned) ...[
-                  Text(
-                    timeStr,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 38 * fs,
-                      fontWeight: FontWeight.w300,
-                      height: 1.0,
-                      letterSpacing: -0.8,
-                      fontFeatures: const [ui.FontFeature.tabularFigures()],
-                      shadows: shadows,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment:
+                  rightAligned ? Alignment.centerRight : Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (!rightAligned) ...[
+                    Text(
+                      timeStr,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 38 * fs,
+                        fontWeight: FontWeight.w300,
+                        height: 1.0,
+                        letterSpacing: -0.8,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                        shadows: shadows,
+                      ),
                     ),
-                  ),
-                  SizedBox(width: 10 * s),
-                  Container(
-                    width: 2.5 * s,
-                    height: 30 * fs,
-                    decoration: BoxDecoration(
-                      color: accentColor,
-                      borderRadius: BorderRadius.circular(2 * s),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.35),
-                          blurRadius: 3 * s,
-                        ),
-                      ],
+                    SizedBox(width: 10 * s),
+                    Container(
+                      width: 2.5 * s,
+                      height: 30 * fs,
+                      decoration: BoxDecoration(
+                        color: accentColor,
+                        borderRadius: BorderRadius.circular(2 * s),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.35),
+                            blurRadius: 3 * s,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  SizedBox(width: 10 * s),
-                ],
-                Flexible(
-                  child: Column(
+                    SizedBox(width: 10 * s),
+                  ],
+                  Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: crossAlign,
                     children: [
@@ -604,32 +615,38 @@ class FulookWatermarkWidget extends StatelessWidget {
                         ),
                     ],
                   ),
-                ),
-                if (rightAligned) ...[
-                  SizedBox(width: 10 * s),
-                  Container(
-                    width: 2.5 * s,
-                    height: 30 * fs,
-                    decoration: BoxDecoration(
-                      color: accentColor,
-                      borderRadius: BorderRadius.circular(2 * s),
+                  if (rightAligned) ...[
+                    SizedBox(width: 10 * s),
+                    Container(
+                      width: 2.5 * s,
+                      height: 30 * fs,
+                      decoration: BoxDecoration(
+                        color: accentColor,
+                        borderRadius: BorderRadius.circular(2 * s),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.35),
+                            blurRadius: 3 * s,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  SizedBox(width: 10 * s),
-                  Text(
-                    timeStr,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 38 * fs,
-                      fontWeight: FontWeight.w300,
-                      height: 1.0,
-                      letterSpacing: -0.8,
-                      fontFeatures: const [ui.FontFeature.tabularFigures()],
-                      shadows: shadows,
+                    SizedBox(width: 10 * s),
+                    Text(
+                      timeStr,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 38 * fs,
+                        fontWeight: FontWeight.w300,
+                        height: 1.0,
+                        letterSpacing: -0.8,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                        shadows: shadows,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         if (showAddressRow)
@@ -638,6 +655,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               cleanAddress,
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 12.5 * fs,
@@ -653,6 +672,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               telemetryItems.join(' • '),
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFE2E8F0),
                 fontSize: 11.2 * fs,
@@ -668,6 +689,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               'Người chụp: $cleanInspector',
               textAlign: textAlign,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFBAE6FD),
                 fontSize: 11.0 * fs,
@@ -683,6 +706,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               '“$cleanNote”',
               textAlign: textAlign,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFF7DD3FC),
                 fontSize: 11.5 * fs,
@@ -770,6 +795,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               cleanAddress,
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 12 * fs,
@@ -785,6 +812,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               telemetryItems.join(' • '),
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFE2E8F0),
                 fontSize: 10.8 * fs,
@@ -803,6 +832,8 @@ class FulookWatermarkWidget extends StatelessWidget {
                 if (showInspectorRow) cleanInspector,
               ].join(' · '),
               textAlign: textAlign,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFBAE6FD),
                 fontSize: 10.5 * fs,
@@ -817,6 +848,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               '“$cleanNote”',
               textAlign: textAlign,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFF7DD3FC),
                 fontSize: 11 * fs,
@@ -889,34 +922,37 @@ class FulookWatermarkWidget extends StatelessWidget {
         if (settings.showDateTime)
           Padding(
             padding: EdgeInsets.only(bottom: 4 * s),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Text(
-                  timeStr,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 26 * fs,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: 'monospace',
-                    height: 1.05,
-                    fontFeatures: const [ui.FontFeature.tabularFigures()],
-                    shadows: shadows,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment:
+                  rightAligned ? Alignment.centerRight : Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    timeStr,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 26 * fs,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: 'monospace',
+                      height: 1.05,
+                      fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      shadows: shadows,
+                    ),
                   ),
-                ),
-                SizedBox(width: 8 * s),
-                Container(
-                  width: 2.5 * s,
-                  height: 24 * fs,
-                  decoration: BoxDecoration(
-                    color: accentColor,
-                    borderRadius: BorderRadius.circular(1.5 * s),
+                  SizedBox(width: 8 * s),
+                  Container(
+                    width: 2.5 * s,
+                    height: 24 * fs,
+                    decoration: BoxDecoration(
+                      color: accentColor,
+                      borderRadius: BorderRadius.circular(1.5 * s),
+                    ),
                   ),
-                ),
-                SizedBox(width: 8 * s),
-                Flexible(
-                  child: Column(
+                  SizedBox(width: 8 * s),
+                  Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: crossAlign,
                     children: [
@@ -946,8 +982,8 @@ class FulookWatermarkWidget extends StatelessWidget {
                       ),
                     ],
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         if (telemetryItems.isNotEmpty)
@@ -956,6 +992,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               telemetryItems.join(' | '),
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFF1F5F9),
                 fontSize: 10.8 * fs,
@@ -972,6 +1010,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               cleanAddress,
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 11.8 * fs,
@@ -987,6 +1027,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               'NV: $cleanInspector',
               textAlign: textAlign,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFBAE6FD),
                 fontSize: 10.6 * fs,
@@ -1001,6 +1043,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               'NOTE: $cleanNote',
               textAlign: textAlign,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFF7DD3FC),
                 fontSize: 10.8 * fs,
@@ -1064,33 +1108,36 @@ class FulookWatermarkWidget extends StatelessWidget {
         if (settings.showDateTime)
           Padding(
             padding: EdgeInsets.only(bottom: 4 * s),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Text(
-                  timeStr,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 32 * fs,
-                    fontWeight: FontWeight.w300,
-                    height: 1.0,
-                    fontFeatures: const [ui.FontFeature.tabularFigures()],
-                    shadows: shadows,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment:
+                  rightAligned ? Alignment.centerRight : Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    timeStr,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 32 * fs,
+                      fontWeight: FontWeight.w300,
+                      height: 1.0,
+                      fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      shadows: shadows,
+                    ),
                   ),
-                ),
-                SizedBox(width: 9 * s),
-                Container(
-                  width: 2.5 * s,
-                  height: 26 * fs,
-                  decoration: BoxDecoration(
-                    color: accentColor,
-                    borderRadius: BorderRadius.circular(2 * s),
+                  SizedBox(width: 9 * s),
+                  Container(
+                    width: 2.5 * s,
+                    height: 26 * fs,
+                    decoration: BoxDecoration(
+                      color: accentColor,
+                      borderRadius: BorderRadius.circular(2 * s),
+                    ),
                   ),
-                ),
-                SizedBox(width: 9 * s),
-                Flexible(
-                  child: Column(
+                  SizedBox(width: 9 * s),
+                  Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: crossAlign,
                     children: [
@@ -1117,8 +1164,8 @@ class FulookWatermarkWidget extends StatelessWidget {
                         ),
                     ],
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         if (!settings.showDateTime && showInspectorRow)
@@ -1127,6 +1174,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               'Kiểm định: $cleanInspector',
               textAlign: textAlign,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFBAE6FD),
                 fontSize: 11 * fs,
@@ -1141,6 +1190,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               cleanAddress,
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 12 * fs,
@@ -1156,6 +1207,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               telemetryItems.join(' • '),
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFE2E8F0),
                 fontSize: 11 * fs,
@@ -1171,6 +1224,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               '“$cleanNote”',
               textAlign: textAlign,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFF7DD3FC),
                 fontSize: 11.2 * fs,
@@ -1296,6 +1351,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               cleanAddress,
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 11.6 * fs,
@@ -1311,6 +1368,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               telemetryItems.join(' • '),
               textAlign: textAlign,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFE2E8F0),
                 fontSize: 10.6 * fs,
@@ -1325,6 +1384,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               'Người chụp: $cleanInspector',
               textAlign: textAlign,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFFBAE6FD),
                 fontSize: 10.4 * fs,
@@ -1338,6 +1399,8 @@ class FulookWatermarkWidget extends StatelessWidget {
             child: Text(
               '“$cleanNote”',
               textAlign: textAlign,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: const Color(0xFF7DD3FC),
                 fontSize: 10.8 * fs,
@@ -1422,8 +1485,10 @@ void paintOfflineMiniVectorMap({
   );
 
   // Deterministic subtle street/river shift derived from GPS decimals
-  final phaseX = ((longitude * 1000.0) % 1.0) - 0.5;
-  final phaseY = ((latitude * 1000.0) % 1.0) - 0.5;
+  final safeLat = latitude.isFinite ? latitude : 21.0361;
+  final safeLng = longitude.isFinite ? longitude : 105.7908;
+  final phaseX = ((safeLng * 1000.0) % 1.0) - 0.5;
+  final phaseY = ((safeLat * 1000.0) % 1.0) - 0.5;
 
   // Soft green park block
   final parkRect = RRect.fromRectAndRadius(

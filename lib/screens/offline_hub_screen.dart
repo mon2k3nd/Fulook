@@ -81,7 +81,6 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
     _gnssSub?.cancel();
     _positionSub?.cancel();
     _statusSub?.cancel();
-    _locationService.stopGnssMonitoring();
     _settingsController.removeListener(_onSettingsChanged);
     _radarController.dispose();
     super.dispose();
@@ -360,24 +359,24 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
       ),
       child: Column(
         children: [
-          // Top Readout Header
-          Row(
-            children: [
-              Expanded(
-                child: Text(
+          // Top Readout Header (overflow-safe down to 320px)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Text(
                   'Bầu trời vệ tinh trực tiếp',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: c.ink,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Container(
+                Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 9,
                     vertical: 4,
@@ -397,8 +396,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 16),
 

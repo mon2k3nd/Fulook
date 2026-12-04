@@ -484,13 +484,17 @@ class StorageService {
   }
 
   /// Deterministically hash a local media file. Files <= 30 MB are hashed in
-  /// full; larger videos hash first 2 MB + last 2 MB + exact 8-byte file length
-  /// consistently between capture and [verifyMediaIntegrity].
+  /// full (offloaded to a background isolate via `compute` above 256 KB to keep
+  /// the UI isolate jank-free); larger videos hash first 2 MB + last 2 MB +
+  /// exact byte length consistently between capture and [verifyMediaIntegrity].
   static Future<String> computeFileSha256Hex(File file) async {
+    if (kIsWeb) {
+      throw UnsupportedError('computeFileSha256Hex requires a local File.');
+    }
     final fileLength = await file.length();
     if (fileLength <= _fullHashMaxBytes) {
       final bytes = await file.readAsBytes();
-      if (bytes.length > 512 * 1024 && !kIsWeb) {
+      if (bytes.length > 256 * 1024 && !kIsWeb) {
         return compute(_computeSha256Isolate, bytes);
       }
       return computeSha256Hex(bytes);
@@ -537,12 +541,35 @@ class StorageService {
 
   /// Subdirectory for exported offline PDF field reports (`Fulook/Reports`).
   Future<Directory> getReportsDirectory() async {
+    if (kIsWeb) {
+      throw UnsupportedError('Local reports directory is unavailable on Web.');
+    }
     final base = await _photosDirectory;
     final dir = Directory('${base.path}/Reports');
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     return dir;
+  }
+
+  /// Atomically persist [metadata] to `<metaFile.path>` via a temporary sibling
+  /// file + rename so an interrupted write never corrupts an existing seal.
+  Future<void> _writeMetadataAtomically(
+    File metaFile,
+    MediaMetadata metadata,
+  ) async {
+    final tmpFile = File('${metaFile.path}.tmp');
+    try {
+      await tmpFile.writeAsString(metadata.toJson(), flush: true);
+      await tmpFile.rename(metaFile.path);
+    } catch (e) {
+      try {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   /// Build a unique file path inside [dir] without colliding if two captures
@@ -625,7 +652,7 @@ class StorageService {
         originalPath: savedOriginalPath,
       );
       final metaFile = File(metadataPathFor(savedFile.path));
-      await metaFile.writeAsString(finalMeta.toJson(), flush: true);
+      await _writeMetadataAtomically(metaFile, finalMeta);
     } catch (e) {
       debugPrint('StorageService: Failed to write photo metadata sidecar: $e');
     }
@@ -660,7 +687,7 @@ class StorageService {
       final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
       final finalMeta = baseMeta.copyWith(sha256Hash: sha256);
       final metaFile = File(metadataPathFor(savedFile.path));
-      await metaFile.writeAsString(finalMeta.toJson(), flush: true);
+      await _writeMetadataAtomically(metaFile, finalMeta);
     } catch (e) {
       debugPrint('StorageService: Failed to write video metadata sidecar: $e');
     }
@@ -762,7 +789,7 @@ class StorageService {
         );
       }
       final metaFile = File(metadataPathFor(file.path));
-      await metaFile.writeAsString(updated.toJson(), flush: true);
+      await _writeMetadataAtomically(metaFile, updated);
       return updated;
     } catch (e) {
       debugPrint('StorageService updateMediaNote error: $e');
@@ -788,15 +815,21 @@ class StorageService {
 
       await for (final entity in dir.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
+        int fileLen = 0;
         try {
-          totalBytes += await entity.length();
+          fileLen = await entity.length();
+          totalBytes += fileLen;
         } catch (_) {}
 
-        // Count user-visible photos & videos in top-level Fulook/ directory only
+        // Count non-empty user-visible photos & videos in top-level Fulook/ directory only
         final parentNorm = entity.parent.path.replaceAll('\\', '/');
-        if (parentNorm == rootNormalized) {
+        if (parentNorm == rootNormalized && fileLen > 0) {
           final lower = entity.path.toLowerCase();
-          if (lower.endsWith('.meta.json') ||
+          final fileName = lower.split(RegExp(r'[/\\]')).last;
+          if (fileName.startsWith('.') ||
+              lower.endsWith('.tmp') ||
+              lower.endsWith('.part') ||
+              lower.endsWith('.meta.json') ||
               lower.endsWith('.json') ||
               lower.endsWith('.pdf')) {
             continue;
@@ -841,9 +874,13 @@ class StorageService {
 
       final entities =
           await dir.list(recursive: false, followLinks: false).toList();
-      final files = entities.whereType<File>().where((f) {
+      final candidateFiles = entities.whereType<File>().where((f) {
         final lower = f.path.toLowerCase();
-        if (lower.endsWith('.meta.json') ||
+        final fileName = lower.split(RegExp(r'[/\\]')).last;
+        if (fileName.startsWith('.') ||
+            lower.endsWith('.tmp') ||
+            lower.endsWith('.part') ||
+            lower.endsWith('.meta.json') ||
             lower.endsWith('.json') ||
             lower.endsWith('.pdf')) {
           return false;
@@ -855,18 +892,21 @@ class StorageService {
             lower.endsWith('.mov');
       }).toList();
 
-      // Pre-fetch modified timestamps once per file (avoids O(N log N) sync syscalls)
-      final entries = await Future.wait(
-        files.map((f) async {
-          DateTime modified;
+      // Pre-fetch length & modified timestamps once per file (excludes 0-byte corrupt files)
+      final entries = (await Future.wait(
+        candidateFiles.map((f) async {
           try {
-            modified = await f.lastModified();
+            final len = await f.length();
+            if (len <= 0) return null;
+            final modified = await f.lastModified();
+            return (file: f, modified: modified);
           } catch (_) {
-            modified = DateTime.fromMillisecondsSinceEpoch(0);
+            return null;
           }
-          return (file: f, modified: modified);
         }),
-      );
+      ))
+          .whereType<({File file, DateTime modified})>()
+          .toList();
 
       // Sort descending by last modified date (newest first), tie-break by path
       entries.sort((a, b) {

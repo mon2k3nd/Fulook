@@ -42,7 +42,9 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.util.concurrent.CopyOnWriteArraySet
+import java.util.ArrayDeque
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -76,12 +78,13 @@ class MainActivity : FlutterActivity() {
         // GNSS skyplot throttle (~1 Hz without skipping nominal 980..1000 ms hardware ticks).
         private const val GNSS_MIN_EMIT_INTERVAL_MS = 900L
 
-        // Horizon spirit level smoothing & throttle (~20 Hz / >= 0.2 deg delta).
+        // Horizon spirit level smoothing, cardinal hysteresis, & throttle (~20 Hz / >= 0.2 deg delta).
         private const val LEVEL_GRAVITY_ALPHA = 0.22
         private const val LEVEL_ACCEL_ALPHA = 0.16
         private const val LEVEL_MIN_EMIT_INTERVAL_MS = 50L
         private const val LEVEL_MIN_EMIT_DELTA_DEG = 0.2
         private const val LEVEL_FLAT_XY_THRESHOLD = 1.0
+        private const val LEVEL_CARDINAL_SWITCH_DEG = 52.0
 
         // Environmental sensors (barometer & ambient thermometer) throttle (~0.5 Hz).
         private const val ENV_MIN_EMIT_INTERVAL_MS = 2000L
@@ -123,8 +126,12 @@ class MainActivity : FlutterActivity() {
     private var mediaActionSound: MediaActionSound? = null
     private var lastTickTimeMs = 0L
 
-    // Active Media3 Transformer jobs (for clean cancellation on Activity destroy)
-    private val activeTransformers = CopyOnWriteArraySet<Transformer>()
+    // Background decoder & sequential Media3 Transformer queue (prevents hardware codec exhaustion)
+    private val videoBurnExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val burnJobQueue = ArrayDeque<PendingBurnJob>()
+    private var activeBurnJob: ActiveBurnJob? = null
+    @Volatile
+    private var isActivityDestroyed = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -226,16 +233,48 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Resume any subscribed native hardware streams paused when the Activity entered onStop()
+        if (orientationSink != null && orientationEventListener == null) {
+            startOrientationListener()
+        }
+        if (compassSink != null && compassListener == null) {
+            startCompassListener()
+        }
+        if (gnssSink != null && gnssCallback == null) {
+            startGnssListener()
+        }
+        if (levelSink != null && levelListener == null) {
+            startLevelListener()
+        }
+        if (envSink != null && envListener == null) {
+            startEnvListener()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // If Flutter subscribed to GNSS before location permission was granted, automatically
-        // attach the callback as soon as the user grants permission and returns to the activity.
+        // attach the callback as soon as the user dismisses the permission dialog.
         if (gnssSink != null && gnssCallback == null) {
             startGnssListener()
         }
     }
 
+    override fun onStop() {
+        // Pause all native hardware listeners while invisible/screen-off to avoid battery drain,
+        // preserving EventSinks so onStart() seamlessly re-attaches active Flutter subscriptions.
+        pauseOrientationListener()
+        pauseCompassListener()
+        pauseGnssListener()
+        pauseLevelListener()
+        pauseEnvListener()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        isActivityDestroyed = true
         stopOrientationListener()
         stopCompassListener()
         stopGnssListener()
@@ -243,6 +282,7 @@ class MainActivity : FlutterActivity() {
         stopEnvListener()
         releaseAudioResources()
         cancelAllTransformers()
+        videoBurnExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -257,8 +297,10 @@ class MainActivity : FlutterActivity() {
     // =========================================================================
 
     private fun startOrientationListener() {
+        val targetSink = orientationSink ?: return
         val listener = object : OrientationEventListener(applicationContext, SensorManager.SENSOR_DELAY_UI) {
             override fun onOrientationChanged(orientation: Int) {
+                if (orientationEventListener !== this) return
                 if (orientation == ORIENTATION_UNKNOWN) return
 
                 val normalized = ((orientation % 360) + 360) % 360
@@ -268,7 +310,9 @@ class MainActivity : FlutterActivity() {
                 if (next != null && next != current) {
                     lastQuarterTurns = next
                     mainHandler.post {
-                        orientationSink?.success(next)
+                        if (orientationEventListener === this && orientationSink === targetSink) {
+                            targetSink.success(next)
+                        }
                     }
                 }
             }
@@ -277,21 +321,33 @@ class MainActivity : FlutterActivity() {
         if (listener.canDetectOrientation()) {
             orientationEventListener = listener
             listener.enable()
-            // Emit known initial orientation immediately if already stabilized
             lastQuarterTurns?.let { initial ->
-                mainHandler.post { orientationSink?.success(initial) }
+                mainHandler.post {
+                    if (orientationEventListener === listener && orientationSink === targetSink) {
+                        targetSink.success(initial)
+                    }
+                }
             }
         } else {
             // Fallback for devices/emulators without accelerometer orientation support
             lastQuarterTurns = 0
-            mainHandler.post { orientationSink?.success(0) }
+            mainHandler.post {
+                if (orientationSink === targetSink) {
+                    targetSink.success(0)
+                }
+            }
         }
     }
 
-    private fun stopOrientationListener() {
+    private fun pauseOrientationListener() {
         orientationEventListener?.disable()
         orientationEventListener = null
+    }
+
+    private fun stopOrientationListener() {
+        pauseOrientationListener()
         orientationSink = null
+        lastQuarterTurns = null
     }
 
     /**
@@ -344,8 +400,8 @@ class MainActivity : FlutterActivity() {
     // =========================================================================
 
     private fun startCompassListener() {
-        val sm = (sensorManager ?: getSystemService(Context.SENSOR_SERVICE) as? SensorManager)
-            .also { sensorManager = it } ?: return
+        val targetSink = compassSink ?: return
+        val sm = getOrCreateSensorManager() ?: return
 
         val rotationVectorSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         val accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -373,6 +429,12 @@ class MainActivity : FlutterActivity() {
             private var isFlatMode = false
 
             override fun onSensorChanged(event: SensorEvent) {
+                if (compassListener !== this) return
+                if (event.values.size < 3) return
+                for (i in 0..2) {
+                    if (!event.values[i].isFinite()) return
+                }
+
                 var matrixReady = false
                 when (event.sensor.type) {
                     Sensor.TYPE_ROTATION_VECTOR -> {
@@ -449,7 +511,7 @@ class MainActivity : FlutterActivity() {
                 val filteredDeg = ((Math.toDegrees(atan2(smoothSin, smoothCos)) % 360.0) + 360.0) % 360.0
                 if (filteredDeg.isNaN() || filteredDeg.isInfinite()) return
 
-                val nowMs = System.currentTimeMillis()
+                val nowMs = SystemClock.elapsedRealtime()
                 val prev = lastEmittedDeg
                 val shouldEmit = prev == null ||
                     (nowMs - lastEmitTimeMs >= COMPASS_MIN_EMIT_INTERVAL_MS &&
@@ -459,7 +521,9 @@ class MainActivity : FlutterActivity() {
                     lastEmittedDeg = filteredDeg
                     lastEmitTimeMs = nowMs
                     mainHandler.post {
-                        compassSink?.success(filteredDeg)
+                        if (compassListener === this && compassSink === targetSink) {
+                            targetSink.success(filteredDeg)
+                        }
                     }
                 }
             }
@@ -470,19 +534,32 @@ class MainActivity : FlutterActivity() {
         }
 
         compassListener = listener
-        if (rotationVectorSensor != null) {
-            sm.registerListener(listener, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
-        } else {
-            sm.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_UI)
-            sm.registerListener(listener, magSensor, SensorManager.SENSOR_DELAY_UI)
+        try {
+            if (rotationVectorSensor != null) {
+                sm.registerListener(listener, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
+            } else {
+                sm.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_UI)
+                sm.registerListener(listener, magSensor, SensorManager.SENSOR_DELAY_UI)
+            }
+        } catch (_: Exception) {
+            pauseCompassListener()
+        }
+    }
+
+    private fun pauseCompassListener() {
+        val listener = compassListener
+        compassListener = null
+        if (listener != null) {
+            try {
+                sensorManager?.unregisterListener(listener)
+            } catch (_: Exception) {
+                // Ignore teardown exceptions
+            }
         }
     }
 
     private fun stopCompassListener() {
-        compassListener?.let { listener ->
-            sensorManager?.unregisterListener(listener)
-        }
-        compassListener = null
+        pauseCompassListener()
         compassSink = null
     }
 
@@ -511,190 +588,280 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        val inputFile = File(inputPath)
-        val watermarkFile = File(watermarkPngPath)
-        val finalOutputFile = File(outputPath)
-
-        if (!inputFile.exists() || inputFile.length() == 0L) {
-            result.error("INPUT_NOT_FOUND", "Input video not found: $inputPath", null)
-            return
-        }
-        if (!watermarkFile.exists() || watermarkFile.length() == 0L) {
-            result.error("WATERMARK_NOT_FOUND", "Watermark PNG not found: $watermarkPngPath", null)
-            return
-        }
-
-        // Decode watermark PNG off-guarding invalid/corrupted bitmaps
-        val bitmapOptions = BitmapFactory.Options().apply {
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val watermarkBitmap: Bitmap = BitmapFactory.decodeFile(watermarkFile.absolutePath, bitmapOptions)
-            ?: run {
-                result.error("DECODE_ERROR", "Failed to decode watermark PNG: $watermarkPngPath", null)
-                return
-            }
-
-        if (watermarkBitmap.width <= 0 || watermarkBitmap.height <= 0) {
-            watermarkBitmap.recycle()
-            result.error("DECODE_ERROR", "Decoded watermark bitmap has invalid dimensions.", null)
-            return
-        }
-
-        // Inspect video display dimensions (accounting for rotation metadata!)
-        val (displayW, displayH) = readVideoDisplaySize(inputFile)
-
-        // Compute uniform aspect-preserving scale factor matching WatermarkService (minDim / referenceWidth)
-        // Media3's OverlayMatrixProvider already scales by (bmpW / displayW, bmpH / displayH), so
-        // uniform scale (s, s) preserves 100% exact bitmap aspect ratio on both portrait & landscape videos!
-        val minDim = min(displayW, displayH).toFloat()
-        val marginPx = (minDim * marginFraction.toFloat()).coerceIn(8f, minDim * 0.25f)
-        val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 4.0f)
-
-        val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
-        val maxAvailHeight = displayH.toFloat() * 0.45f
-        val maxScaleX = maxAvailWidth / watermarkBitmap.width.toFloat()
-        val maxScaleY = maxAvailHeight / watermarkBitmap.height.toFloat()
-        val finalScale = minOf(targetScale, maxScaleX, maxScaleY).coerceAtLeast(0.15f)
-
-        // Media3 StaticOverlaySettings uses OpenGL NDC [-1, 1]:
-        //   x: -1 = left, +1 = right
-        //   y: -1 = bottom, +1 = top
-        // Pixel margin converted to NDC spans: 2 * marginPx / displayDim
-        val marginNdcX = ((marginPx / displayW.toFloat()) * 2f).coerceIn(0f, 0.5f)
-        val marginNdcY = ((marginPx / displayH.toFloat()) * 2f).coerceIn(0f, 0.5f)
-
-        val (bgAnchorX, bgAnchorY, ovAnchorX, ovAnchorY) = when (position) {
-            "bottomRight" -> Quad(1f - marginNdcX, -1f + marginNdcY, 1f, -1f)
-            "topLeft" -> Quad(-1f + marginNdcX, 1f - marginNdcY, -1f, 1f)
-            "topRight" -> Quad(1f - marginNdcX, 1f - marginNdcY, 1f, 1f)
-            else -> Quad(-1f + marginNdcX, -1f + marginNdcY, -1f, -1f) // bottomLeft (default)
-        }
-
-        val overlaySettings = StaticOverlaySettings.Builder()
-            .setBackgroundFrameAnchor(bgAnchorX, bgAnchorY)
-            .setOverlayFrameAnchor(ovAnchorX, ovAnchorY)
-            .setScale(finalScale, finalScale)
-            .setAlphaScale(1.0f)
-            .build()
-
-        // Ensure parent directory exists and handle in-place overwrite safely via temp output file
-        finalOutputFile.parentFile?.mkdirs()
-        val needsTempSwap = try {
-            inputFile.canonicalPath == finalOutputFile.canonicalPath
-        } catch (_: Exception) {
-            inputFile.absolutePath == finalOutputFile.absolutePath
-        }
-        val workOutputFile = if (needsTempSwap) {
-            File(finalOutputFile.parentFile, "${finalOutputFile.nameWithoutExtension}_wm_tmp_${System.nanoTime()}.mp4")
-        } else {
-            finalOutputFile
-        }
-        if (workOutputFile.exists()) {
-            workOutputFile.delete()
-        }
-
         val replied = AtomicBoolean(false)
+        fun replyErrorOnMain(code: String, message: String, details: Any? = null) {
+            mainHandler.post {
+                if (replied.compareAndSet(false, true)) {
+                    result.error(code, message, details)
+                }
+            }
+        }
 
-        mainHandler.post {
-            var transformerRef: Transformer? = null
-            try {
-                val bitmapOverlay = BitmapOverlay.createStaticBitmapOverlay(watermarkBitmap, overlaySettings)
-                val overlayEffect = OverlayEffect(listOf<TextureOverlay>(bitmapOverlay))
-                val effects = Effects(
-                    /* audioProcessors = */ emptyList(),
-                    /* videoEffects = */ listOf(overlayEffect)
-                )
-                val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(inputFile)))
-                    .setEffects(effects)
+        try {
+            videoBurnExecutor.execute {
+                if (isActivityDestroyed) {
+                    replyErrorOnMain("CANCELLED", "Activity destroyed before watermark burn-in started.")
+                    return@execute
+                }
+
+                val inputFile = File(inputPath)
+                val watermarkFile = File(watermarkPngPath)
+                val finalOutputFile = File(outputPath).absoluteFile
+
+                if (!inputFile.exists() || inputFile.length() == 0L) {
+                    replyErrorOnMain("INPUT_NOT_FOUND", "Input video not found: $inputPath")
+                    return@execute
+                }
+                if (!watermarkFile.exists() || watermarkFile.length() == 0L) {
+                    replyErrorOnMain("WATERMARK_NOT_FOUND", "Watermark PNG not found: $watermarkPngPath")
+                    return@execute
+                }
+
+                // Decode watermark PNG off the UI thread, guarding invalid/corrupted bitmaps
+                val bitmapOptions = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val watermarkBitmap: Bitmap = try {
+                    BitmapFactory.decodeFile(watermarkFile.absolutePath, bitmapOptions)
+                } catch (_: OutOfMemoryError) {
+                    null
+                } ?: run {
+                    replyErrorOnMain("DECODE_ERROR", "Failed to decode watermark PNG: $watermarkPngPath")
+                    return@execute
+                }
+
+                if (watermarkBitmap.width <= 0 || watermarkBitmap.height <= 0) {
+                    watermarkBitmap.recycle()
+                    replyErrorOnMain("DECODE_ERROR", "Decoded watermark bitmap has invalid dimensions.")
+                    return@execute
+                }
+
+                // Inspect video display dimensions (accounting for rotation metadata!)
+                val (displayW, displayH) = readVideoDisplaySize(inputFile)
+
+                // Compute uniform aspect-preserving scale factor matching WatermarkService (minDim / referenceWidth).
+                // Media3's OverlayMatrixProvider already scales by (bmpW / displayW, bmpH / displayH), so
+                // uniform scale (s, s) preserves exact bitmap aspect ratio on both portrait & landscape videos.
+                val minDim = min(displayW, displayH).toFloat()
+                val maxMargin = minDim * 0.25f
+                val minMargin = min(8f, maxMargin)
+                val marginPx = (minDim * marginFraction.toFloat()).coerceIn(minMargin, maxMargin)
+                val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 4.0f)
+
+                val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
+                val maxAvailHeight = displayH.toFloat() * 0.45f
+                val maxScaleX = maxAvailWidth / watermarkBitmap.width.toFloat()
+                val maxScaleY = maxAvailHeight / watermarkBitmap.height.toFloat()
+                val finalScale = minOf(targetScale, maxScaleX, maxScaleY).coerceAtLeast(0.05f)
+
+                // Media3 StaticOverlaySettings uses OpenGL NDC [-1, 1]:
+                //   x: -1 = left, +1 = right
+                //   y: -1 = bottom, +1 = top
+                // Pixel margin converted to NDC spans: 2 * marginPx / displayDim
+                val marginNdcX = ((marginPx / displayW.toFloat()) * 2f).coerceIn(0f, 0.5f)
+                val marginNdcY = ((marginPx / displayH.toFloat()) * 2f).coerceIn(0f, 0.5f)
+
+                val (bgAnchorX, bgAnchorY, ovAnchorX, ovAnchorY) = when (position) {
+                    "bottomRight" -> Quad(1f - marginNdcX, -1f + marginNdcY, 1f, -1f)
+                    "topLeft" -> Quad(-1f + marginNdcX, 1f - marginNdcY, -1f, 1f)
+                    "topRight" -> Quad(1f - marginNdcX, 1f - marginNdcY, 1f, 1f)
+                    else -> Quad(-1f + marginNdcX, -1f + marginNdcY, -1f, -1f) // bottomLeft (default)
+                }
+
+                val overlaySettings = StaticOverlaySettings.Builder()
+                    .setBackgroundFrameAnchor(bgAnchorX, bgAnchorY)
+                    .setOverlayFrameAnchor(ovAnchorX, ovAnchorY)
+                    .setScale(finalScale, finalScale)
+                    .setAlphaScale(1.0f)
                     .build()
 
-                val transformer = Transformer.Builder(applicationContext)
-                    .addListener(object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            transformerRef?.let { activeTransformers.remove(it) }
-                            if (!watermarkBitmap.isRecycled) {
-                                watermarkBitmap.recycle()
-                            }
+                // Ensure parent directory exists and handle in-place overwrite safely via temp output file
+                val outputParent = finalOutputFile.parentFile
+                outputParent?.mkdirs()
+                val needsTempSwap = try {
+                    inputFile.canonicalPath == finalOutputFile.canonicalPath
+                } catch (_: Exception) {
+                    inputFile.absolutePath == finalOutputFile.absolutePath
+                }
+                val workOutputFile = if (needsTempSwap) {
+                    File(outputParent, "${finalOutputFile.nameWithoutExtension}_wm_tmp_${System.nanoTime()}.mp4")
+                } else {
+                    finalOutputFile
+                }
 
-                            var finalSuccess = true
-                            var swapError: String? = null
-                            if (needsTempSwap) {
-                                try {
-                                    if (finalOutputFile.exists()) finalOutputFile.delete()
-                                    if (!workOutputFile.renameTo(finalOutputFile)) {
-                                        workOutputFile.copyTo(finalOutputFile, overwrite = true)
-                                        workOutputFile.delete()
-                                    }
-                                } catch (e: Exception) {
-                                    finalSuccess = false
-                                    swapError = e.message ?: "Failed to finalize output video"
-                                    workOutputFile.delete()
-                                }
-                            }
+                val job = PendingBurnJob(
+                    inputFile = inputFile,
+                    finalOutputFile = finalOutputFile,
+                    workOutputFile = workOutputFile,
+                    needsTempSwap = needsTempSwap,
+                    bitmap = watermarkBitmap,
+                    overlaySettings = overlaySettings,
+                    result = result,
+                    replied = replied
+                )
 
-                            if (replied.compareAndSet(false, true)) {
-                                if (finalSuccess && finalOutputFile.exists() && finalOutputFile.length() > 0L) {
-                                    result.success(finalOutputFile.absolutePath)
-                                } else {
-                                    result.error(
-                                        "EXPORT_EMPTY",
-                                        swapError ?: "Exported video file is missing or empty.",
-                                        null
-                                    )
+                mainHandler.post {
+                    if (isActivityDestroyed || isDestroyed || isFinishing) {
+                        if (!watermarkBitmap.isRecycled) {
+                            watermarkBitmap.recycle()
+                        }
+                        if (replied.compareAndSet(false, true)) {
+                            result.error("CANCELLED", "Activity destroyed before watermark export started.", null)
+                        }
+                        return@post
+                    }
+                    burnJobQueue.addLast(job)
+                    startNextBurnJobIfIdle()
+                }
+            }
+        } catch (_: Exception) {
+            replyErrorOnMain("BURN_INIT_ERROR", "Unable to schedule video watermark burn-in.")
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun startNextBurnJobIfIdle() {
+        if (activeBurnJob != null || isActivityDestroyed || isDestroyed || isFinishing) return
+        val job = if (burnJobQueue.isEmpty()) null else burnJobQueue.removeFirst()
+        if (job == null) return
+
+        var transformerRef: Transformer? = null
+        try {
+            if (job.workOutputFile.exists()) {
+                job.workOutputFile.delete()
+            }
+
+            val bitmapOverlay = BitmapOverlay.createStaticBitmapOverlay(job.bitmap, job.overlaySettings)
+            val overlayEffect = OverlayEffect(listOf<TextureOverlay>(bitmapOverlay))
+            val effects = Effects(
+                /* audioProcessors = */ emptyList(),
+                /* videoEffects = */ listOf(overlayEffect)
+            )
+            val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(job.inputFile)))
+                .setEffects(effects)
+                .build()
+
+            val transformer = Transformer.Builder(applicationContext)
+                .setLooper(Looper.getMainLooper())
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (activeBurnJob?.transformer === transformerRef) {
+                            activeBurnJob = null
+                        }
+                        if (!job.bitmap.isRecycled) {
+                            job.bitmap.recycle()
+                        }
+
+                        var finalSuccess = true
+                        var swapError: String? = null
+                        if (job.needsTempSwap) {
+                            try {
+                                if (job.finalOutputFile.exists()) job.finalOutputFile.delete()
+                                if (!job.workOutputFile.renameTo(job.finalOutputFile)) {
+                                    job.workOutputFile.copyTo(job.finalOutputFile, overwrite = true)
+                                    job.workOutputFile.delete()
                                 }
+                            } catch (e: Exception) {
+                                finalSuccess = false
+                                swapError = e.message ?: "Failed to finalize output video"
+                                job.workOutputFile.delete()
                             }
                         }
 
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException
-                        ) {
-                            transformerRef?.let { activeTransformers.remove(it) }
-                            if (!watermarkBitmap.isRecycled) {
-                                watermarkBitmap.recycle()
-                            }
-                            if (workOutputFile.exists()) {
-                                workOutputFile.delete()
-                            }
-                            if (replied.compareAndSet(false, true)) {
-                                result.error(
-                                    "TRANSFORMER_ERROR",
-                                    exportException.message ?: "Video watermark export failed",
-                                    exportException.errorCodeName
+                        if (job.replied.compareAndSet(false, true)) {
+                            if (finalSuccess && job.finalOutputFile.exists() && job.finalOutputFile.length() > 0L) {
+                                job.result.success(job.finalOutputFile.absolutePath)
+                            } else {
+                                job.result.error(
+                                    "EXPORT_EMPTY",
+                                    swapError ?: "Exported video file is missing or empty.",
+                                    null
                                 )
                             }
                         }
-                    })
-                    .build()
+                        startNextBurnJobIfIdle()
+                    }
 
-                transformerRef = transformer
-                activeTransformers.add(transformer)
-                transformer.start(editedMediaItem, workOutputFile.absolutePath)
-            } catch (e: Exception) {
-                transformerRef?.let { activeTransformers.remove(it) }
-                if (!watermarkBitmap.isRecycled) {
-                    watermarkBitmap.recycle()
-                }
-                if (workOutputFile.exists()) {
-                    workOutputFile.delete()
-                }
-                if (replied.compareAndSet(false, true)) {
-                    result.error("BURN_INIT_ERROR", e.message ?: "Failed to start video watermark burn-in", null)
-                }
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        if (activeBurnJob?.transformer === transformerRef) {
+                            activeBurnJob = null
+                        }
+                        if (!job.bitmap.isRecycled) {
+                            job.bitmap.recycle()
+                        }
+                        if (job.workOutputFile.exists()) {
+                            job.workOutputFile.delete()
+                        }
+                        if (job.replied.compareAndSet(false, true)) {
+                            job.result.error(
+                                "TRANSFORMER_ERROR",
+                                exportException.message ?: "Video watermark export failed",
+                                exportException.errorCodeName
+                            )
+                        }
+                        startNextBurnJobIfIdle()
+                    }
+                })
+                .build()
+
+            transformerRef = transformer
+            activeBurnJob = ActiveBurnJob(
+                transformer = transformer,
+                bitmap = job.bitmap,
+                workOutputFile = job.workOutputFile,
+                result = job.result,
+                replied = job.replied
+            )
+            transformer.start(editedMediaItem, job.workOutputFile.absolutePath)
+        } catch (e: Exception) {
+            if (activeBurnJob?.transformer === transformerRef) {
+                activeBurnJob = null
             }
+            if (!job.bitmap.isRecycled) {
+                job.bitmap.recycle()
+            }
+            if (job.workOutputFile.exists()) {
+                job.workOutputFile.delete()
+            }
+            if (job.replied.compareAndSet(false, true)) {
+                job.result.error("BURN_INIT_ERROR", e.message ?: "Failed to start video watermark burn-in", null)
+            }
+            startNextBurnJobIfIdle()
         }
     }
 
     @OptIn(UnstableApi::class)
     private fun cancelAllTransformers() {
-        val snapshot = activeTransformers.toList()
-        activeTransformers.clear()
-        for (transformer in snapshot) {
+        while (burnJobQueue.isNotEmpty()) {
+            val pending = burnJobQueue.removeFirst()
+            if (!pending.bitmap.isRecycled) {
+                pending.bitmap.recycle()
+            }
+            if (pending.replied.compareAndSet(false, true)) {
+                pending.result.error("CANCELLED", "Video watermark export cancelled on teardown.", null)
+            }
+        }
+
+        val current = activeBurnJob
+        activeBurnJob = null
+        if (current != null) {
             try {
-                transformer.cancel()
+                current.transformer.cancel()
             } catch (_: Exception) {
                 // Ignore cancellation exceptions during teardown
+            }
+            if (!current.bitmap.isRecycled) {
+                current.bitmap.recycle()
+            }
+            if (current.workOutputFile.exists()) {
+                current.workOutputFile.delete()
+            }
+            if (current.replied.compareAndSet(false, true)) {
+                current.result.error("CANCELLED", "Video watermark export cancelled on teardown.", null)
             }
         }
     }
@@ -711,12 +878,13 @@ class MainActivity : FlutterActivity() {
                 ?.toIntOrNull() ?: 1080
             val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 ?.toIntOrNull() ?: 1920
-            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            val rawRotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                 ?.toIntOrNull() ?: 0
+            val normRotation = ((rawRotation % 360) + 360) % 360
 
             val safeW = if (rawW > 0) rawW else 1080
             val safeH = if (rawH > 0) rawH else 1920
-            if (rotation == 90 || rotation == 270) {
+            if (normRotation == 90 || normRotation == 270) {
                 Pair(safeH, safeW)
             } else {
                 Pair(safeW, safeH)
@@ -744,6 +912,7 @@ class MainActivity : FlutterActivity() {
     @RequiresApi(Build.VERSION_CODES.N)
     @SuppressLint("MissingPermission")
     private fun startGnssListenerApi24() {
+        val targetSink = gnssSink ?: return
         if (applicationContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -822,8 +991,8 @@ class MainActivity : FlutterActivity() {
                 )
 
                 mainHandler.post {
-                    if (gnssCallback === this) {
-                        gnssSink?.success(payload)
+                    if (gnssCallback === this && gnssSink === targetSink) {
+                        targetSink.success(payload)
                     }
                 }
             }
@@ -847,13 +1016,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun stopGnssListener() {
+    private fun pauseGnssListener() {
         val cb = gnssCallback
         gnssCallback = null
-        gnssSink = null
         if (cb != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopGnssListenerApi24(cb)
         }
+    }
+
+    private fun stopGnssListener() {
+        pauseGnssListener()
+        gnssSink = null
     }
 
     @RequiresApi(Build.VERSION_CODES.N)
@@ -871,6 +1044,7 @@ class MainActivity : FlutterActivity() {
     // =========================================================================
 
     private fun startLevelListener() {
+        val targetSink = levelSink ?: return
         val sm = getOrCreateSensorManager() ?: return
         val gravitySensor = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
         val fallbackAccel = if (gravitySensor == null) {
@@ -886,6 +1060,7 @@ class MainActivity : FlutterActivity() {
             private var gx = 0.0
             private var gy = 0.0
             private var gz = 0.0
+            private var activeCardinalDeg: Double? = null
             private var lastStableRoll = 0.0
             private var lastEmittedRoll: Double? = null
             private var lastEmittedPitch: Double? = null
@@ -914,13 +1089,20 @@ class MainActivity : FlutterActivity() {
                 val xyNorm = hypot(gx, gy)
                 val rawDeviationRoll = if (xyNorm >= LEVEL_FLAT_XY_THRESHOLD) {
                     // atan2(gx, gy) is 0 deg upright, +/-90 deg landscape, +/-180 deg inverted.
-                    // Report deviation from nearest 90 deg cardinal in [-45.0, +45.0] so the
-                    // horizon spirit level works seamlessly upright AND sideways.
+                    // Track the active 90 deg cardinal with +/-7 deg hysteresis (switch only > 52 deg)
+                    // so hand jitter at 45 deg never flips roll between +45 deg and -45 deg.
                     val rawRollDeg = Math.toDegrees(atan2(gx, gy))
-                    val nearestCardinal = round(rawRollDeg / 90.0) * 90.0
-                    var dev = rawRollDeg - nearestCardinal
-                    if (dev > 45.0) dev -= 90.0
-                    if (dev < -45.0) dev += 90.0
+                    var cardinal = activeCardinalDeg
+                    if (cardinal == null) {
+                        cardinal = round(rawRollDeg / 90.0) * 90.0
+                        activeCardinalDeg = cardinal
+                    }
+                    var dev = normalizeSignedAngle180(rawRollDeg - cardinal)
+                    if (abs(dev) > LEVEL_CARDINAL_SWITCH_DEG) {
+                        cardinal = round(rawRollDeg / 90.0) * 90.0
+                        activeCardinalDeg = cardinal
+                        dev = normalizeSignedAngle180(rawRollDeg - cardinal)
+                    }
                     dev.coerceIn(-45.0, 45.0).also { lastStableRoll = it }
                 } else {
                     lastStableRoll
@@ -950,8 +1132,8 @@ class MainActivity : FlutterActivity() {
                         "pitch" to pitchDeg
                     )
                     mainHandler.post {
-                        if (levelListener === this) {
-                            levelSink?.success(payload)
+                        if (levelListener === this && levelSink === targetSink) {
+                            targetSink.success(payload)
                         }
                     }
                 }
@@ -970,10 +1152,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun stopLevelListener() {
+    private fun normalizeSignedAngle180(deg: Double): Double {
+        var d = ((deg % 360.0) + 360.0) % 360.0
+        if (d > 180.0) d -= 360.0
+        return d
+    }
+
+    private fun pauseLevelListener() {
         val listener = levelListener
         levelListener = null
-        levelSink = null
         if (listener != null) {
             try {
                 sensorManager?.unregisterListener(listener)
@@ -983,11 +1170,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun stopLevelListener() {
+        pauseLevelListener()
+        levelSink = null
+    }
+
     // =========================================================================
     // 6. Real Hardware Barometer & Ambient Temperature Stream (~0.5 Hz)
     // =========================================================================
 
     private fun startEnvListener() {
+        val targetSink = envSink ?: return
         val sm = getOrCreateSensorManager() ?: return
         val pressureSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
         val tempSensor = sm.getDefaultSensor(Sensor.TYPE_AMBIENT_TEMPERATURE)
@@ -1037,8 +1230,8 @@ class MainActivity : FlutterActivity() {
                         put("temperatureC", latestTemperatureC)
                     }
                     mainHandler.post {
-                        if (envListener === this) {
-                            envSink?.success(payload)
+                        if (envListener === this && envSink === targetSink) {
+                            targetSink.success(payload)
                         }
                     }
                 }
@@ -1058,14 +1251,13 @@ class MainActivity : FlutterActivity() {
                 sm.registerListener(listener, tempSensor, SensorManager.SENSOR_DELAY_NORMAL)
             }
         } catch (_: Exception) {
-            stopEnvListener()
+            pauseEnvListener()
         }
     }
 
-    private fun stopEnvListener() {
+    private fun pauseEnvListener() {
         val listener = envListener
         envListener = null
-        envSink = null
         if (listener != null) {
             try {
                 sensorManager?.unregisterListener(listener)
@@ -1073,6 +1265,11 @@ class MainActivity : FlutterActivity() {
                 // Ignore teardown exceptions
             }
         }
+    }
+
+    private fun stopEnvListener() {
+        pauseEnvListener()
+        envSink = null
     }
 
     // =========================================================================
@@ -1140,4 +1337,23 @@ class MainActivity : FlutterActivity() {
     }
 
     private data class Quad(val a: Float, val b: Float, val c: Float, val d: Float)
+
+    private data class PendingBurnJob(
+        val inputFile: File,
+        val finalOutputFile: File,
+        val workOutputFile: File,
+        val needsTempSwap: Boolean,
+        val bitmap: Bitmap,
+        val overlaySettings: StaticOverlaySettings,
+        val result: MethodChannel.Result,
+        val replied: AtomicBoolean
+    )
+
+    private data class ActiveBurnJob(
+        val transformer: Transformer,
+        val bitmap: Bitmap,
+        val workOutputFile: File,
+        val result: MethodChannel.Result,
+        val replied: AtomicBoolean
+    )
 }

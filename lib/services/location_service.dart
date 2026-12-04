@@ -368,8 +368,9 @@ class LocationService {
 
   /// Stop the native compass stream to conserve sensor power if needed.
   void stopCompass() {
-    _compassSubscription?.cancel();
+    final sub = _compassSubscription;
     _compassSubscription = null;
+    sub?.cancel();
   }
 
   /// Lazily and safely subscribe to native Android GNSS satellite skyplot channel.
@@ -455,8 +456,9 @@ class LocationService {
 
   /// Stop native Android GNSS satellite monitoring.
   void stopGnssMonitoring() {
-    _gnssSubscription?.cancel();
+    final sub = _gnssSubscription;
     _gnssSubscription = null;
+    sub?.cancel();
   }
 
   /// Lazily and safely subscribe to native Android horizon spirit level channel.
@@ -505,8 +507,9 @@ class LocationService {
 
   /// Stop native Android horizon spirit level monitoring.
   void stopLevelMonitoring() {
-    _levelSubscription?.cancel();
+    final sub = _levelSubscription;
     _levelSubscription = null;
+    sub?.cancel();
   }
 
   /// Lazily and safely subscribe to native Android barometer/thermometer channel.
@@ -559,8 +562,9 @@ class LocationService {
 
   /// Stop native Android barometer & temperature monitoring.
   void stopEnvironmentMonitoring() {
-    _envSubscription?.cancel();
+    final sub = _envSubscription;
     _envSubscription = null;
+    sub?.cancel();
   }
 
   /// Allows unit tests to inject a deterministic compass heading without
@@ -615,9 +619,16 @@ class LocationService {
       final addrLng = prefs.getDouble(_keyCachedAddrLng);
       final addr = prefs.getString(_keyCachedAddress);
 
-      if (_currentPosition == null && lat != null && lng != null) {
-        final alt = prefs.getDouble(_keyCachedAlt) ?? 0.0;
-        final acc = prefs.getDouble(_keyCachedAcc) ?? 0.0;
+      if (_currentPosition == null &&
+          lat != null &&
+          lng != null &&
+          lat.isFinite &&
+          lng.isFinite &&
+          (lat != 0.0 || lng != 0.0)) {
+        final rawAlt = prefs.getDouble(_keyCachedAlt) ?? 0.0;
+        final rawAcc = prefs.getDouble(_keyCachedAcc) ?? 0.0;
+        final alt = rawAlt.isFinite ? rawAlt : 0.0;
+        final acc = (rawAcc.isFinite && rawAcc >= 0) ? rawAcc : 0.0;
         final tsMillis = prefs.getInt(_keyCachedTs);
         final ts = tsMillis != null
             ? DateTime.fromMillisecondsSinceEpoch(tsMillis)
@@ -776,12 +787,15 @@ class LocationService {
     }
 
     // Load OS last-known position on startup for fast initial coordinates
-    // while waiting for a fresh live GPS lock.
-    Geolocator.getLastKnownPosition().then((last) {
-      if (last != null && (_currentPosition == null || _isUsingCachedLocation)) {
-        _applyPosition(last, isLive: false);
-      }
-    }).catchError((_) {});
+    // while waiting for a fresh live GPS lock (unsupported on Web).
+    if (!kIsWeb) {
+      Geolocator.getLastKnownPosition().then((last) {
+        if (last != null &&
+            (_currentPosition == null || _isUsingCachedLocation)) {
+          _applyPosition(last, isLive: false);
+        }
+      }).catchError((_) {});
+    }
 
     // Also fetch fresh current position with high accuracy
     getCurrentPosition();
@@ -901,60 +915,62 @@ class LocationService {
     }
 
     try {
-      final geocoding = Geocoding();
-      final placemarks = await geocoding
-          .placemarkFromCoordinates(latitude, longitude)
-          .timeout(const Duration(milliseconds: 2500));
+      if (!kIsWeb) {
+        final geocoding = Geocoding();
+        final placemarks = await geocoding
+            .placemarkFromCoordinates(latitude, longitude)
+            .timeout(const Duration(milliseconds: 2500));
 
-      if (placemarks.isNotEmpty) {
-        final p = placemarks.first;
-        final parts = <String>[];
+        if (placemarks.isNotEmpty) {
+          final p = placemarks.first;
+          final parts = <String>[];
 
-        void addUniquePart(String? raw) {
-          if (raw == null) return;
-          final trimmed = raw.trim();
-          if (trimmed.isEmpty || trimmed.contains('+')) return;
+          void addUniquePart(String? raw) {
+            if (raw == null) return;
+            final trimmed = raw.trim();
+            if (trimmed.isEmpty || trimmed.contains('+')) return;
 
-          final tokens = trimmed
-              .split(',')
-              .map((s) => s.trim())
-              .where((s) => s.isNotEmpty && !s.contains('+'));
+            final tokens = trimmed
+                .split(',')
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty && !s.contains('+'));
 
-          for (final token in tokens) {
-            final lower = token.toLowerCase();
-            final isDuplicate = parts.any((existing) {
-              final exLower = existing.toLowerCase();
-              if (exLower == lower) return true;
-              // Guard against tiny numeric house numbers (< 3 chars) suppressing ward names
-              if (lower.length >= 3 && exLower.contains(lower)) return true;
-              if (exLower.length >= 3 && lower.contains(exLower)) return true;
-              return false;
-            });
-            if (!isDuplicate) {
-              parts.add(token);
+            for (final token in tokens) {
+              final lower = token.toLowerCase();
+              final isDuplicate = parts.any((existing) {
+                final exLower = existing.toLowerCase();
+                if (exLower == lower) return true;
+                // Guard against tiny numeric house numbers (< 3 chars) suppressing ward names
+                if (lower.length >= 3 && exLower.contains(lower)) return true;
+                if (exLower.length >= 3 && lower.contains(exLower)) return true;
+                return false;
+              });
+              if (!isDuplicate) {
+                parts.add(token);
+              }
             }
           }
-        }
 
-        // Build clean hierarchical Vietnamese address without repetitive tokens
-        addUniquePart(p.street);
-        addUniquePart(p.thoroughfare);
-        addUniquePart(p.subLocality);
-        addUniquePart(p.locality);
-        addUniquePart(p.subAdministrativeArea);
-        addUniquePart(p.administrativeArea);
-        addUniquePart(p.country);
+          // Build clean hierarchical Vietnamese address without repetitive tokens
+          addUniquePart(p.street);
+          addUniquePart(p.thoroughfare);
+          addUniquePart(p.subLocality);
+          addUniquePart(p.locality);
+          addUniquePart(p.subAdministrativeArea);
+          addUniquePart(p.administrativeArea);
+          addUniquePart(p.country);
 
-        if (parts.isNotEmpty) {
-          final formatted = parts.join(', ');
-          _currentAddress = formatted;
-          _currentAddressLat = latitude;
-          _currentAddressLng = longitude;
-          if (!_addressController.isClosed) {
-            _addressController.add(formatted);
+          if (parts.isNotEmpty) {
+            final formatted = parts.join(', ');
+            _currentAddress = formatted;
+            _currentAddressLat = latitude;
+            _currentAddressLng = longitude;
+            if (!_addressController.isClosed) {
+              _addressController.add(formatted);
+            }
+            _saveCachedAddress(latitude, longitude, formatted);
+            return formatted;
           }
-          _saveCachedAddress(latitude, longitude, formatted);
-          return formatted;
         }
       }
     } catch (e) {
@@ -1038,6 +1054,7 @@ class LocationService {
         timeout,
         onTimeout: () async {
           gotLiveFix = false;
+          if (kIsWeb) return null;
           try {
             return await Geolocator.getLastKnownPosition();
           } catch (_) {
@@ -1057,8 +1074,9 @@ class LocationService {
     }
   }
 
-  /// Open system location settings safely (no-op on unsupported platforms).
+  /// Open system location settings safely (no-op on Web/unsupported platforms).
   Future<bool> openLocationSettings() async {
+    if (kIsWeb) return false;
     try {
       return await Geolocator.openLocationSettings();
     } catch (_) {
@@ -1066,8 +1084,9 @@ class LocationService {
     }
   }
 
-  /// Open app permission settings safely (no-op on unsupported platforms).
+  /// Open app permission settings safely (no-op on Web/unsupported platforms).
   Future<bool> openAppSettings() async {
+    if (kIsWeb) return false;
     try {
       return await Geolocator.openAppSettings();
     } catch (_) {
@@ -1264,24 +1283,16 @@ class LocationService {
   }
 
   static String _formatSingleDms(double value, String posDir, String negDir) {
-    final dir = value >= 0 ? posDir : negDir;
-    final absVal = value.abs();
-    int deg = absVal.floor();
-    final remMin = (absVal - deg) * 60.0;
-    int min = remMin.floor();
-    double sec = (remMin - min) * 60.0;
-    // Handle rounding carry (e.g. 59.96" -> 60.0")
-    if (sec >= 59.95) {
-      sec = 0.0;
-      min += 1;
-      if (min >= 60) {
-        min = 0;
-        deg += 1;
-      }
-    }
+    final totalTenths = (value.abs() * 36000.0).round();
+    final dir = (totalTenths == 0 || value >= 0) ? posDir : negDir;
+    final deg = totalTenths ~/ 36000;
+    final rem = totalTenths % 36000;
+    final min = rem ~/ 600;
+    final tenths = rem % 600;
+    final secWhole = (tenths ~/ 10).toString().padLeft(2, '0');
+    final secFrac = (tenths % 10).toString();
     final minStr = min.toString().padLeft(2, '0');
-    final secStr = sec.toStringAsFixed(1).padLeft(4, '0');
-    return '$deg°$minStr\'$secStr"$dir';
+    return '$deg°$minStr\'$secWhole.$secFrac"$dir';
   }
 
   /// Authentic WGS84 Transverse Mercator UTM conversion.

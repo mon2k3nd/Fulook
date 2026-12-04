@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/gallery_screen.dart';
@@ -13,6 +14,7 @@ import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/fulook_watermark_widget.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -288,6 +290,191 @@ void main() {
       await tester.tap(find.text('Bản đồ Offline'));
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Chưa có điểm GPS trên bản đồ'), findsOneWidget);
+    });
+
+    testWidgets('FulookWatermarkWidget handles tight 220px maxWidth with 115% scale, 12h+seconds, and all-off empty state',
+        (tester) async {
+      _setViewport(tester, const Size(320, 568));
+      final pos = _hanoiPosition();
+
+      for (int style = 0; style <= 4; style++) {
+        final tightSettings = SettingsModel(
+          watermarkStyle: style,
+          use24HourFormat: false,
+          showSeconds: true,
+          showWeekday: true,
+          fontScalePercent: 115.0,
+          coordinateFormat: CoordinateFormat.utm,
+          showHash: true,
+          showProject: true,
+          projectName: 'Dự án Nghiệm thu Cầu Giấy Giai đoạn 2026',
+          showInspector: true,
+          inspectorName: 'KS. Nguyễn Văn An',
+          showSensorData: true,
+          showCustomNote: true,
+          customNote: 'Ghi chú dài kiểm tra xuống dòng an toàn tại hiện trường',
+          stampBgOpacity: 0.35,
+        );
+
+        await _pumpAndCheckNoOverflow(
+          tester,
+          Scaffold(
+            body: Center(
+              child: FulookWatermarkWidget(
+                settings: tightSettings,
+                timestamp: DateTime(2026, 12, 3, 21, 30, 5),
+                position: pos,
+                address: '353 Đường Cầu Giấy, Phường Dịch Vọng, Quận Cầu Giấy, Hà Nội',
+                compassHeading: 135.0,
+                shortHash: 'SHA256:BA7816BF...15AD',
+                maxWidth: 220.0,
+              ),
+            ),
+          ),
+        );
+      }
+
+      // All content toggles disabled -> renders zero-size SizedBox.shrink()
+      const allOff = SettingsModel(
+        showAppName: false,
+        showDateTime: false,
+        showCoordinates: false,
+        showAltitude: false,
+        showAddress: false,
+        showHeading: false,
+        showAccuracy: false,
+        showCustomNote: false,
+        showHash: false,
+        showProject: false,
+        showInspector: false,
+        showSensorData: false,
+      );
+      await _pumpAndCheckNoOverflow(
+        tester,
+        Scaffold(
+          body: Center(
+            child: FulookWatermarkWidget(
+              settings: allOff,
+              timestamp: DateTime(2026, 12, 3, 21, 30, 5),
+              maxWidth: 220.0,
+            ),
+          ),
+        ),
+      );
+    });
+
+    testWidgets('GalleryScreen Offline Map handles co-located pins (span == 0) & long project filter without overflow',
+        (tester) async {
+      final tempDir = await Directory.systemTemp.createTemp('fulook_map_ui_');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (MethodCall methodCall) async {
+          if (methodCall.method == 'getApplicationDocumentsDirectory') {
+            return tempDir.path;
+          }
+          return null;
+        },
+      );
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      const longProject = 'DuAnNghiemThuTramBienAp2026LongName';
+      await SettingsController.instance.updateSettings(
+        projectName: longProject,
+      );
+
+      final imgData = img.Image(width: 64, height: 48);
+      img.fill(imgData, color: img.ColorRgba8(30, 120, 200, 255));
+      final jpgBytes = Uint8List.fromList(img.encodeJpg(imgData));
+
+      // Save 3 photos at the EXACT same coordinate (latSpan == 0, lngSpan == 0)
+      for (int i = 0; i < 3; i++) {
+        final rawFile = File('${tempDir.path}/pin_$i.jpg');
+        await rawFile.writeAsBytes(jpgBytes);
+        await StorageService.instance.savePhoto(
+          rawFile,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 4, 10, i, 0),
+            latitude: 21.0361,
+            longitude: 105.7908,
+            address: '353 Cầu Giấy, Hà Nội',
+            projectName: longProject,
+            burnedIn: true,
+          ),
+        );
+      }
+
+      for (final vp in [const Size(320, 568), const Size(858, 396)]) {
+        _setViewport(tester, vp);
+        await _pumpAndCheckNoOverflow(tester, const GalleryScreen());
+        await tester.tap(find.text('Bản đồ Offline'));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('Chưa có điểm GPS trên bản đồ'), findsNothing);
+      }
+
+      // Switch back to Ảnh and verify long project filter (>18 chars) still matches all 3 photos
+      _setViewport(tester, const Size(396, 858));
+      await _pumpAndCheckNoOverflow(tester, const GalleryScreen());
+      final projectChip = find.textContaining('DuAnNghiemThuTra');
+      expect(projectChip, findsOneWidget);
+      await tester.tap(projectChip);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Không có ảnh trong dự án hiện tại'), findsNothing);
+    });
+
+    testWidgets('OfflineReportModal renders video-only breakdown cleanly without overflow',
+        (tester) async {
+      _setViewport(tester, const Size(320, 568));
+      final sampleMeta = MediaMetadata(
+        timestamp: DateTime(2026, 12, 4, 11, 0, 0),
+        latitude: 21.0361,
+        longitude: 105.7908,
+        address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+        sha256Hash:
+            'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD',
+      );
+      await _pumpAndCheckNoOverflow(
+        tester,
+        OfflineReportModal(
+          projectName: 'NT-CG26 • Nghiệm thu Cầu Giấy',
+          inspectorName: 'KS. Minh',
+          items: [
+            ReportEvidenceItem(
+              file: File('sample_missing_clip.mp4'),
+              metadata: sampleMeta,
+              isVideo: true,
+            ),
+          ],
+        ),
+      );
+      expect(find.textContaining('1 video'), findsWidgets);
+      expect(find.textContaining('ảnh chứng cứ'), findsNothing);
+    });
+
+    testWidgets('StampStudioScreen survives simulated soft keyboard without overflow in portrait and landscape',
+        (tester) async {
+      for (final vp in [const Size(320, 568), const Size(858, 396)]) {
+        _setViewport(tester, vp);
+        await _pumpAndCheckNoOverflow(
+          tester,
+          MediaQuery(
+            data: MediaQueryData(
+              size: vp,
+              viewInsets: const EdgeInsets.only(bottom: 240),
+            ),
+            child: const StampStudioScreen(),
+          ),
+        );
+      }
     });
   });
 }

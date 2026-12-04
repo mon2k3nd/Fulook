@@ -175,6 +175,37 @@ void main() {
       final restored = SettingsModel.fromJson(json);
       expect(restored.aspectRatio, CameraAspectRatio.ratio16_9);
     });
+
+    test('copyWith and load sanitize NaN/Infinity and corrupted SharedPreferences types', () async {
+      const base = SettingsModel(fontScalePercent: 105.0, stampBgOpacity: 0.25);
+      final sanitized = base.copyWith(
+        fontScalePercent: double.nan,
+        stampBgOpacity: double.infinity,
+      );
+      expect(sanitized.fontScalePercent, 105.0);
+      expect(sanitized.stampBgOpacity, 0.25);
+
+      final negInf = base.copyWith(
+        fontScalePercent: double.negativeInfinity,
+        stampBgOpacity: -0.5,
+      );
+      expect(negInf.fontScalePercent, 105.0);
+      expect(negInf.stampBgOpacity, 0.0);
+
+      SharedPreferences.setMockInitialValues({
+        'fulook_show_app_name': 'corrupted_string_instead_of_bool',
+        'fulook_watermark_style': 'invalid_int',
+        'fulook_font_scale_percent': double.nan,
+        'fulook_project_name': 'DA-AUDIT • Cầu Giấy',
+        'fulook_save_original': false,
+      });
+      final loaded = await SettingsModel.load();
+      expect(loaded.showAppName, isTrue);
+      expect(loaded.watermarkStyle, 0);
+      expect(loaded.fontScalePercent, 100.0);
+      expect(loaded.projectName, 'DA-AUDIT • Cầu Giấy');
+      expect(loaded.saveOriginal, isFalse);
+    });
   });
 
   group('LocationService Formatter, Compass & Altitude Tests', () {
@@ -329,6 +360,81 @@ void main() {
       expect(
         LocationService.lookupOfflineVietnamProvince(48.8566, 2.3522),
         isNull,
+      );
+    });
+
+    test('DMS and UTM handle edge cases (0/-0, IEEE-754 60" rounding, Southern, Norway/Svalbard, polar, non-finite)', () {
+      // Non-finite coords
+      expect(
+        LocationService.formatCoordinatesFromLatLngWithFormat(
+          double.nan,
+          105.7908,
+          CoordinateFormat.dms,
+        ),
+        'Chưa có tín hiệu GPS',
+      );
+      expect(
+        LocationService.formatCoordinatesFromLatLngWithFormat(
+          21.0361,
+          double.infinity,
+          CoordinateFormat.utm,
+        ),
+        'Chưa có tín hiệu GPS',
+      );
+
+      // -0.0 must stay N / E and never emit 60.0"
+      final zeroDms = LocationService.formatCoordinatesFromLatLngWithFormat(
+        -0.0,
+        -0.0,
+        CoordinateFormat.dms,
+      );
+      expect(zeroDms, '0°00\'00.0"N, 0°00\'00.0"E');
+
+      // Near boundary rounding (21.999999° rounds up cleanly to 22°00'00.0"N, never 60.0")
+      final boundaryDms = LocationService.formatCoordinatesFromLatLngWithFormat(
+        21.999999,
+        -105.999999,
+        CoordinateFormat.dms,
+      );
+      expect(boundaryDms, isNot(contains('60.0"')));
+      expect(boundaryDms, isNot(contains('60\'')));
+      expect(boundaryDms, '22°00\'00.0"N, 106°00\'00.0"W');
+
+      // Southern hemisphere UTM (Sydney: band H, northing includes +10,000,000m)
+      final sydneyUtm = LocationService.formatCoordinatesFromLatLngWithFormat(
+        -33.8688,
+        151.2093,
+        CoordinateFormat.utm,
+      );
+      expect(sydneyUtm, startsWith('56H '));
+      expect(sydneyUtm, contains('N (UTM)'));
+
+      // Norway Zone 32 exception (Bergen) and Svalbard Zone 33 exception
+      expect(
+        LocationService.formatCoordinatesFromLatLngWithFormat(
+          60.3913,
+          5.3221,
+          CoordinateFormat.utm,
+        ),
+        startsWith('32V '),
+      );
+      expect(
+        LocationService.formatCoordinatesFromLatLngWithFormat(
+          78.2232,
+          15.6267,
+          CoordinateFormat.utm,
+        ),
+        startsWith('33X '),
+      );
+
+      // Polar zones (>84°N or <-80°S) fall back safely to DEC
+      expect(
+        LocationService.formatCoordinatesFromLatLngWithFormat(
+          85.0,
+          10.0,
+          CoordinateFormat.utm,
+        ),
+        '85.0000° N, 10.0000° E',
       );
     });
   });
@@ -717,10 +823,18 @@ void main() {
 
         final stampedTemp = File('${tempDir.path}/stamped.jpg');
         final rawTemp = File('${tempDir.path}/raw.jpg');
-        final testImg = img.Image(width: 120, height: 90);
-        img.fill(testImg, color: img.ColorRgba8(10, 80, 160, 255));
-        await stampedTemp.writeAsBytes(img.encodeJpg(testImg));
-        await rawTemp.writeAsBytes(img.encodeJpg(testImg));
+        final stampedImg = img.Image(width: 120, height: 90);
+        img.fill(stampedImg, color: img.ColorRgba8(10, 80, 160, 255));
+        final rawImg = img.Image(width: 120, height: 90);
+        img.fill(rawImg, color: img.ColorRgba8(200, 40, 20, 255));
+        final stampedBytes = Uint8List.fromList(img.encodeJpg(stampedImg));
+        final rawBytes = Uint8List.fromList(img.encodeJpg(rawImg));
+        await stampedTemp.writeAsBytes(stampedBytes);
+        await rawTemp.writeAsBytes(rawBytes);
+
+        final expectedStampedSha = StorageService.computeSha256Hex(stampedBytes);
+        final expectedRawSha = StorageService.computeSha256Hex(rawBytes);
+        expect(expectedStampedSha, isNot(equals(expectedRawSha)));
 
         final capturedAt = DateTime(2026, 12, 3, 21, 5, 30);
         final meta = MediaMetadata(
@@ -749,12 +863,25 @@ void main() {
         expect(await saved.exists(), isTrue);
         final loaded = await StorageService.instance.loadMediaMetadata(saved);
         expect(loaded, isNotNull);
-        expect(loaded!.sha256Hash, isNotNull);
+        expect(loaded!.sha256Hash, expectedStampedSha);
         expect(loaded.originalPath, isNotNull);
         expect(loaded.originalPath!, contains('Originals'));
-        expect(await File(loaded.originalPath!).exists(), isTrue);
+        final originalFile = File(loaded.originalPath!);
+        expect(await originalFile.exists(), isTrue);
+        // Verify saveOriginal preserved exact unwatermarked bytes separately from stamped photo
+        expect(
+          StorageService.computeSha256Hex(await originalFile.readAsBytes()),
+          expectedRawSha,
+        );
 
-        // getSavedPhotos must return ONLY stamped FUL_ file and NOT Originals/
+        // Place 0-byte corrupt file, .tmp, .part, and hidden file in Fulook/
+        final fulookDir = saved.parent;
+        await File('${fulookDir.path}/corrupt_zero.jpg').writeAsBytes(const []);
+        await File('${fulookDir.path}/incomplete.jpg.tmp').writeAsString('tmp');
+        await File('${fulookDir.path}/partial.mp4.part').writeAsString('part');
+        await File('${fulookDir.path}/.hidden.jpg').writeAsBytes(stampedBytes);
+
+        // getSavedPhotos must return ONLY non-empty stamped FUL_ file and NOT Originals/, 0-byte, .tmp, .part, or hidden files
         final galleryFiles = await StorageService.instance.getSavedPhotos();
         expect(galleryFiles.length, 1);
         expect(galleryFiles.first.path, saved.path);
@@ -820,6 +947,49 @@ void main() {
       expect(pdfText, contains('xref\n'));
       expect(pdfText, contains('startxref\n'));
       expect(pdfText.trimRight().endsWith('%%EOF'), isTrue);
+
+      // Exact PDF 1.4 20-byte xref entry format & byte-offset validation
+      final xrefIdx = pdfText.indexOf('xref\n');
+      final trailerIdx = pdfText.indexOf('trailer\n');
+      expect(xrefIdx, greaterThan(0));
+      expect(trailerIdx, greaterThan(xrefIdx));
+
+      final xrefSection = pdfText.substring(xrefIdx, trailerIdx);
+      final xrefLines = xrefSection.split('\n');
+      // xref, "0 9", 9 entries (1 free + 8 objects = 2 + 2*3), trailing ""
+      expect(xrefLines[0], 'xref');
+      expect(xrefLines[1], '0 9');
+      expect(xrefLines[2], '0000000000 65535 f ');
+      expect(utf8.encode('${xrefLines[2]}\n').length, 20);
+
+      for (int objId = 1; objId <= 8; objId++) {
+        final entry = xrefLines[2 + objId];
+        // Every PDF 1.4 xref line MUST be exactly 20 bytes including '\n'
+        expect(utf8.encode('$entry\n').length, 20, reason: 'obj $objId xref line');
+        expect(
+          RegExp(r'^\d{10} 00000 n $').hasMatch(entry),
+          isTrue,
+          reason: 'obj $objId format: "$entry"',
+        );
+        final byteOffset = int.parse(entry.substring(0, 10));
+        final expectedHeader = ascii.encode('$objId 0 obj\n');
+        expect(
+          pdfBytes.sublist(byteOffset, byteOffset + expectedHeader.length),
+          equals(expectedHeader),
+          reason: 'obj $objId byte offset mismatch',
+        );
+      }
+
+      final startxrefMatch = RegExp(r'startxref\n(\d+)\n%%EOF').firstMatch(pdfText);
+      expect(startxrefMatch, isNotNull);
+      expect(int.parse(startxrefMatch!.group(1)!), xrefIdx);
+    });
+
+    test('buildPdf14Document throws ArgumentError on empty pages', () {
+      expect(
+        () => OfflinePdfService.buildPdf14Document(const []),
+        throwsArgumentError,
+      );
     });
   });
 }

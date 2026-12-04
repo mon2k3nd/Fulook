@@ -246,6 +246,16 @@ class SettingsModel {
   static const String _keyShutterSound = 'fulook_shutter_sound';
   static const String _keyOfflineMode = 'fulook_offline_mode';
 
+  static double _clampFiniteDouble(
+    double? value,
+    double fallback,
+    double min,
+    double max,
+  ) {
+    final v = (value != null && value.isFinite) ? value : fallback;
+    return v.clamp(min, max).toDouble();
+  }
+
   SettingsModel copyWith({
     bool? showAppName,
     String? appName,
@@ -309,10 +319,18 @@ class SettingsModel {
       projectName: projectName ?? this.projectName,
       showInspector: showInspector ?? this.showInspector,
       inspectorName: inspectorName ?? this.inspectorName,
-      fontScalePercent:
-          (fontScalePercent ?? this.fontScalePercent).clamp(85.0, 115.0).toDouble(),
-      stampBgOpacity:
-          (stampBgOpacity ?? this.stampBgOpacity).clamp(0.0, 0.65).toDouble(),
+      fontScalePercent: _clampFiniteDouble(
+        fontScalePercent,
+        this.fontScalePercent,
+        85.0,
+        115.0,
+      ),
+      stampBgOpacity: _clampFiniteDouble(
+        stampBgOpacity,
+        this.stampBgOpacity,
+        0.0,
+        0.65,
+      ),
       accentBarColorValue: accentBarColorValue ?? this.accentBarColorValue,
       shadowStyle: shadowStyle ?? this.shadowStyle,
       showLevel: showLevel ?? this.showLevel,
@@ -458,73 +476,104 @@ class SettingsModel {
   static Future<SettingsModel> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final posString = prefs.getString(_keyWatermarkPosition);
+
+      bool readBool(String key, bool fallback) {
+        final raw = prefs.get(key);
+        return raw is bool ? raw : fallback;
+      }
+
+      String readString(String key, String fallback) {
+        final raw = prefs.get(key);
+        return raw is String ? raw : fallback;
+      }
+
+      int readInt(String key, int fallback, {int? min, int? max}) {
+        final raw = prefs.get(key);
+        int result = raw is num ? raw.toInt() : fallback;
+        if (min != null && result < min) result = min;
+        if (max != null && result > max) result = max;
+        return result;
+      }
+
+      double readDouble(
+        String key,
+        double fallback, {
+        required double min,
+        required double max,
+      }) {
+        final raw = prefs.get(key);
+        return _clampFiniteDouble(
+          raw is num ? raw.toDouble() : null,
+          fallback,
+          min,
+          max,
+        );
+      }
+
+      final posString = readString(_keyWatermarkPosition, '');
       final position = WatermarkPosition.values.firstWhere(
         (e) => e.name == posString,
         orElse: () => WatermarkPosition.bottomLeft,
       );
-      final ratioString = prefs.getString(_keyAspectRatio);
+      final ratioString = readString(_keyAspectRatio, '');
       final ratio = CameraAspectRatio.values.firstWhere(
         (e) => e.name == ratioString,
         orElse: () => CameraAspectRatio.ratio4_3,
       );
-      final themeString = prefs.getString(_keyThemeMode);
+      final themeString = readString(_keyThemeMode, '');
       final theme = FulookThemeMode.values.firstWhere(
         (e) => e.name == themeString,
         orElse: () => FulookThemeMode.soft,
       );
-      final coordFormatString = prefs.getString(_keyCoordinateFormat);
+      final coordFormatString = readString(_keyCoordinateFormat, '');
       final coordFormat = CoordinateFormat.values.firstWhere(
         (e) => e.name == coordFormatString,
         orElse: () => CoordinateFormat.dec,
       );
-      final shadowString = prefs.getString(_keyShadowStyle);
+      final shadowString = readString(_keyShadowStyle, '');
       final shadow = WatermarkShadowStyle.values.firstWhere(
         (e) => e.name == shadowString,
         orElse: () => WatermarkShadowStyle.soft,
       );
 
       return SettingsModel(
-        showAppName: prefs.getBool(_keyShowAppName) ?? true,
-        appName: prefs.getString(_keyAppName) ?? 'FULOOK',
-        showDateTime: prefs.getBool(_keyShowDateTime) ?? true,
-        showCoordinates: prefs.getBool(_keyShowCoordinates) ?? true,
-        showAltitude: prefs.getBool(_keyShowAltitude) ?? true,
-        showAddress: prefs.getBool(_keyShowAddress) ?? true,
-        showHeading: prefs.getBool(_keyShowHeading) ?? true,
-        showAccuracy: prefs.getBool(_keyShowAccuracy) ?? true,
-        showGrid: prefs.getBool(_keyShowGrid) ?? false,
-        timerSeconds: (prefs.getInt(_keyTimerSeconds) ?? 0).clamp(0, 60),
-        showCustomNote: prefs.getBool(_keyShowCustomNote) ?? false,
-        customNote: prefs.getString(_keyCustomNote) ?? '',
+        showAppName: readBool(_keyShowAppName, true),
+        appName: readString(_keyAppName, 'FULOOK'),
+        showDateTime: readBool(_keyShowDateTime, true),
+        showCoordinates: readBool(_keyShowCoordinates, true),
+        showAltitude: readBool(_keyShowAltitude, true),
+        showAddress: readBool(_keyShowAddress, true),
+        showHeading: readBool(_keyShowHeading, true),
+        showAccuracy: readBool(_keyShowAccuracy, true),
+        showGrid: readBool(_keyShowGrid, false),
+        timerSeconds: readInt(_keyTimerSeconds, 0, min: 0, max: 60),
+        showCustomNote: readBool(_keyShowCustomNote, false),
+        customNote: readString(_keyCustomNote, ''),
         watermarkPosition: position,
         aspectRatio: ratio,
         themeMode: theme,
-        watermarkStyle: (prefs.getInt(_keyWatermarkStyle) ?? 0).clamp(0, 4),
-        use24HourFormat: prefs.getBool(_keyUse24HourFormat) ?? true,
-        showSeconds: prefs.getBool(_keyShowSeconds) ?? false,
-        showWeekday: prefs.getBool(_keyShowWeekday) ?? true,
+        watermarkStyle: readInt(_keyWatermarkStyle, 0, min: 0, max: 4),
+        use24HourFormat: readBool(_keyUse24HourFormat, true),
+        showSeconds: readBool(_keyShowSeconds, false),
+        showWeekday: readBool(_keyShowWeekday, true),
         coordinateFormat: coordFormat,
-        showHash: prefs.getBool(_keyShowHash) ?? true,
-        showSensorData: prefs.getBool(_keyShowSensorData) ?? false,
-        showProject: prefs.getBool(_keyShowProject) ?? true,
-        projectName: prefs.getString(_keyProjectName) ??
-            'NT-CG26 • Nghiệm thu Cầu Giấy',
-        showInspector: prefs.getBool(_keyShowInspector) ?? false,
-        inspectorName: prefs.getString(_keyInspectorName) ?? '',
-        fontScalePercent: (prefs.getDouble(_keyFontScalePercent) ?? 100.0)
-            .clamp(85.0, 115.0)
-            .toDouble(),
-        stampBgOpacity: (prefs.getDouble(_keyStampBgOpacity) ?? 0.0)
-            .clamp(0.0, 0.65)
-            .toDouble(),
-        accentBarColorValue:
-            prefs.getInt(_keyAccentBarColorValue) ?? 0xFF38BDF8,
+        showHash: readBool(_keyShowHash, true),
+        showSensorData: readBool(_keyShowSensorData, false),
+        showProject: readBool(_keyShowProject, true),
+        projectName:
+            readString(_keyProjectName, 'NT-CG26 • Nghiệm thu Cầu Giấy'),
+        showInspector: readBool(_keyShowInspector, false),
+        inspectorName: readString(_keyInspectorName, ''),
+        fontScalePercent:
+            readDouble(_keyFontScalePercent, 100.0, min: 85.0, max: 115.0),
+        stampBgOpacity:
+            readDouble(_keyStampBgOpacity, 0.0, min: 0.0, max: 0.65),
+        accentBarColorValue: readInt(_keyAccentBarColorValue, 0xFF38BDF8),
         shadowStyle: shadow,
-        showLevel: prefs.getBool(_keyShowLevel) ?? true,
-        saveOriginal: prefs.getBool(_keySaveOriginal) ?? true,
-        shutterSound: prefs.getBool(_keyShutterSound) ?? true,
-        offlineMode: prefs.getBool(_keyOfflineMode) ?? true,
+        showLevel: readBool(_keyShowLevel, true),
+        saveOriginal: readBool(_keySaveOriginal, true),
+        shutterSound: readBool(_keyShutterSound, true),
+        offlineMode: readBool(_keyOfflineMode, true),
       );
     } catch (e) {
       debugPrint('SettingsModel.load error (using defaults): $e');

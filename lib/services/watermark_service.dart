@@ -197,6 +197,9 @@ class WatermarkService {
     EnvironmentData? env,
     String? shortHash,
   }) async {
+    if (kIsWeb) {
+      throw UnsupportedError('applyWatermark(File) is unsupported on Web; use applyWatermarkToBytes.');
+    }
     final rawFile = File(imagePath);
     final bytes = await rawFile.readAsBytes();
     final stampedBytes = await applyWatermarkToBytes(
@@ -257,15 +260,22 @@ class WatermarkService {
     String? shortHash,
   }) async {
     final cleanHash = shortHash?.trim() ?? '';
-    final bool hasAnyCoreContent = settings.showAppName ||
+    final cleanBrand = settings.appName.trim().toUpperCase();
+    final cleanProject = settings.projectName.trim();
+    final cleanInspector = settings.inspectorName.trim();
+    final cleanAddress = address?.trim() ?? '';
+    final cleanNote = settings.customNote.trim();
+
+    final bool hasAnyCoreContent = (settings.showAppName && cleanBrand.isNotEmpty) ||
         settings.showDateTime ||
         settings.showCoordinates ||
         settings.showAltitude ||
         settings.showAccuracy ||
         settings.showHeading ||
-        settings.showAddress ||
-        settings.showCustomNote ||
-        settings.showInspector ||
+        (settings.showAddress && cleanAddress.isNotEmpty) ||
+        (settings.showCustomNote && cleanNote.isNotEmpty) ||
+        (settings.showProject && cleanProject.isNotEmpty) ||
+        (settings.showInspector && cleanInspector.isNotEmpty) ||
         settings.showSensorData ||
         (settings.showHash && cleanHash.isNotEmpty);
 
@@ -313,25 +323,20 @@ class WatermarkService {
       return tp;
     }
 
-    // Reserve Style 4 mini-map width if active
+    // Reserve Style 4 mini-map width if active without overflowing innerMaxW
     final double miniMapSize = styleIndex == 4 ? 64.0 * s : 0.0;
     final double miniMapGap = styleIndex == 4 ? 10.0 * s : 0.0;
     final double textColumnMaxW = styleIndex == 4
-        ? math.max(80.0, innerMaxW - miniMapSize - miniMapGap)
+        ? math.max(40.0, innerMaxW - miniMapSize - miniMapGap)
         : innerMaxW;
 
     // Collect vertical blocks for the text column (drawn right or left of mini-map)
     final colBlocks = <({double height, double width, void Function(Canvas, double x, double y, double colW) paint})>[];
 
-    final cleanBrand = settings.appName.trim().toUpperCase();
     final showBrand = settings.showAppName && cleanBrand.isNotEmpty;
-    final cleanProject = settings.projectName.trim();
     final showProject = settings.showProject && cleanProject.isNotEmpty;
-    final cleanInspector = settings.inspectorName.trim();
     final showInspector = settings.showInspector && cleanInspector.isNotEmpty;
-    final cleanAddress = address?.trim() ?? '';
     final showAddress = settings.showAddress && cleanAddress.isNotEmpty;
-    final cleanNote = settings.customNote.trim();
     final showNote = settings.showCustomNote && cleanNote.isNotEmpty;
     final showHashRow = settings.showHash && cleanHash.isNotEmpty;
 
@@ -563,15 +568,14 @@ class WatermarkService {
               shadows: shadows,
             ),
           ),
-          maxW: textColumnMaxW,
+          maxW: double.infinity,
           align: TextAlign.left,
+          maxLines: 1,
         );
 
         final barW = 2.5 * s;
         final barH = (styleIndex == 2 ? 24.0 : (styleIndex == 3 ? 26.0 : 30.0)) * fs;
         final gap = (styleIndex == 0 ? 10.0 : (styleIndex == 3 ? 9.0 : 8.0)) * s;
-        final double rightColMaxW =
-            math.max(40.0, textColumnMaxW - clockTp.width - barW - gap * 2);
 
         TextPainter metaTp;
         if (styleIndex == 2) {
@@ -615,7 +619,7 @@ class WatermarkService {
                 ),
               ],
             ),
-            maxW: rightColMaxW,
+            maxW: double.infinity,
           );
         } else {
           final dateStr = FulookWatermarkFormatter.formatEditorialDate(now);
@@ -653,12 +657,16 @@ class WatermarkService {
                   ),
               ],
             ),
-            maxW: rightColMaxW,
+            maxW: double.infinity,
           );
         }
 
-        final rowW = clockTp.width + gap + barW + gap + metaTp.width;
-        final rowH = math.max(clockTp.height, math.max(barH, metaTp.height));
+        final rawRowW = clockTp.width + gap + barW + gap + metaTp.width;
+        final rawRowH = math.max(clockTp.height, math.max(barH, metaTp.height));
+        final double rowScale =
+            rawRowW > textColumnMaxW ? (textColumnMaxW / rawRowW) : 1.0;
+        final rowW = rawRowW * rowScale;
+        final rowH = rawRowH * rowScale;
         final bool mirrorRow = isRightAligned && styleIndex == 0;
 
         colBlocks.add((
@@ -666,35 +674,37 @@ class WatermarkService {
           width: rowW,
           paint: (Canvas canvas, double x, double y, double colW) {
             final startX = isRightAligned ? (x + colW - rowW) : x;
+            canvas.save();
+            canvas.translate(startX, y);
+            if (rowScale < 1.0) {
+              canvas.scale(rowScale);
+            }
             if (mirrorRow) {
-              metaTp.paint(canvas, Offset(startX, y + (rowH - metaTp.height) / 2.0));
-              final bx = startX + metaTp.width + gap;
-              canvas.drawRRect(
-                RRect.fromRectAndRadius(
-                  Rect.fromLTWH(bx, y + (rowH - barH) / 2.0, barW, barH),
-                  Radius.circular(2.0 * s),
-                ),
-                Paint()..color = accentColor,
+              metaTp.paint(canvas, Offset(0, (rawRowH - metaTp.height) / 2.0));
+              final bx = metaTp.width + gap;
+              final barRect = RRect.fromRectAndRadius(
+                Rect.fromLTWH(bx, (rawRowH - barH) / 2.0, barW, barH),
+                Radius.circular(2.0 * s),
               );
+              canvas.drawRRect(barRect, Paint()..color = accentColor);
               clockTp.paint(
                 canvas,
-                Offset(bx + barW + gap, y + (rowH - clockTp.height) / 2.0),
+                Offset(bx + barW + gap, (rawRowH - clockTp.height) / 2.0),
               );
             } else {
-              clockTp.paint(canvas, Offset(startX, y + (rowH - clockTp.height) / 2.0));
-              final bx = startX + clockTp.width + gap;
-              canvas.drawRRect(
-                RRect.fromRectAndRadius(
-                  Rect.fromLTWH(bx, y + (rowH - barH) / 2.0, barW, barH),
-                  Radius.circular(2.0 * s),
-                ),
-                Paint()..color = accentColor,
+              clockTp.paint(canvas, Offset(0, (rawRowH - clockTp.height) / 2.0));
+              final bx = clockTp.width + gap;
+              final barRect = RRect.fromRectAndRadius(
+                Rect.fromLTWH(bx, (rawRowH - barH) / 2.0, barW, barH),
+                Radius.circular(2.0 * s),
               );
+              canvas.drawRRect(barRect, Paint()..color = accentColor);
               metaTp.paint(
                 canvas,
-                Offset(bx + barW + gap, y + (rowH - metaTp.height) / 2.0),
+                Offset(bx + barW + gap, (rawRowH - metaTp.height) / 2.0),
               );
             }
+            canvas.restore();
           },
         ));
       } else {
@@ -750,10 +760,17 @@ class WatermarkService {
       env: env,
     );
 
-    void addTextBlock(String text, TextStyle style) {
+    void addTextBlock(
+      String text,
+      TextStyle style, {
+      int? maxLines,
+      String? ellipsis,
+    }) {
       final tp = makePainter(
         TextSpan(text: text, style: style),
         maxW: textColumnMaxW,
+        maxLines: maxLines,
+        ellipsis: ellipsis,
       );
       colBlocks.add((
         height: tp.height,
@@ -778,6 +795,8 @@ class WatermarkService {
             height: 1.32,
             shadows: shadows,
           ),
+          maxLines: 3,
+          ellipsis: '…',
         );
       }
       if (showAddress) {
@@ -790,6 +809,8 @@ class WatermarkService {
             height: 1.3,
             shadows: shadows,
           ),
+          maxLines: 3,
+          ellipsis: '…',
         );
       }
     } else {
@@ -803,6 +824,8 @@ class WatermarkService {
             height: 1.3,
             shadows: shadows,
           ),
+          maxLines: 3,
+          ellipsis: '…',
         );
       }
       if (telemetryItems.isNotEmpty) {
@@ -815,6 +838,8 @@ class WatermarkService {
             height: 1.3,
             shadows: shadows,
           ),
+          maxLines: 3,
+          ellipsis: '…',
         );
       }
     }
@@ -832,6 +857,8 @@ class WatermarkService {
           fontWeight: FontWeight.w500,
           shadows: shadows,
         ),
+        maxLines: 1,
+        ellipsis: '…',
       );
     } else if (styleIndex != 3 && showInspector) {
       addTextBlock(
@@ -843,6 +870,8 @@ class WatermarkService {
           fontWeight: FontWeight.w500,
           shadows: shadows,
         ),
+        maxLines: 1,
+        ellipsis: '…',
       );
     } else if (styleIndex == 3 && !settings.showDateTime && showInspector) {
       addTextBlock(
@@ -853,6 +882,8 @@ class WatermarkService {
           fontWeight: FontWeight.w600,
           shadows: shadows,
         ),
+        maxLines: 1,
+        ellipsis: '…',
       );
     }
 
@@ -867,6 +898,8 @@ class WatermarkService {
           height: 1.3,
           shadows: shadows,
         ),
+        maxLines: 2,
+        ellipsis: '…',
       );
     }
 
@@ -976,8 +1009,10 @@ class WatermarkService {
     }
 
     final shadowBlurMax = shadows.isNotEmpty
-        ? shadows.map((sh) => sh.blurRadius + sh.offset.distance).reduce(math.max)
-        : 4.0;
+        ? shadows
+            .map((sh) => sh.blurRadius * 2.5 + sh.offset.distance)
+            .reduce(math.max)
+        : 6.0;
 
     return _PreparedWatermark(
       painters,
@@ -990,7 +1025,7 @@ class WatermarkService {
       bgOpacity: bgOpacity,
       totalWidth: contentW + padX * 2,
       totalHeight: contentH + padY * 2,
-      shadowPad: shadowBlurMax + 4.0,
+      shadowPad: shadowBlurMax + 6.0,
     );
   }
 

@@ -47,6 +47,17 @@ class _FulookAppState extends State<FulookApp> {
   void initState() {
     super.initState();
     _syncSystemUi(SettingsController.instance.settings.themeMode);
+    SettingsController.instance.addListener(_onSettingsChanged);
+  }
+
+  @override
+  void dispose() {
+    SettingsController.instance.removeListener(_onSettingsChanged);
+    super.dispose();
+  }
+
+  void _onSettingsChanged() {
+    _syncSystemUi(SettingsController.instance.settings.themeMode);
   }
 
   void _syncSystemUi(FulookThemeMode mode) {
@@ -62,8 +73,6 @@ class _FulookAppState extends State<FulookApp> {
       builder: (context, _) {
         final settings = SettingsController.instance.settings;
         final mode = settings.themeMode;
-        _syncSystemUi(mode);
-
         final themeData = buildFulookTheme(mode);
 
         return MaterialApp(
