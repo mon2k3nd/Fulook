@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/offline_pdf_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
+import 'package:fulook/theme/fulook_theme.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -62,24 +65,52 @@ void main() {
       expect(settings.showCustomNote, isFalse);
       expect(settings.customNote, '');
       expect(settings.watermarkPosition, WatermarkPosition.bottomLeft);
+      expect(settings.themeMode, FulookThemeMode.soft);
+      expect(settings.watermarkStyle, 0);
+      expect(settings.use24HourFormat, isTrue);
+      expect(settings.showSeconds, isFalse);
+      expect(settings.showWeekday, isTrue);
+      expect(settings.coordinateFormat, CoordinateFormat.dec);
+      expect(settings.showHash, isTrue);
+      expect(settings.showSensorData, isFalse);
+      expect(settings.showProject, isTrue);
+      expect(settings.projectName, 'NT-CG26 • Nghiệm thu Cầu Giấy');
+      expect(settings.showInspector, isFalse);
+      expect(settings.inspectorName, '');
+      expect(settings.fontScalePercent, 100.0);
+      expect(settings.stampBgOpacity, 0.0);
+      expect(settings.accentBarColorValue, 0xFF38BDF8);
+      expect(settings.shadowStyle, WatermarkShadowStyle.soft);
+      expect(settings.showLevel, isTrue);
+      expect(settings.saveOriginal, isTrue);
+      expect(settings.shutterSound, isTrue);
+      expect(settings.offlineMode, isTrue);
     });
 
-    test('copyWith works correctly and clamps timerSeconds', () {
+    test('copyWith works correctly and clamps timerSeconds and style bounds', () {
       const settings = SettingsModel();
       final updated = settings.copyWith(
         appName: 'TEST',
         showAltitude: false,
         timerSeconds: 999,
         watermarkPosition: WatermarkPosition.topRight,
+        themeMode: FulookThemeMode.dark,
+        watermarkStyle: 99,
+        fontScalePercent: 200.0,
+        stampBgOpacity: 1.5,
       );
       expect(updated.appName, 'TEST');
       expect(updated.showAltitude, isFalse);
       expect(updated.timerSeconds, 60);
       expect(updated.watermarkPosition, WatermarkPosition.topRight);
       expect(updated.showAppName, isTrue);
+      expect(updated.themeMode, FulookThemeMode.dark);
+      expect(updated.watermarkStyle, 4);
+      expect(updated.fontScalePercent, 115.0);
+      expect(updated.stampBgOpacity, 0.65);
     });
 
-    test('serialization roundtrip', () {
+    test('serialization roundtrip preserves all legacy and Pro fields', () {
       const settings = SettingsModel(
         showAppName: true,
         appName: 'EXPEDITION',
@@ -87,6 +118,27 @@ void main() {
         showCoordinates: true,
         showAltitude: false,
         watermarkPosition: WatermarkPosition.bottomRight,
+        aspectRatio: CameraAspectRatio.ratio16_9,
+        themeMode: FulookThemeMode.white,
+        watermarkStyle: 4,
+        use24HourFormat: false,
+        showSeconds: true,
+        showWeekday: false,
+        coordinateFormat: CoordinateFormat.utm,
+        showHash: false,
+        showSensorData: true,
+        showProject: true,
+        projectName: 'DA-09 • Trạm biến áp',
+        showInspector: true,
+        inspectorName: 'KS. Minh',
+        fontScalePercent: 110.0,
+        stampBgOpacity: 0.45,
+        accentBarColorValue: 0xFF10B981,
+        shadowStyle: WatermarkShadowStyle.crisp,
+        showLevel: false,
+        saveOriginal: false,
+        shutterSound: false,
+        offlineMode: true,
       );
       final jsonStr = settings.toJson();
       final restored = SettingsModel.fromJson(jsonStr);
@@ -235,6 +287,72 @@ void main() {
       final noisyIndoor = _makePosition(altitude: -40.0, altitudeAccuracy: 75.0);
       expect(LocationService.effectiveAltitude(noisyIndoor), isNull);
     });
+
+    test('DEC / DMS / UTM coordinate math formats Hanoi (21.0361, 105.7908) as Zone 48Q', () {
+      final dec = LocationService.formatCoordinatesFromLatLngWithFormat(
+        21.0361,
+        105.7908,
+        CoordinateFormat.dec,
+      );
+      expect(dec, '21.0361° N, 105.7908° E');
+
+      final dms = LocationService.formatCoordinatesFromLatLngWithFormat(
+        21.0361,
+        105.7908,
+        CoordinateFormat.dms,
+      );
+      expect(dms, contains('21°02\''));
+      expect(dms, contains('105°47\''));
+      expect(dms, contains('N'));
+      expect(dms, contains('E'));
+
+      final utm = LocationService.formatCoordinatesFromLatLngWithFormat(
+        21.0361,
+        105.7908,
+        CoordinateFormat.utm,
+      );
+      expect(utm, startsWith('48Q '));
+      expect(utm, contains('E '));
+      expect(utm, contains('N (UTM)'));
+    });
+
+    test('offline Vietnam 63-province DB resolves Hanoi and rejects out-of-region coords', () {
+      expect(LocationService.offlineVietnamProvinceCount, 63);
+      expect(
+        LocationService.lookupOfflineVietnamProvince(21.0361, 105.7908),
+        'Hà Nội, Việt Nam (Offline)',
+      );
+      expect(
+        LocationService.lookupOfflineVietnamProvince(10.7769, 106.7009),
+        'TP. Hồ Chí Minh, Việt Nam (Offline)',
+      );
+      expect(
+        LocationService.lookupOfflineVietnamProvince(48.8566, 2.3522),
+        isNull,
+      );
+    });
+  });
+
+  group('Pure-Dart FIPS 180-4 SHA-256 Tests', () {
+    test('matches official NIST SHA-256 vectors for empty string and "abc"', () {
+      final emptyHash = StorageService.computeSha256Hex(Uint8List(0));
+      expect(
+        emptyHash,
+        'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855',
+      );
+
+      final abcBytes = Uint8List.fromList(utf8.encode('abc'));
+      final abcHash = StorageService.computeSha256Hex(abcBytes);
+      expect(
+        abcHash,
+        'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD',
+      );
+
+      expect(
+        StorageService.shortSha256(abcHash),
+        'SHA256:BA7816BF...15AD',
+      );
+    });
   });
 
   group('WatermarkService Tests', () {
@@ -374,6 +492,64 @@ void main() {
       );
       expect(emptyOverlay, isNull);
     });
+
+    test('renders all 5 watermark styles (0..4) with glass opacity, UTM, sensor data & SHA-256', () async {
+      final rawJpeg = createSyntheticJpeg(width: 900, height: 675);
+      final service = WatermarkService.instance;
+      const gnss = GnssSnapshot(
+        usedCount: 14,
+        totalCount: 22,
+        satellites: [
+          GnssSatellite(
+            constellation: 'gps',
+            azimuth: 45,
+            elevation: 62,
+            cn0: 38,
+            usedInFix: true,
+          ),
+        ],
+      );
+      const env = EnvironmentData(temperatureC: 26.4, pressureHpa: 1012.0);
+
+      for (int style = 0; style <= 4; style++) {
+        final settings = SettingsModel(
+          watermarkStyle: style,
+          coordinateFormat: style == 2 ? CoordinateFormat.utm : CoordinateFormat.dec,
+          showHash: true,
+          showSensorData: true,
+          showProject: true,
+          projectName: 'NT-CG26 • Nghiệm thu Cầu Giấy',
+          showInspector: true,
+          inspectorName: 'KS. Minh',
+          showCustomNote: true,
+          customNote: 'Kiểm tra style $style',
+          fontScalePercent: 105.0,
+          stampBgOpacity: style == 3 ? 0.35 : 0.0,
+          accentBarColorValue: SettingsModel.accentPaletteValues[style],
+          shadowStyle: style.isEven
+              ? WatermarkShadowStyle.soft
+              : WatermarkShadowStyle.crisp,
+        );
+
+        final stampedBytes = await service.applyWatermarkToBytes(
+          imageBytes: rawJpeg,
+          settings: settings,
+          position: _makePosition(),
+          address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+          compassHeading: 135.0,
+          timestamp: DateTime(2026, 12, 3, 20, 37, 4),
+          gnss: gnss,
+          env: env,
+          shortHash: 'SHA256:BA7816BF...15AD',
+        );
+
+        expect(stampedBytes, isNotEmpty, reason: 'Empty output for style $style');
+        final decoded = img.decodeImage(stampedBytes);
+        expect(decoded, isNotNull, reason: 'Undecodable for style $style');
+        expect(decoded!.width, 900);
+        expect(decoded.height, 675);
+      }
+    });
   });
 
   group('VideoMetadata & StorageService Tests', () {
@@ -484,9 +660,12 @@ void main() {
         expect(saved.path, contains('VID_'));
         expect(saved.path.endsWith('.mp4'), isTrue);
 
-        // Verify sidecar load matches recorded metadata 1:1
+        // Verify sidecar load matches recorded metadata + populated real SHA-256
         final loadedMeta = await StorageService.instance.loadVideoMetadata(saved);
-        expect(loadedMeta, equals(meta));
+        expect(loadedMeta, isNotNull);
+        expect(loadedMeta!.sha256Hash, isNotNull);
+        expect(loadedMeta.sha256Hash!.length, 64);
+        expect(loadedMeta, equals(meta.copyWith(sha256Hash: loadedMeta.sha256Hash)));
 
         // Verify getSavedPhotos returns the video and strictly excludes .meta.json
         final list = await StorageService.instance.getSavedPhotos();
@@ -520,6 +699,127 @@ void main() {
           await tempDir.delete(recursive: true);
         }
       }
+    });
+
+    test('savePhoto, verifyMediaIntegrity, updateMediaNote (locked fields), and Originals exclusion', () async {
+      final tempDir = await Directory.systemTemp.createTemp('fulook_photo_test_');
+      try {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'getApplicationDocumentsDirectory') {
+              return tempDir.path;
+            }
+            return null;
+          },
+        );
+
+        final stampedTemp = File('${tempDir.path}/stamped.jpg');
+        final rawTemp = File('${tempDir.path}/raw.jpg');
+        final testImg = img.Image(width: 120, height: 90);
+        img.fill(testImg, color: img.ColorRgba8(10, 80, 160, 255));
+        await stampedTemp.writeAsBytes(img.encodeJpg(testImg));
+        await rawTemp.writeAsBytes(img.encodeJpg(testImg));
+
+        final capturedAt = DateTime(2026, 12, 3, 21, 5, 30);
+        final meta = MediaMetadata(
+          timestamp: capturedAt,
+          latitude: 21.0361,
+          longitude: 105.7908,
+          altitude: 12.4,
+          accuracy: 4.5,
+          heading: 180.0,
+          address: '353 Cầu Giấy, Hà Nội, Việt Nam',
+          projectName: 'NT-CG26 • Nghiệm thu Cầu Giấy',
+          inspectorName: 'KS. An',
+          zoomLevel: 2.0,
+          aspectRatio: '4:3',
+          watermarkStyle: 3,
+          coordinateFormat: 'utm',
+          burnedIn: true,
+        );
+
+        final saved = await StorageService.instance.savePhoto(
+          stampedTemp,
+          metadata: meta,
+          originalRawFile: rawTemp,
+        );
+
+        expect(await saved.exists(), isTrue);
+        final loaded = await StorageService.instance.loadMediaMetadata(saved);
+        expect(loaded, isNotNull);
+        expect(loaded!.sha256Hash, isNotNull);
+        expect(loaded.originalPath, isNotNull);
+        expect(loaded.originalPath!, contains('Originals'));
+        expect(await File(loaded.originalPath!).exists(), isTrue);
+
+        // getSavedPhotos must return ONLY stamped FUL_ file and NOT Originals/
+        final galleryFiles = await StorageService.instance.getSavedPhotos();
+        expect(galleryFiles.length, 1);
+        expect(galleryFiles.first.path, saved.path);
+
+        // verifyMediaIntegrity -> verified
+        final verified = await StorageService.instance.verifyMediaIntegrity(saved);
+        expect(verified.state, IntegrityState.verified);
+        expect(verified.storedHash, loaded.sha256Hash);
+        expect(verified.computedHash, loaded.sha256Hash);
+
+        // updateMediaNote updates ONLY note while keeping timestamp/GPS/address/hash locked
+        final noted = await StorageService.instance.updateMediaNote(
+          saved,
+          'Đã nghiệm thu cọc C12',
+        );
+        expect(noted, isNotNull);
+        expect(noted!.customNote, 'Đã nghiệm thu cọc C12');
+        expect(noted.showCustomNote, isTrue);
+        expect(noted.timestamp, capturedAt);
+        expect(noted.latitude, 21.0361);
+        expect(noted.longitude, 105.7908);
+        expect(noted.address, '353 Cầu Giấy, Hà Nội, Việt Nam');
+        expect(noted.sha256Hash, loaded.sha256Hash);
+
+        // Tampering photo bytes triggers IntegrityState.tampered
+        await saved.writeAsBytes([1, 2, 3, 4, 5], flush: true);
+        final tampered = await StorageService.instance.verifyMediaIntegrity(saved);
+        expect(tampered.state, IntegrityState.tampered);
+        expect(tampered.computedHash, isNot(equals(tampered.storedHash)));
+
+        final stats = await StorageService.instance.getLocalStorageStats();
+        expect(stats.photoCount, 1);
+        expect(stats.totalBytes, greaterThan(0));
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+  });
+
+  group('OfflinePdfService Tests', () {
+    test('buildPdf14Document creates valid PDF 1.4 container with xref and %%EOF', () {
+      final pageImg = img.Image(width: 120, height: 170);
+      img.fill(pageImg, color: img.ColorRgba8(247, 250, 253, 255));
+      final jpgBytes = Uint8List.fromList(img.encodeJpg(pageImg, quality: 85));
+
+      final pdfBytes = OfflinePdfService.buildPdf14Document([
+        (jpegBytes: jpgBytes, width: 120, height: 170),
+        (jpegBytes: jpgBytes, width: 120, height: 170),
+      ]);
+
+      final pdfText = latin1.decode(pdfBytes);
+      expect(pdfText.startsWith('%PDF-1.4\n'), isTrue);
+      expect(pdfText, contains('/Type /Catalog'));
+      expect(pdfText, contains('/Count 2'));
+      expect(pdfText, contains('/Filter /DCTDecode'));
+      expect(pdfText, contains('xref\n'));
+      expect(pdfText, contains('startxref\n'));
+      expect(pdfText.trimRight().endsWith('%%EOF'), isTrue);
     });
   });
 }

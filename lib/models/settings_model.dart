@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../theme/fulook_theme.dart';
 
 /// Supported positions for the on-photo watermark overlay.
 enum WatermarkPosition {
@@ -58,9 +59,81 @@ enum CameraAspectRatio {
   }
 }
 
-/// Offline settings model storing user watermark and camera preferences.
+/// Supported GPS coordinate display formats.
+enum CoordinateFormat {
+  dec,
+  dms,
+  utm;
+
+  String get tag {
+    switch (this) {
+      case CoordinateFormat.dec:
+        return 'DEC';
+      case CoordinateFormat.dms:
+        return 'DMS';
+      case CoordinateFormat.utm:
+        return 'UTM';
+    }
+  }
+
+  String get displayName {
+    switch (this) {
+      case CoordinateFormat.dec:
+        return 'Thập phân (DEC)';
+      case CoordinateFormat.dms:
+        return 'Độ Phút Giây (DMS)';
+      case CoordinateFormat.utm:
+        return 'Lưới chiếu (UTM)';
+    }
+  }
+
+  CoordinateFormat get next {
+    switch (this) {
+      case CoordinateFormat.dec:
+        return CoordinateFormat.dms;
+      case CoordinateFormat.dms:
+        return CoordinateFormat.utm;
+      case CoordinateFormat.utm:
+        return CoordinateFormat.dec;
+    }
+  }
+}
+
+/// Text shadow contrast style for watermark rendering.
+enum WatermarkShadowStyle {
+  soft,
+  crisp;
+
+  String get displayName {
+    switch (this) {
+      case WatermarkShadowStyle.soft:
+        return 'Mềm';
+      case WatermarkShadowStyle.crisp:
+        return 'Nét rõ';
+    }
+  }
+}
+
+/// Offline settings model storing user theme, watermark, and camera preferences.
 @immutable
 class SettingsModel {
+  static const List<String> watermarkStyleNames = [
+    'Hiện đại',
+    'Tối giản',
+    'Kỹ thuật',
+    'Nghiệm thu',
+    'Bản đồ mini',
+  ];
+
+  static const List<int> accentPaletteValues = [
+    0xFF38BDF8,
+    0xFFFBBF24,
+    0xFFFFFFFF,
+    0xFF10B981,
+    0xFFF43F5E,
+  ];
+
+  // Core watermark & camera fields
   final bool showAppName;
   final String appName;
   final bool showDateTime;
@@ -75,6 +148,28 @@ class SettingsModel {
   final String customNote;
   final WatermarkPosition watermarkPosition;
   final CameraAspectRatio aspectRatio;
+
+  // FULOOK Offline Pro theme, stamp studio & hardware fields
+  final FulookThemeMode themeMode;
+  final int watermarkStyle;
+  final bool use24HourFormat;
+  final bool showSeconds;
+  final bool showWeekday;
+  final CoordinateFormat coordinateFormat;
+  final bool showHash;
+  final bool showSensorData;
+  final bool showProject;
+  final String projectName;
+  final bool showInspector;
+  final String inspectorName;
+  final double fontScalePercent;
+  final double stampBgOpacity;
+  final int accentBarColorValue;
+  final WatermarkShadowStyle shadowStyle;
+  final bool showLevel;
+  final bool saveOriginal;
+  final bool shutterSound;
+  final bool offlineMode;
 
   const SettingsModel({
     this.showAppName = true,
@@ -91,7 +186,30 @@ class SettingsModel {
     this.customNote = '',
     this.watermarkPosition = WatermarkPosition.bottomLeft,
     this.aspectRatio = CameraAspectRatio.ratio4_3,
+    this.themeMode = FulookThemeMode.soft,
+    this.watermarkStyle = 0,
+    this.use24HourFormat = true,
+    this.showSeconds = false,
+    this.showWeekday = true,
+    this.coordinateFormat = CoordinateFormat.dec,
+    this.showHash = true,
+    this.showSensorData = false,
+    this.showProject = true,
+    this.projectName = 'NT-CG26 • Nghiệm thu Cầu Giấy',
+    this.showInspector = false,
+    this.inspectorName = '',
+    this.fontScalePercent = 100.0,
+    this.stampBgOpacity = 0.0,
+    this.accentBarColorValue = 0xFF38BDF8,
+    this.shadowStyle = WatermarkShadowStyle.soft,
+    this.showLevel = true,
+    this.saveOriginal = true,
+    this.shutterSound = true,
+    this.offlineMode = true,
   });
+
+  String get watermarkStyleDisplayName =>
+      watermarkStyleNames[watermarkStyle.clamp(0, watermarkStyleNames.length - 1)];
 
   static const String _keyShowAppName = 'fulook_show_app_name';
   static const String _keyAppName = 'fulook_app_name';
@@ -107,6 +225,26 @@ class SettingsModel {
   static const String _keyCustomNote = 'fulook_custom_note';
   static const String _keyWatermarkPosition = 'fulook_watermark_position';
   static const String _keyAspectRatio = 'fulook_aspect_ratio';
+  static const String _keyThemeMode = 'fulook_theme_mode';
+  static const String _keyWatermarkStyle = 'fulook_watermark_style';
+  static const String _keyUse24HourFormat = 'fulook_use_24h_format';
+  static const String _keyShowSeconds = 'fulook_show_seconds';
+  static const String _keyShowWeekday = 'fulook_show_weekday';
+  static const String _keyCoordinateFormat = 'fulook_coordinate_format';
+  static const String _keyShowHash = 'fulook_show_hash';
+  static const String _keyShowSensorData = 'fulook_show_sensor_data';
+  static const String _keyShowProject = 'fulook_show_project';
+  static const String _keyProjectName = 'fulook_project_name';
+  static const String _keyShowInspector = 'fulook_show_inspector';
+  static const String _keyInspectorName = 'fulook_inspector_name';
+  static const String _keyFontScalePercent = 'fulook_font_scale_percent';
+  static const String _keyStampBgOpacity = 'fulook_stamp_bg_opacity';
+  static const String _keyAccentBarColorValue = 'fulook_accent_bar_color';
+  static const String _keyShadowStyle = 'fulook_shadow_style';
+  static const String _keyShowLevel = 'fulook_show_level';
+  static const String _keySaveOriginal = 'fulook_save_original';
+  static const String _keyShutterSound = 'fulook_shutter_sound';
+  static const String _keyOfflineMode = 'fulook_offline_mode';
 
   SettingsModel copyWith({
     bool? showAppName,
@@ -123,6 +261,26 @@ class SettingsModel {
     String? customNote,
     WatermarkPosition? watermarkPosition,
     CameraAspectRatio? aspectRatio,
+    FulookThemeMode? themeMode,
+    int? watermarkStyle,
+    bool? use24HourFormat,
+    bool? showSeconds,
+    bool? showWeekday,
+    CoordinateFormat? coordinateFormat,
+    bool? showHash,
+    bool? showSensorData,
+    bool? showProject,
+    String? projectName,
+    bool? showInspector,
+    String? inspectorName,
+    double? fontScalePercent,
+    double? stampBgOpacity,
+    int? accentBarColorValue,
+    WatermarkShadowStyle? shadowStyle,
+    bool? showLevel,
+    bool? saveOriginal,
+    bool? shutterSound,
+    bool? offlineMode,
   }) {
     return SettingsModel(
       showAppName: showAppName ?? this.showAppName,
@@ -139,6 +297,28 @@ class SettingsModel {
       customNote: customNote ?? this.customNote,
       watermarkPosition: watermarkPosition ?? this.watermarkPosition,
       aspectRatio: aspectRatio ?? this.aspectRatio,
+      themeMode: themeMode ?? this.themeMode,
+      watermarkStyle: (watermarkStyle ?? this.watermarkStyle).clamp(0, 4),
+      use24HourFormat: use24HourFormat ?? this.use24HourFormat,
+      showSeconds: showSeconds ?? this.showSeconds,
+      showWeekday: showWeekday ?? this.showWeekday,
+      coordinateFormat: coordinateFormat ?? this.coordinateFormat,
+      showHash: showHash ?? this.showHash,
+      showSensorData: showSensorData ?? this.showSensorData,
+      showProject: showProject ?? this.showProject,
+      projectName: projectName ?? this.projectName,
+      showInspector: showInspector ?? this.showInspector,
+      inspectorName: inspectorName ?? this.inspectorName,
+      fontScalePercent:
+          (fontScalePercent ?? this.fontScalePercent).clamp(85.0, 115.0).toDouble(),
+      stampBgOpacity:
+          (stampBgOpacity ?? this.stampBgOpacity).clamp(0.0, 0.65).toDouble(),
+      accentBarColorValue: accentBarColorValue ?? this.accentBarColorValue,
+      shadowStyle: shadowStyle ?? this.shadowStyle,
+      showLevel: showLevel ?? this.showLevel,
+      saveOriginal: saveOriginal ?? this.saveOriginal,
+      shutterSound: shutterSound ?? this.shutterSound,
+      offlineMode: offlineMode ?? this.offlineMode,
     );
   }
 
@@ -158,6 +338,26 @@ class SettingsModel {
       'customNote': customNote,
       'watermarkPosition': watermarkPosition.name,
       'aspectRatio': aspectRatio.name,
+      'themeMode': themeMode.name,
+      'watermarkStyle': watermarkStyle,
+      'use24HourFormat': use24HourFormat,
+      'showSeconds': showSeconds,
+      'showWeekday': showWeekday,
+      'coordinateFormat': coordinateFormat.name,
+      'showHash': showHash,
+      'showSensorData': showSensorData,
+      'showProject': showProject,
+      'projectName': projectName,
+      'showInspector': showInspector,
+      'inspectorName': inspectorName,
+      'fontScalePercent': fontScalePercent,
+      'stampBgOpacity': stampBgOpacity,
+      'accentBarColorValue': accentBarColorValue,
+      'shadowStyle': shadowStyle.name,
+      'showLevel': showLevel,
+      'saveOriginal': saveOriginal,
+      'shutterSound': shutterSound,
+      'offlineMode': offlineMode,
     };
   }
 
@@ -172,8 +372,22 @@ class SettingsModel {
       return v is String ? v : fallback;
     }
 
-    final rawTimer = map['timerSeconds'];
-    final timer = rawTimer is num ? rawTimer.toInt().clamp(0, 60) : 0;
+    int readInt(String key, int fallback, {int? min, int? max}) {
+      final v = map[key];
+      int result = v is num ? v.toInt() : fallback;
+      if (min != null && result < min) result = min;
+      if (max != null && result > max) result = max;
+      return result;
+    }
+
+    double readDouble(String key, double fallback, {double? min, double? max}) {
+      final v = map[key];
+      double result =
+          (v is num && v.toDouble().isFinite) ? v.toDouble() : fallback;
+      if (min != null && result < min) result = min;
+      if (max != null && result > max) result = max;
+      return result;
+    }
 
     return SettingsModel(
       showAppName: readBool('showAppName', true),
@@ -185,7 +399,7 @@ class SettingsModel {
       showHeading: readBool('showHeading', true),
       showAccuracy: readBool('showAccuracy', true),
       showGrid: readBool('showGrid', false),
-      timerSeconds: timer,
+      timerSeconds: readInt('timerSeconds', 0, min: 0, max: 60),
       showCustomNote: readBool('showCustomNote', false),
       customNote: readString('customNote', ''),
       watermarkPosition: WatermarkPosition.values.firstWhere(
@@ -196,6 +410,37 @@ class SettingsModel {
         (e) => e.name == map['aspectRatio'],
         orElse: () => CameraAspectRatio.ratio4_3,
       ),
+      themeMode: FulookThemeMode.values.firstWhere(
+        (e) => e.name == map['themeMode'],
+        orElse: () => FulookThemeMode.soft,
+      ),
+      watermarkStyle: readInt('watermarkStyle', 0, min: 0, max: 4),
+      use24HourFormat: readBool('use24HourFormat', true),
+      showSeconds: readBool('showSeconds', false),
+      showWeekday: readBool('showWeekday', true),
+      coordinateFormat: CoordinateFormat.values.firstWhere(
+        (e) => e.name == map['coordinateFormat'],
+        orElse: () => CoordinateFormat.dec,
+      ),
+      showHash: readBool('showHash', true),
+      showSensorData: readBool('showSensorData', false),
+      showProject: readBool('showProject', true),
+      projectName: readString('projectName', 'NT-CG26 • Nghiệm thu Cầu Giấy'),
+      showInspector: readBool('showInspector', false),
+      inspectorName: readString('inspectorName', ''),
+      fontScalePercent:
+          readDouble('fontScalePercent', 100.0, min: 85.0, max: 115.0),
+      stampBgOpacity:
+          readDouble('stampBgOpacity', 0.0, min: 0.0, max: 0.65),
+      accentBarColorValue: readInt('accentBarColorValue', 0xFF38BDF8),
+      shadowStyle: WatermarkShadowStyle.values.firstWhere(
+        (e) => e.name == map['shadowStyle'],
+        orElse: () => WatermarkShadowStyle.soft,
+      ),
+      showLevel: readBool('showLevel', true),
+      saveOriginal: readBool('saveOriginal', true),
+      shutterSound: readBool('shutterSound', true),
+      offlineMode: readBool('offlineMode', true),
     );
   }
 
@@ -223,6 +468,21 @@ class SettingsModel {
         (e) => e.name == ratioString,
         orElse: () => CameraAspectRatio.ratio4_3,
       );
+      final themeString = prefs.getString(_keyThemeMode);
+      final theme = FulookThemeMode.values.firstWhere(
+        (e) => e.name == themeString,
+        orElse: () => FulookThemeMode.soft,
+      );
+      final coordFormatString = prefs.getString(_keyCoordinateFormat);
+      final coordFormat = CoordinateFormat.values.firstWhere(
+        (e) => e.name == coordFormatString,
+        orElse: () => CoordinateFormat.dec,
+      );
+      final shadowString = prefs.getString(_keyShadowStyle);
+      final shadow = WatermarkShadowStyle.values.firstWhere(
+        (e) => e.name == shadowString,
+        orElse: () => WatermarkShadowStyle.soft,
+      );
 
       return SettingsModel(
         showAppName: prefs.getBool(_keyShowAppName) ?? true,
@@ -239,6 +499,32 @@ class SettingsModel {
         customNote: prefs.getString(_keyCustomNote) ?? '',
         watermarkPosition: position,
         aspectRatio: ratio,
+        themeMode: theme,
+        watermarkStyle: (prefs.getInt(_keyWatermarkStyle) ?? 0).clamp(0, 4),
+        use24HourFormat: prefs.getBool(_keyUse24HourFormat) ?? true,
+        showSeconds: prefs.getBool(_keyShowSeconds) ?? false,
+        showWeekday: prefs.getBool(_keyShowWeekday) ?? true,
+        coordinateFormat: coordFormat,
+        showHash: prefs.getBool(_keyShowHash) ?? true,
+        showSensorData: prefs.getBool(_keyShowSensorData) ?? false,
+        showProject: prefs.getBool(_keyShowProject) ?? true,
+        projectName: prefs.getString(_keyProjectName) ??
+            'NT-CG26 • Nghiệm thu Cầu Giấy',
+        showInspector: prefs.getBool(_keyShowInspector) ?? false,
+        inspectorName: prefs.getString(_keyInspectorName) ?? '',
+        fontScalePercent: (prefs.getDouble(_keyFontScalePercent) ?? 100.0)
+            .clamp(85.0, 115.0)
+            .toDouble(),
+        stampBgOpacity: (prefs.getDouble(_keyStampBgOpacity) ?? 0.0)
+            .clamp(0.0, 0.65)
+            .toDouble(),
+        accentBarColorValue:
+            prefs.getInt(_keyAccentBarColorValue) ?? 0xFF38BDF8,
+        shadowStyle: shadow,
+        showLevel: prefs.getBool(_keyShowLevel) ?? true,
+        saveOriginal: prefs.getBool(_keySaveOriginal) ?? true,
+        shutterSound: prefs.getBool(_keyShutterSound) ?? true,
+        offlineMode: prefs.getBool(_keyOfflineMode) ?? true,
       );
     } catch (e) {
       debugPrint('SettingsModel.load error (using defaults): $e');
@@ -265,6 +551,32 @@ class SettingsModel {
         prefs.setString(_keyCustomNote, customNote),
         prefs.setString(_keyWatermarkPosition, watermarkPosition.name),
         prefs.setString(_keyAspectRatio, aspectRatio.name),
+        prefs.setString(_keyThemeMode, themeMode.name),
+        prefs.setInt(_keyWatermarkStyle, watermarkStyle.clamp(0, 4)),
+        prefs.setBool(_keyUse24HourFormat, use24HourFormat),
+        prefs.setBool(_keyShowSeconds, showSeconds),
+        prefs.setBool(_keyShowWeekday, showWeekday),
+        prefs.setString(_keyCoordinateFormat, coordinateFormat.name),
+        prefs.setBool(_keyShowHash, showHash),
+        prefs.setBool(_keyShowSensorData, showSensorData),
+        prefs.setBool(_keyShowProject, showProject),
+        prefs.setString(_keyProjectName, projectName),
+        prefs.setBool(_keyShowInspector, showInspector),
+        prefs.setString(_keyInspectorName, inspectorName),
+        prefs.setDouble(
+          _keyFontScalePercent,
+          fontScalePercent.clamp(85.0, 115.0).toDouble(),
+        ),
+        prefs.setDouble(
+          _keyStampBgOpacity,
+          stampBgOpacity.clamp(0.0, 0.65).toDouble(),
+        ),
+        prefs.setInt(_keyAccentBarColorValue, accentBarColorValue),
+        prefs.setString(_keyShadowStyle, shadowStyle.name),
+        prefs.setBool(_keyShowLevel, showLevel),
+        prefs.setBool(_keySaveOriginal, saveOriginal),
+        prefs.setBool(_keyShutterSound, shutterSound),
+        prefs.setBool(_keyOfflineMode, offlineMode),
       ]);
     } catch (e) {
       debugPrint('SettingsModel.save error: $e');
@@ -289,10 +601,30 @@ class SettingsModel {
           showCustomNote == other.showCustomNote &&
           customNote == other.customNote &&
           watermarkPosition == other.watermarkPosition &&
-          aspectRatio == other.aspectRatio;
+          aspectRatio == other.aspectRatio &&
+          themeMode == other.themeMode &&
+          watermarkStyle == other.watermarkStyle &&
+          use24HourFormat == other.use24HourFormat &&
+          showSeconds == other.showSeconds &&
+          showWeekday == other.showWeekday &&
+          coordinateFormat == other.coordinateFormat &&
+          showHash == other.showHash &&
+          showSensorData == other.showSensorData &&
+          showProject == other.showProject &&
+          projectName == other.projectName &&
+          showInspector == other.showInspector &&
+          inspectorName == other.inspectorName &&
+          fontScalePercent == other.fontScalePercent &&
+          stampBgOpacity == other.stampBgOpacity &&
+          accentBarColorValue == other.accentBarColorValue &&
+          shadowStyle == other.shadowStyle &&
+          showLevel == other.showLevel &&
+          saveOriginal == other.saveOriginal &&
+          shutterSound == other.shutterSound &&
+          offlineMode == other.offlineMode;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         showAppName,
         appName,
         showDateTime,
@@ -307,11 +639,31 @@ class SettingsModel {
         customNote,
         watermarkPosition,
         aspectRatio,
-      );
+        themeMode,
+        watermarkStyle,
+        use24HourFormat,
+        showSeconds,
+        showWeekday,
+        coordinateFormat,
+        showHash,
+        showSensorData,
+        showProject,
+        projectName,
+        showInspector,
+        inspectorName,
+        fontScalePercent,
+        stampBgOpacity,
+        accentBarColorValue,
+        shadowStyle,
+        showLevel,
+        saveOriginal,
+        shutterSound,
+        offlineMode,
+      ]);
 
   @override
   String toString() =>
-      'SettingsModel(appName: $appName, pos: ${watermarkPosition.name}, ratio: ${aspectRatio.name}, timer: ${timerSeconds}s)';
+      'SettingsModel(appName: $appName, theme: ${themeMode.name}, style: $watermarkStyle, pos: ${watermarkPosition.name}, ratio: ${aspectRatio.name}, coord: ${coordinateFormat.tag})';
 }
 
 /// Global observable controller for settings state with serialized persistence
@@ -371,6 +723,26 @@ class SettingsController extends ChangeNotifier {
     String? customNote,
     WatermarkPosition? watermarkPosition,
     CameraAspectRatio? aspectRatio,
+    FulookThemeMode? themeMode,
+    int? watermarkStyle,
+    bool? use24HourFormat,
+    bool? showSeconds,
+    bool? showWeekday,
+    CoordinateFormat? coordinateFormat,
+    bool? showHash,
+    bool? showSensorData,
+    bool? showProject,
+    String? projectName,
+    bool? showInspector,
+    String? inspectorName,
+    double? fontScalePercent,
+    double? stampBgOpacity,
+    int? accentBarColorValue,
+    WatermarkShadowStyle? shadowStyle,
+    bool? showLevel,
+    bool? saveOriginal,
+    bool? shutterSound,
+    bool? offlineMode,
   }) async {
     final updated = _settings.copyWith(
       showAppName: showAppName,
@@ -387,6 +759,26 @@ class SettingsController extends ChangeNotifier {
       customNote: customNote,
       watermarkPosition: watermarkPosition,
       aspectRatio: aspectRatio,
+      themeMode: themeMode,
+      watermarkStyle: watermarkStyle,
+      use24HourFormat: use24HourFormat,
+      showSeconds: showSeconds,
+      showWeekday: showWeekday,
+      coordinateFormat: coordinateFormat,
+      showHash: showHash,
+      showSensorData: showSensorData,
+      showProject: showProject,
+      projectName: projectName,
+      showInspector: showInspector,
+      inspectorName: inspectorName,
+      fontScalePercent: fontScalePercent,
+      stampBgOpacity: stampBgOpacity,
+      accentBarColorValue: accentBarColorValue,
+      shadowStyle: shadowStyle,
+      showLevel: showLevel,
+      saveOriginal: saveOriginal,
+      shutterSound: shutterSound,
+      offlineMode: offlineMode,
     );
     await update(updated);
   }

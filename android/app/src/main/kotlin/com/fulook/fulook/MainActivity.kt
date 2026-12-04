@@ -1,18 +1,29 @@
 package com.fulook.fulook
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.GnssStatus
+import android.location.LocationManager
+import android.media.AudioManager
+import android.media.MediaActionSound
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.OrientationEventListener
+import android.view.SoundEffectConstants
 import androidx.annotation.OptIn
+import androidx.annotation.RequiresApi
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
@@ -36,7 +47,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.round
 import kotlin.math.sin
 
 class MainActivity : FlutterActivity() {
@@ -45,6 +58,10 @@ class MainActivity : FlutterActivity() {
         private const val ORIENTATION_CHANNEL = "com.fulook.fulook/orientation"
         private const val COMPASS_CHANNEL = "com.fulook.fulook/compass"
         private const val VIDEO_WATERMARK_CHANNEL = "com.fulook.fulook/video_watermark"
+        private const val GNSS_CHANNEL = "com.fulook.fulook/gnss"
+        private const val LEVEL_CHANNEL = "com.fulook.fulook/level"
+        private const val ENV_CHANNEL = "com.fulook.fulook/env"
+        private const val AUDIO_CHANNEL = "com.fulook.fulook/audio"
 
         // Orientation hysteresis: switch only when within <= 30 deg of the new cardinal angle
         // (deadband +/- 15 deg around 45 / 135 / 225 / 315 deg).
@@ -55,9 +72,31 @@ class MainActivity : FlutterActivity() {
         private const val COMPASS_MIN_EMIT_INTERVAL_MS = 100L
         private const val COMPASS_MIN_EMIT_DELTA_DEG = 1.0
         private const val ACCEL_MAG_LOW_PASS_ALPHA = 0.18f
+
+        // GNSS skyplot throttle (~1 Hz without skipping nominal 980..1000 ms hardware ticks).
+        private const val GNSS_MIN_EMIT_INTERVAL_MS = 900L
+
+        // Horizon spirit level smoothing & throttle (~20 Hz / >= 0.2 deg delta).
+        private const val LEVEL_GRAVITY_ALPHA = 0.22
+        private const val LEVEL_ACCEL_ALPHA = 0.16
+        private const val LEVEL_MIN_EMIT_INTERVAL_MS = 50L
+        private const val LEVEL_MIN_EMIT_DELTA_DEG = 0.2
+        private const val LEVEL_FLAT_XY_THRESHOLD = 1.0
+
+        // Environmental sensors (barometer & ambient thermometer) throttle (~0.5 Hz).
+        private const val ENV_MIN_EMIT_INTERVAL_MS = 2000L
+
+        // Vernier dial micro-tick rate limit & subtle volume.
+        private const val AUDIO_TICK_MIN_INTERVAL_MS = 25L
+        private const val AUDIO_TICK_VOLUME = 0.35f
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Shared system services
+    private var sensorManager: SensorManager? = null
+    private var locationManager: LocationManager? = null
+    private var audioManager: AudioManager? = null
 
     // Active orientation listener state
     private var orientationEventListener: OrientationEventListener? = null
@@ -65,9 +104,24 @@ class MainActivity : FlutterActivity() {
     private var lastQuarterTurns: Int? = null
 
     // Active compass listener state
-    private var sensorManager: SensorManager? = null
     private var compassListener: SensorEventListener? = null
     private var compassSink: EventChannel.EventSink? = null
+
+    // Active GNSS skyplot callback state (stored as Any? for API 21-23 class-verifier safety)
+    private var gnssCallback: Any? = null
+    private var gnssSink: EventChannel.EventSink? = null
+
+    // Active horizon spirit level listener state
+    private var levelListener: SensorEventListener? = null
+    private var levelSink: EventChannel.EventSink? = null
+
+    // Active environmental sensor listener state
+    private var envListener: SensorEventListener? = null
+    private var envSink: EventChannel.EventSink? = null
+
+    // Cached native audio resources
+    private var mediaActionSound: MediaActionSound? = null
+    private var lastTickTimeMs = 0L
 
     // Active Media3 Transformer jobs (for clean cancellation on Activity destroy)
     private val activeTransformers = CopyOnWriteArraySet<Transformer>()
@@ -75,6 +129,9 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        // Preload native shutter sound asynchronously so first capture click has zero latency
+        getOrCreateMediaActionSound()
 
         // 1. Hardware Orientation EventChannel (works even when Android Auto-Rotate is OFF)
         EventChannel(messenger, ORIENTATION_CHANNEL).setStreamHandler(
@@ -113,13 +170,86 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 4. Real GNSS Satellite Skyplot EventChannel (API 24+, fine location guarded)
+        EventChannel(messenger, GNSS_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    stopGnssListener()
+                    gnssSink = events
+                    startGnssListener()
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopGnssListener()
+                }
+            }
+        )
+
+        // 5. Real Horizon Spirit Level EventChannel (Gravity / Accelerometer fallback)
+        EventChannel(messenger, LEVEL_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    stopLevelListener()
+                    levelSink = events
+                    startLevelListener()
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopLevelListener()
+                }
+            }
+        )
+
+        // 6. Real Hardware Barometer & Ambient Temperature EventChannel
+        EventChannel(messenger, ENV_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    stopEnvListener()
+                    envSink = events
+                    startEnvListener()
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopEnvListener()
+                }
+            }
+        )
+
+        // 7. Crisp Native Shutter & Vernier Dial Micro-Tick Audio MethodChannel
+        MethodChannel(messenger, AUDIO_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "playShutter" -> handlePlayShutter(result)
+                "playTick" -> handlePlayTick(result)
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // If Flutter subscribed to GNSS before location permission was granted, automatically
+        // attach the callback as soon as the user grants permission and returns to the activity.
+        if (gnssSink != null && gnssCallback == null) {
+            startGnssListener()
+        }
     }
 
     override fun onDestroy() {
         stopOrientationListener()
         stopCompassListener()
+        stopGnssListener()
+        stopLevelListener()
+        stopEnvListener()
+        releaseAudioResources()
         cancelAllTransformers()
         super.onDestroy()
+    }
+
+    private fun getOrCreateSensorManager(): SensorManager? {
+        sensorManager?.let { return it }
+        return (applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager)
+            .also { sensorManager = it }
     }
 
     // =========================================================================
@@ -600,6 +730,413 @@ class MainActivity : FlutterActivity() {
                 // Ignore release errors
             }
         }
+    }
+
+    // =========================================================================
+    // 4. Real GNSS Satellite Skyplot Stream (API 24+, Fine Location Guarded)
+    // =========================================================================
+
+    private fun startGnssListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        startGnssListenerApi24()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.N)
+    @SuppressLint("MissingPermission")
+    private fun startGnssListenerApi24() {
+        if (applicationContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            // Permission not granted yet — silently do nothing (will auto-attach in onResume once granted)
+            return
+        }
+
+        val lm = (locationManager
+            ?: applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
+            .also { locationManager = it } ?: return
+
+        val callback = object : GnssStatus.Callback() {
+            private var lastEmitTimeMs = 0L
+
+            override fun onSatelliteStatusChanged(status: GnssStatus) {
+                if (gnssCallback !== this) return
+
+                val nowMs = SystemClock.elapsedRealtime()
+                if (lastEmitTimeMs != 0L && nowMs - lastEmitTimeMs < GNSS_MIN_EMIT_INTERVAL_MS) {
+                    return
+                }
+                lastEmitTimeMs = nowMs
+
+                val totalCount = status.satelliteCount.coerceAtLeast(0)
+                var usedCount = 0
+                val satellites = ArrayList<Map<String, Any>>(totalCount)
+
+                for (i in 0 until totalCount) {
+                    val usedInFix = status.usedInFix(i)
+                    if (usedInFix) usedCount++
+
+                    val constellation = when (status.getConstellationType(i)) {
+                        GnssStatus.CONSTELLATION_GPS -> "gps"
+                        GnssStatus.CONSTELLATION_GLONASS -> "glonass"
+                        GnssStatus.CONSTELLATION_GALILEO -> "galileo"
+                        GnssStatus.CONSTELLATION_BEIDOU -> "beidou"
+                        else -> "other"
+                    }
+
+                    val rawAz = status.getAzimuthDegrees(i).toDouble()
+                    val azimuth = if (rawAz.isFinite()) {
+                        ((rawAz % 360.0) + 360.0) % 360.0
+                    } else {
+                        0.0
+                    }
+
+                    val rawEl = status.getElevationDegrees(i).toDouble()
+                    val elevation = if (rawEl.isFinite()) {
+                        rawEl.coerceIn(0.0, 90.0)
+                    } else {
+                        0.0
+                    }
+
+                    val rawCn0 = status.getCn0DbHz(i).toDouble()
+                    val cn0 = if (rawCn0.isFinite()) {
+                        rawCn0.coerceAtLeast(0.0)
+                    } else {
+                        0.0
+                    }
+
+                    satellites.add(
+                        mapOf(
+                            "constellation" to constellation,
+                            "azimuth" to azimuth,
+                            "elevation" to elevation,
+                            "cn0" to cn0,
+                            "usedInFix" to usedInFix
+                        )
+                    )
+                }
+
+                val payload = mapOf<String, Any>(
+                    "usedCount" to usedCount,
+                    "totalCount" to totalCount,
+                    "satellites" to satellites
+                )
+
+                mainHandler.post {
+                    if (gnssCallback === this) {
+                        gnssSink?.success(payload)
+                    }
+                }
+            }
+        }
+
+        try {
+            gnssCallback = callback
+            val registered = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                lm.registerGnssStatusCallback(applicationContext.mainExecutor, callback)
+            } else {
+                @Suppress("DEPRECATION")
+                lm.registerGnssStatusCallback(callback, mainHandler)
+            }
+            if (!registered) {
+                gnssCallback = null
+            }
+        } catch (_: SecurityException) {
+            gnssCallback = null
+        } catch (_: Exception) {
+            gnssCallback = null
+        }
+    }
+
+    private fun stopGnssListener() {
+        val cb = gnssCallback
+        gnssCallback = null
+        gnssSink = null
+        if (cb != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopGnssListenerApi24(cb)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.N)
+    private fun stopGnssListenerApi24(callback: Any) {
+        try {
+            val gnssCb = callback as? GnssStatus.Callback ?: return
+            locationManager?.unregisterGnssStatusCallback(gnssCb)
+        } catch (_: Exception) {
+            // Ignore teardown exceptions
+        }
+    }
+
+    // =========================================================================
+    // 5. Real Horizon Spirit Level Stream (Gravity / Accelerometer Fallback)
+    // =========================================================================
+
+    private fun startLevelListener() {
+        val sm = getOrCreateSensorManager() ?: return
+        val gravitySensor = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val fallbackAccel = if (gravitySensor == null) {
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        } else {
+            null
+        }
+        val activeSensor = gravitySensor ?: fallbackAccel ?: return
+        val alpha = if (gravitySensor != null) LEVEL_GRAVITY_ALPHA else LEVEL_ACCEL_ALPHA
+
+        val listener = object : SensorEventListener {
+            private var initialized = false
+            private var gx = 0.0
+            private var gy = 0.0
+            private var gz = 0.0
+            private var lastStableRoll = 0.0
+            private var lastEmittedRoll: Double? = null
+            private var lastEmittedPitch: Double? = null
+            private var lastEmitTimeMs = 0L
+
+            override fun onSensorChanged(event: SensorEvent) {
+                if (levelListener !== this) return
+                if (event.values.size < 3) return
+
+                val vx = event.values[0].toDouble()
+                val vy = event.values[1].toDouble()
+                val vz = event.values[2].toDouble()
+                if (!vx.isFinite() || !vy.isFinite() || !vz.isFinite()) return
+
+                if (!initialized) {
+                    gx = vx
+                    gy = vy
+                    gz = vz
+                    initialized = true
+                } else {
+                    gx += alpha * (vx - gx)
+                    gy += alpha * (vy - gy)
+                    gz += alpha * (vz - gz)
+                }
+
+                val xyNorm = hypot(gx, gy)
+                val rawDeviationRoll = if (xyNorm >= LEVEL_FLAT_XY_THRESHOLD) {
+                    // atan2(gx, gy) is 0 deg upright, +/-90 deg landscape, +/-180 deg inverted.
+                    // Report deviation from nearest 90 deg cardinal in [-45.0, +45.0] so the
+                    // horizon spirit level works seamlessly upright AND sideways.
+                    val rawRollDeg = Math.toDegrees(atan2(gx, gy))
+                    val nearestCardinal = round(rawRollDeg / 90.0) * 90.0
+                    var dev = rawRollDeg - nearestCardinal
+                    if (dev > 45.0) dev -= 90.0
+                    if (dev < -45.0) dev += 90.0
+                    dev.coerceIn(-45.0, 45.0).also { lastStableRoll = it }
+                } else {
+                    lastStableRoll
+                }
+                val rollDeg = if (abs(rawDeviationRoll) < 1e-9) 0.0 else rawDeviationRoll
+
+                // Camera elevation/pitch in [-90.0, +90.0]: 0 deg at horizon, +90 up, -90 down.
+                val rawPitchDeg = Math.toDegrees(atan2(-gz, xyNorm)).coerceIn(-90.0, 90.0)
+                val pitchDeg = if (abs(rawPitchDeg) < 1e-9) 0.0 else rawPitchDeg
+
+                if (!rollDeg.isFinite() || !pitchDeg.isFinite()) return
+
+                val nowMs = SystemClock.elapsedRealtime()
+                val prevRoll = lastEmittedRoll
+                val prevPitch = lastEmittedPitch
+                val shouldEmit = prevRoll == null || prevPitch == null ||
+                    (nowMs - lastEmitTimeMs >= LEVEL_MIN_EMIT_INTERVAL_MS &&
+                        (abs(rollDeg - prevRoll) >= LEVEL_MIN_EMIT_DELTA_DEG ||
+                            abs(pitchDeg - prevPitch) >= LEVEL_MIN_EMIT_DELTA_DEG))
+
+                if (shouldEmit) {
+                    lastEmittedRoll = rollDeg
+                    lastEmittedPitch = pitchDeg
+                    lastEmitTimeMs = nowMs
+                    val payload = mapOf(
+                        "roll" to rollDeg,
+                        "pitch" to pitchDeg
+                    )
+                    mainHandler.post {
+                        if (levelListener === this) {
+                            levelSink?.success(payload)
+                        }
+                    }
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                // No-op
+            }
+        }
+
+        levelListener = listener
+        try {
+            sm.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
+        } catch (_: Exception) {
+            levelListener = null
+        }
+    }
+
+    private fun stopLevelListener() {
+        val listener = levelListener
+        levelListener = null
+        levelSink = null
+        if (listener != null) {
+            try {
+                sensorManager?.unregisterListener(listener)
+            } catch (_: Exception) {
+                // Ignore teardown exceptions
+            }
+        }
+    }
+
+    // =========================================================================
+    // 6. Real Hardware Barometer & Ambient Temperature Stream (~0.5 Hz)
+    // =========================================================================
+
+    private fun startEnvListener() {
+        val sm = getOrCreateSensorManager() ?: return
+        val pressureSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        val tempSensor = sm.getDefaultSensor(Sensor.TYPE_AMBIENT_TEMPERATURE)
+
+        if (pressureSensor == null && tempSensor == null) {
+            // Device has neither barometer nor ambient temperature hardware — emit nothing
+            return
+        }
+
+        val listener = object : SensorEventListener {
+            private var latestPressureHpa: Double? = null
+            private var latestTemperatureC: Double? = null
+            private var lastEmitTimeMs = 0L
+
+            override fun onSensorChanged(event: SensorEvent) {
+                if (envListener !== this) return
+                if (event.values.isEmpty()) return
+
+                var newlyPopulated = false
+                when (event.sensor.type) {
+                    Sensor.TYPE_PRESSURE -> {
+                        val value = event.values[0].toDouble()
+                        if (!value.isFinite() || value !in 300.0..1200.0) return
+                        if (latestPressureHpa == null) newlyPopulated = true
+                        latestPressureHpa = value
+                    }
+                    Sensor.TYPE_AMBIENT_TEMPERATURE -> {
+                        val value = event.values[0].toDouble()
+                        if (!value.isFinite() || value !in -60.0..100.0) return
+                        if (latestTemperatureC == null) newlyPopulated = true
+                        latestTemperatureC = value
+                    }
+                    else -> return
+                }
+
+                if (latestPressureHpa == null && latestTemperatureC == null) return
+
+                val nowMs = SystemClock.elapsedRealtime()
+                val shouldEmit = lastEmitTimeMs == 0L ||
+                    newlyPopulated ||
+                    (nowMs - lastEmitTimeMs >= ENV_MIN_EMIT_INTERVAL_MS)
+
+                if (shouldEmit) {
+                    lastEmitTimeMs = nowMs
+                    val payload = HashMap<String, Any?>(2).apply {
+                        put("pressureHpa", latestPressureHpa)
+                        put("temperatureC", latestTemperatureC)
+                    }
+                    mainHandler.post {
+                        if (envListener === this) {
+                            envSink?.success(payload)
+                        }
+                    }
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                // No-op
+            }
+        }
+
+        envListener = listener
+        try {
+            if (pressureSensor != null) {
+                sm.registerListener(listener, pressureSensor, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+            if (tempSensor != null) {
+                sm.registerListener(listener, tempSensor, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        } catch (_: Exception) {
+            stopEnvListener()
+        }
+    }
+
+    private fun stopEnvListener() {
+        val listener = envListener
+        envListener = null
+        envSink = null
+        if (listener != null) {
+            try {
+                sensorManager?.unregisterListener(listener)
+            } catch (_: Exception) {
+                // Ignore teardown exceptions
+            }
+        }
+    }
+
+    // =========================================================================
+    // 7. Crisp Native Shutter & Vernier Dial Micro-Tick Audio
+    // =========================================================================
+
+    private fun getOrCreateMediaActionSound(): MediaActionSound? {
+        mediaActionSound?.let { return it }
+        return try {
+            MediaActionSound().also { sound ->
+                sound.load(MediaActionSound.SHUTTER_CLICK)
+                mediaActionSound = sound
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun getOrCreateAudioManager(): AudioManager? {
+        audioManager?.let { return it }
+        return try {
+            (applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                .also { audioManager = it }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handlePlayShutter(result: MethodChannel.Result) {
+        try {
+            getOrCreateMediaActionSound()?.play(MediaActionSound.SHUTTER_CLICK)
+        } catch (_: Exception) {
+            // Silently ignore if audio subsystem is unavailable
+        }
+        result.success(null)
+    }
+
+    private fun handlePlayTick(result: MethodChannel.Result) {
+        try {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (nowMs - lastTickTimeMs >= AUDIO_TICK_MIN_INTERVAL_MS) {
+                lastTickTimeMs = nowMs
+                val am = getOrCreateAudioManager()
+                if (am != null && am.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                    am.playSoundEffect(SoundEffectConstants.CLICK, AUDIO_TICK_VOLUME)
+                }
+            }
+        } catch (_: Exception) {
+            // Silently ignore; never block UI
+        }
+        result.success(null)
+    }
+
+    private fun releaseAudioResources() {
+        val sound = mediaActionSound
+        mediaActionSound = null
+        if (sound != null) {
+            try {
+                sound.release()
+            } catch (_: Exception) {
+                // Ignore release errors
+            }
+        }
+        audioManager = null
     }
 
     private data class Quad(val a: Float, val b: Float, val c: Float, val d: Float)
