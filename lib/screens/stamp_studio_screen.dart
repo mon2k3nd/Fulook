@@ -177,7 +177,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       if (mounted) setState(() => _now = DateTime.now());
     });
 
-    if (!kIsWeb && widget.previewPhotoFile == null) {
+    if (widget.previewPhotoFile == null) {
       final cached = StorageService.instance.peekCachedPhotos;
       if (cached != null) {
         for (final f in cached) {
@@ -195,7 +195,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     try {
       final files = await StorageService.instance.getSavedPhotos();
       for (final f in files) {
-        if (!StorageService.isVideoFile(f) && await f.exists()) {
+        if (StorageService.isVideoFile(f)) continue;
+        final exists = (kIsWeb || f.path.startsWith('web://'))
+            ? StorageService.instance.peekWebPhotoBytes(f.path) != null
+            : await f.exists();
+        if (exists) {
           if (mounted) setState(() => _fallbackPhotoFile = f);
           return;
         }
@@ -621,12 +625,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               fit: StackFit.expand,
               children: [
                 if (photoFile != null)
-                  Image.file(
-                    photoFile,
-                    fit: BoxFit.cover,
-                    cacheWidth: 640,
-                    errorBuilder: (_, _, _) => matteBackdrop,
-                  )
+                  _buildPreviewPhotoImage(photoFile, matteBackdrop)
                 else
                   matteBackdrop,
 
@@ -712,6 +711,27 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             );
           },
       ),
+    );
+  }
+
+  Widget _buildPreviewPhotoImage(File photoFile, Widget fallback) {
+    final webBytes = StorageService.instance.peekWebPhotoBytes(photoFile.path);
+    if (webBytes != null) {
+      return Image.memory(
+        webBytes,
+        fit: BoxFit.cover,
+        cacheWidth: 640,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    }
+    if (kIsWeb || photoFile.path.startsWith('web://')) {
+      return fallback;
+    }
+    return Image.file(
+      photoFile,
+      fit: BoxFit.cover,
+      cacheWidth: 640,
+      errorBuilder: (_, _, _) => fallback,
     );
   }
 

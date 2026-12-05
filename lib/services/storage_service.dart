@@ -127,6 +127,7 @@ class MediaMetadata {
     String? coordinateFormat,
     String? satelliteSummary,
     String? originalPath,
+    bool clearOriginalPath = false,
   }) {
     return MediaMetadata(
       timestamp: timestamp ?? this.timestamp,
@@ -150,7 +151,8 @@ class MediaMetadata {
       watermarkStyle: (watermarkStyle ?? this.watermarkStyle).clamp(0, 4),
       coordinateFormat: coordinateFormat ?? this.coordinateFormat,
       satelliteSummary: satelliteSummary ?? this.satelliteSummary,
-      originalPath: originalPath ?? this.originalPath,
+      originalPath:
+          clearOriginalPath ? null : (originalPath ?? this.originalPath),
     );
   }
 
@@ -1586,6 +1588,38 @@ class StorageService {
               ? MediaMetadata(timestamp: await _resolveFallbackTimestamp(file))
               : null);
       if (baseMeta != null) {
+        var clearOriginal = false;
+        final origPath = baseMeta.originalPath;
+        if (origPath != null && origPath.isNotEmpty) {
+          var origSynced = false;
+          try {
+            final origFile = File(origPath);
+            if (await origFile.exists()) {
+              final origBytes = await origFile.readAsBytes();
+              if (origBytes.isNotEmpty) {
+                final origOutBytes = await compute(
+                  _transformPhotoIsolate,
+                  _PhotoTransformRequest(
+                    origBytes,
+                    isPng: _isPngBytes(origBytes, path: origPath),
+                    op: op,
+                    cropRatio: cropRatio,
+                  ),
+                );
+                if (origOutBytes != null && origOutBytes.isNotEmpty) {
+                  await _writeBytesAtomically(origFile, origOutBytes);
+                  origSynced = true;
+                }
+              }
+            }
+          } catch (e) {
+            debugPrint('StorageService original sync warning: $e');
+          }
+          if (!origSynced) {
+            clearOriginal = true;
+          }
+        }
+
         final newHash = await _hashBytes(file, outBytes);
         final updatedMeta = baseMeta.copyWith(
           sha256Hash: newHash,
@@ -1593,6 +1627,7 @@ class StorageService {
               (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
                   ? cropRatio.displayName
                   : null,
+          clearOriginalPath: clearOriginal,
         );
         await _writeMetadataAtomically(metaFile, updatedMeta);
         _putMetaCache(file.path, updatedMeta);
@@ -1887,9 +1922,12 @@ class StorageService {
           ? shortSha256(existing.sha256Hash!)
           : null;
 
+      final effectiveStampSettings = settings.copyWith(
+        aspectRatio: CameraAspectRatio.ratioFull,
+      );
       final stampedBytes = await WatermarkService.instance.applyWatermarkToBytes(
         imageBytes: sourceBytes,
-        settings: settings,
+        settings: effectiveStampSettings,
         position: pos,
         address: existing?.address,
         compassHeading: existing?.heading,

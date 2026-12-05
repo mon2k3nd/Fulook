@@ -65,7 +65,7 @@ class _CameraScreenState extends State<CameraScreen>
   static const _audioCh = MethodChannel('com.fulook.fulook/audio');
 
   static const _snapDur = Duration(milliseconds: 140);
-  static const _aspectDur = Duration(milliseconds: 200);
+  static const _aspectDur = Duration(milliseconds: 260);
   static const _drawerDur = Duration(milliseconds: 180);
   static const _snapCurve = Curves.easeOutCubic;
   static const double _baseFocalMm = 24.0;
@@ -181,6 +181,19 @@ class _CameraScreenState extends State<CameraScreen>
 
   late final AnimationController _toastAnim =
       AnimationController(vsync: this, duration: _snapDur);
+
+  late final AnimationController _aspectAnim = AnimationController(
+    vsync: this,
+    duration: _aspectDur,
+    value: 1.0,
+  );
+  late final Animation<double> _aspectCurve = CurvedAnimation(
+    parent: _aspectAnim,
+    curve: Curves.easeOutCubic,
+  );
+  _CameraGeometry? _aspectFromGeo;
+  _CameraGeometry? _aspectTargetGeo;
+  CameraAspectRatio? _lastAspectRatio;
 
   String? _microToastMessage;
   String? _latestThumbnailPath;
@@ -474,6 +487,21 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _onSettingsChanged() {
     if (!mounted) return;
+    final nextAspect = SettingsController.instance.settings.aspectRatio;
+    if (_lastAspectRatio != null &&
+        _lastAspectRatio != nextAspect &&
+        _aspectTargetGeo != null) {
+      final tNow = _aspectAnim.isAnimating ? _aspectCurve.value : 1.0;
+      final canLerpFromPrev = _aspectFromGeo != null &&
+          _aspectFromGeo!.screenW == _aspectTargetGeo!.screenW &&
+          _aspectFromGeo!.screenH == _aspectTargetGeo!.screenH;
+      _aspectFromGeo = canLerpFromPrev
+          ? _CameraGeometry.lerp(_aspectFromGeo!, _aspectTargetGeo!, tNow)
+          : _aspectTargetGeo;
+      _aspectAnim.forward(from: 0.0);
+    }
+    _lastAspectRatio = nextAspect;
+
     if (_isIntervalRunning &&
         SettingsController.instance.settings.intervalSeconds <= 0) {
       _stopIntervalometer(silent: true);
@@ -798,6 +826,7 @@ class _CameraScreenState extends State<CameraScreen>
     _recPulseAnim.dispose();
     _thumbPopAnim.dispose();
     _toastAnim.dispose();
+    _aspectAnim.dispose();
     _controller?.removeListener(_onCameraControllerChanged);
     _controller?.dispose();
     SettingsController.instance.removeListener(_onSettingsChanged);
@@ -958,6 +987,15 @@ class _CameraScreenState extends State<CameraScreen>
     } else {
       _showMicroToast('Đèn selfie: Tắt');
     }
+  }
+
+  Future<void> _setAspectRatio(CameraAspectRatio next) async {
+    if (_isRecordingVideo) return;
+    if (_countdownRemaining > 0) _cancelCountdown();
+    if (SettingsController.instance.settings.aspectRatio == next) return;
+    HapticFeedback.selectionClick();
+    await SettingsController.instance.updateSettings(aspectRatio: next);
+    _showMicroToast('Tỷ lệ: ${next.displayName}');
   }
 
   Future<void> _cycleAspectRatio() async {
@@ -2234,112 +2272,138 @@ class _CameraScreenState extends State<CameraScreen>
       backgroundColor: colors.bgChrome,
       body: LayoutBuilder(
         builder: (context, constraints) {
-          final geo = _CameraGeometry.compute(
+          final targetGeo = _CameraGeometry.compute(
             constraints: constraints,
             padding: mediaPadding,
             aspectRatio: settings.aspectRatio,
           );
-          final quarterTurns = _effectiveQuarterTurnsFor(geo.isLandscape);
-          final iconTurns = geo.isLandscape ? 0.0 : _animatedRotationTurns;
-          final statusOverDark =
-              geo.isLandscape ? geo.vfRect.top < geo.safeTop : geo.topOver;
-          final overlayStyle = statusOverDark
-              ? baseOverlay.copyWith(
-                  statusBarIconBrightness: Brightness.light,
-                  statusBarBrightness: Brightness.dark,
-                )
-              : baseOverlay;
+          if (_aspectTargetGeo != null &&
+              (_aspectTargetGeo!.screenW != targetGeo.screenW ||
+                  _aspectTargetGeo!.screenH != targetGeo.screenH)) {
+            _aspectFromGeo = targetGeo;
+          }
+          _aspectTargetGeo = targetGeo;
+          _lastAspectRatio ??= settings.aspectRatio;
 
-          return AnnotatedRegion<SystemUiOverlayStyle>(
-            value: overlayStyle,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // Layer 1: Single unified bgChrome canvas (zero multi-layer stripes)
-                Positioned.fill(child: ColoredBox(color: colors.bgChrome)),
+          return AnimatedBuilder(
+            animation: _aspectCurve,
+            builder: (context, _) {
+              final geo = (_aspectFromGeo != null &&
+                      _aspectAnim.isAnimating &&
+                      _aspectFromGeo!.screenW == targetGeo.screenW &&
+                      _aspectFromGeo!.screenH == targetGeo.screenH)
+                  ? _CameraGeometry.lerp(
+                      _aspectFromGeo!,
+                      targetGeo,
+                      _aspectCurve.value,
+                    )
+                  : targetGeo;
+              final quarterTurns = _effectiveQuarterTurnsFor(geo.isLandscape);
+              final iconTurns = geo.isLandscape ? 0.0 : _animatedRotationTurns;
+              final statusOverDark =
+                  geo.isLandscape ? geo.vfRect.top < geo.safeTop : geo.anyOver;
+              final overlayStyle = statusOverDark
+                  ? baseOverlay.copyWith(
+                      statusBarIconBrightness: Brightness.light,
+                      statusBarBrightness: Brightness.dark,
+                    )
+                  : baseOverlay;
+              final backdropColor = Color.lerp(
+                colors.bgChrome,
+                const Color(0xFF0A0E14),
+                geo.anyOverT,
+              )!;
 
-                // Layer 2: Responsive animated viewfinder
-                AnimatedPositioned.fromRect(
-                  rect: geo.vfRect,
-                  duration: _aspectDur,
-                  curve: _snapCurve,
-                  child: _buildViewfinderStage(
-                    colors: colors,
-                    settings: settings,
-                    geo: geo,
-                    quarterTurns: quarterTurns,
-                    iconTurns: iconTurns,
-                  ),
-                ),
+              return AnnotatedRegion<SystemUiOverlayStyle>(
+                value: overlayStyle,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Layer 1: Unified studio/cinema canvas transitioning smoothly
+                    Positioned.fill(child: ColoredBox(color: backdropColor)),
 
-                // Layer 3: Portrait Top Bar & Bottom Deck OR Landscape Rails
-                if (!geo.isLandscape) ...[
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: _buildTopBar(colors, settings, geo, iconTurns),
-                  ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: _buildBottomControlDeck(
-                      colors: colors,
-                      geo: geo,
-                      iconTurns: iconTurns,
+                    // Layer 2: Synchronized animated viewfinder
+                    Positioned.fromRect(
+                      rect: geo.vfRect,
+                      child: _buildViewfinderStage(
+                        colors: colors,
+                        settings: settings,
+                        geo: geo,
+                        quarterTurns: quarterTurns,
+                        iconTurns: iconTurns,
+                      ),
                     ),
-                  ),
-                ] else ...[
-                  Positioned(
-                    top: 0,
-                    bottom: 0,
-                    left: 0,
-                    width: geo.leftChromeEnd,
-                    child: _buildLandscapeLeftRail(colors, settings, geo),
-                  ),
-                  Positioned(
-                    left: geo.leftChromeEnd,
-                    right: geo.rightRailTotalW,
-                    bottom: 0,
-                    height: geo.bottomDeckTotalH,
-                    child: _buildLandscapeBottomZoomBar(colors, geo),
-                  ),
-                  Positioned(
-                    top: 0,
-                    bottom: 0,
-                    right: 0,
-                    width: geo.rightRailTotalW,
-                    child: _buildLandscapeRightRail(colors, geo),
-                  ),
-                ],
 
-                // Layer 4: Quick-tools dismiss scrim & drawer
-                if (_isQuickToolsOpen)
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: _closeQuickTools,
-                      child: const SizedBox.expand(),
+                    // Layer 3: Portrait Top Bar & Bottom Deck OR Landscape Rails
+                    if (!geo.isLandscape) ...[
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: _buildTopBar(colors, settings, geo, iconTurns),
+                      ),
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: _buildBottomControlDeck(
+                          colors: colors,
+                          geo: geo,
+                          iconTurns: iconTurns,
+                        ),
+                      ),
+                    ] else ...[
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        width: geo.leftChromeEnd,
+                        child: _buildLandscapeLeftRail(colors, settings, geo),
+                      ),
+                      Positioned(
+                        left: geo.leftChromeEnd,
+                        right: geo.rightRailTotalW,
+                        bottom: 0,
+                        height: geo.bottomDeckTotalH,
+                        child: _buildLandscapeBottomZoomBar(colors, geo),
+                      ),
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        right: 0,
+                        width: geo.rightRailTotalW,
+                        child: _buildLandscapeRightRail(colors, geo),
+                      ),
+                    ],
+
+                    // Layer 4: Quick-tools dismiss scrim & drawer
+                    if (_isQuickToolsOpen)
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: _closeQuickTools,
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
+                    Positioned(
+                      top: geo.isLandscape ? geo.safeTop + 4 : geo.topChromeEnd,
+                      left: geo.isLandscape ? geo.leftChromeEnd : 0,
+                      right: geo.isLandscape ? geo.rightRailTotalW : 0,
+                      child: _buildQuickToolsDrawer(
+                        colors,
+                        settings,
+                        maxHeight: geo.isLandscape
+                            ? math.max(120.0, geo.screenH - geo.safeTop - 52.0)
+                            : math.max(
+                                140.0,
+                                geo.bottomChromeStart - geo.topChromeEnd - 12.0,
+                              ),
+                      ),
                     ),
-                  ),
-                Positioned(
-                  top: geo.isLandscape ? geo.safeTop + 4 : geo.topChromeEnd,
-                  left: geo.isLandscape ? geo.leftChromeEnd : 0,
-                  right: geo.isLandscape ? geo.rightRailTotalW : 0,
-                  child: _buildQuickToolsDrawer(
-                    colors,
-                    settings,
-                    maxHeight: geo.isLandscape
-                        ? math.max(120.0, geo.screenH - geo.safeTop - 52.0)
-                        : math.max(
-                            140.0,
-                            geo.bottomChromeStart - geo.topChromeEnd - 12.0,
-                          ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           );
         },
       ),
@@ -2350,9 +2414,10 @@ class _CameraScreenState extends State<CameraScreen>
     FulookColors colors,
     SettingsModel settings,
     double iconTurns, {
-    bool isOverlay = false,
+    double overlayT = 0.0,
     double slotSize = 42.0,
   }) {
+    final t = overlayT.clamp(0.0, 1.0);
     final ratioLabel = switch (settings.aspectRatio) {
       CameraAspectRatio.ratioFull => 'Full',
       _ => settings.aspectRatio.displayName,
@@ -2369,11 +2434,17 @@ class _CameraScreenState extends State<CameraScreen>
         settings.showLevel ||
         _ghostEnabled;
 
-    final baseInk =
-        isOverlay ? Colors.white.withValues(alpha: 0.92) : colors.ink2;
-    final mutedInk =
-        isOverlay ? Colors.white.withValues(alpha: 0.58) : colors.muted;
-    final activeInk = isOverlay ? colors.sky : colors.skyDeep;
+    final baseInk = Color.lerp(
+      colors.ink2,
+      Colors.white.withValues(alpha: 0.92),
+      t,
+    )!;
+    final mutedInk = Color.lerp(
+      colors.muted,
+      Colors.white.withValues(alpha: 0.58),
+      t,
+    )!;
+    final activeInk = Color.lerp(colors.skyDeep, colors.sky, t)!;
 
     return [
       _buildTopIconSlot(
@@ -2466,37 +2537,38 @@ class _CameraScreenState extends State<CameraScreen>
     _CameraGeometry geo,
     double iconTurns,
   ) {
-    final isOverlay = geo.topOver;
+    final overlayT = geo.anyOverT.clamp(0.0, 1.0);
     final slotSize = math.min(42.0, geo.topBarH);
     return Stack(
       children: [
-        if (isOverlay)
+        if (overlayT > 0.01)
           Positioned(
             top: 0,
             left: 0,
             right: 0,
             height: geo.topChromeEnd + 22.0,
             child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: 0.36),
-                      Colors.black.withValues(alpha: 0.14),
-                      Colors.transparent,
-                    ],
-                    stops: const [0.0, 0.65, 1.0],
+              child: Opacity(
+                opacity: overlayT,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.36),
+                        Colors.black.withValues(alpha: 0.14),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.65, 1.0],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        AnimatedContainer(
-          duration: _aspectDur,
-          curve: _snapCurve,
-          color: isOverlay ? Colors.transparent : colors.bgChrome,
+        Container(
+          color: Color.lerp(colors.bgChrome, Colors.transparent, overlayT),
           padding: EdgeInsets.only(top: geo.safeTop),
           child: SizedBox(
             height: geo.topBarH,
@@ -2509,7 +2581,7 @@ class _CameraScreenState extends State<CameraScreen>
                   colors,
                   settings,
                   iconTurns,
-                  isOverlay: isOverlay,
+                  overlayT: overlayT,
                   slotSize: slotSize,
                 ).map((w) => Expanded(child: Center(child: w))).toList(),
               ),
@@ -2588,6 +2660,26 @@ class _CameraScreenState extends State<CameraScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          _drawerRow(
+                            colors: colors,
+                            label: 'Tỷ lệ',
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final r in CameraAspectRatio.values)
+                                  _drawerChip(
+                                    colors: colors,
+                                    label: r == CameraAspectRatio.ratioFull
+                                        ? 'Full'
+                                        : r.displayName,
+                                    active: settings.aspectRatio == r,
+                                    onTap: () => _setAspectRatio(r),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
                           _drawerRow(
                             colors: colors,
                             label: 'Hẹn giờ',
@@ -3161,15 +3253,17 @@ class _CameraScreenState extends State<CameraScreen>
                     child: CustomPaint(painter: _CrosshairGridPainter()),
                   ),
                 if (settings.showLevel) _buildHorizonSpiritLevel(colors, geo),
-                if (settings.showWatermark && !geo.bottomOver)
+                if (settings.showWatermark && geo.bottomOverT < 0.99)
                   _buildScrim(
                     isTop: false,
                     height: math.min(150.0, vfSize.height * 0.5),
+                    opacity: 1.0 - geo.bottomOverT,
                   ),
-                if (isTopWm && !geo.topOver)
+                if (isTopWm && geo.topOverT < 0.99)
                   _buildScrim(
                     isTop: true,
                     height: math.min(110.0, vfSize.height * 0.36),
+                    opacity: 1.0 - geo.topOverT,
                   ),
                 Positioned.fill(
                   child: GestureDetector(
@@ -3442,7 +3536,11 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       );
 
-  Widget _buildScrim({required bool isTop, required double height}) =>
+  Widget _buildScrim({
+    required bool isTop,
+    required double height,
+    double opacity = 1.0,
+  }) =>
       Positioned(
         left: 0,
         right: 0,
@@ -3456,7 +3554,9 @@ class _CameraScreenState extends State<CameraScreen>
                 begin: isTop ? Alignment.topCenter : Alignment.bottomCenter,
                 end: isTop ? Alignment.bottomCenter : Alignment.topCenter,
                 colors: [
-                  Colors.black.withValues(alpha: isTop ? 0.32 : 0.42),
+                  Colors.black.withValues(
+                    alpha: (isTop ? 0.32 : 0.42) * opacity.clamp(0.0, 1.0),
+                  ),
                   Colors.transparent,
                 ],
               ),
@@ -4244,37 +4344,38 @@ class _CameraScreenState extends State<CameraScreen>
     required _CameraGeometry geo,
     required double iconTurns,
   }) {
-    final isOverlay = geo.bottomOver;
+    final overlayT = geo.anyOverT.clamp(0.0, 1.0);
     final thumbSide = (geo.shutterSize * 0.68).clamp(42.0, 48.0);
     return Stack(
       children: [
-        if (isOverlay)
+        if (overlayT > 0.01)
           Positioned(
             left: 0,
             right: 0,
             bottom: 0,
             height: geo.bottomDeckTotalH + 26.0,
             child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.bottomCenter,
-                    end: Alignment.topCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: 0.46),
-                      Colors.black.withValues(alpha: 0.22),
-                      Colors.transparent,
-                    ],
-                    stops: const [0.0, 0.68, 1.0],
+              child: Opacity(
+                opacity: overlayT,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.bottomCenter,
+                      end: Alignment.topCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.46),
+                        Colors.black.withValues(alpha: 0.22),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.68, 1.0],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        AnimatedContainer(
-          duration: _aspectDur,
-          curve: _snapCurve,
-          color: isOverlay ? Colors.transparent : colors.bgChrome,
+        Container(
+          color: Color.lerp(colors.bgChrome, Colors.transparent, overlayT),
           padding: EdgeInsets.only(bottom: geo.safeBottom),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -4283,12 +4384,12 @@ class _CameraScreenState extends State<CameraScreen>
                 colors,
                 iconTurns,
                 height: geo.zoomRowH,
-                isOverlay: isOverlay,
+                overlayT: overlayT,
               ),
               _buildModeSwitcherRow(
                 colors,
                 height: geo.modeRowH,
-                isOverlay: isOverlay,
+                overlayT: overlayT,
               ),
               SizedBox(
                 height: geo.shutterRowH,
@@ -4304,31 +4405,31 @@ class _CameraScreenState extends State<CameraScreen>
                               colors,
                               iconTurns,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             )
                           : _buildThumbnailButton(
                               colors,
                               iconTurns,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             ),
                       _buildShutterButton(
                         colors,
                         size: geo.shutterSize,
-                        isOverlay: isOverlay,
+                        overlayT: overlayT,
                       ),
                       _isRecordingVideo
                           ? _buildVideoTorchRowButton(
                               colors,
                               iconTurns,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             )
                           : _buildFlipCameraButton(
                               colors,
                               iconTurns,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             ),
                     ],
                   ),
@@ -4346,7 +4447,7 @@ class _CameraScreenState extends State<CameraScreen>
     FulookColors colors,
     double iconTurns, {
     required double height,
-    required bool isOverlay,
+    double overlayT = 0.0,
   }) =>
       SizedBox(
         height: height,
@@ -4364,12 +4465,12 @@ class _CameraScreenState extends State<CameraScreen>
                 ? _buildExpandedVernierRuler(
                     colors,
                     height: height,
-                    isOverlay: isOverlay,
+                    overlayT: overlayT,
                   )
                 : _buildCompactZoomStops(
                     colors,
                     iconTurns,
-                    isOverlay: isOverlay,
+                    overlayT: overlayT,
                   ),
           ),
         ),
@@ -4378,8 +4479,9 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildCompactZoomStops(
     FulookColors colors,
     double iconTurns, {
-    required bool isOverlay,
+    double overlayT = 0.0,
   }) {
+    final t = overlayT.clamp(0.0, 1.0);
     final stops = _getQuickZoomStops();
     final activeIdx = _nearestQuickStopIndex(stops);
     const double itemW = 46.0;
@@ -4392,9 +4494,9 @@ class _CameraScreenState extends State<CameraScreen>
         child: Container(
           width: stops.length * itemW,
           height: pillH,
-          decoration: isOverlay
+          decoration: t > 0.01
               ? BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.28),
+                  color: Colors.black.withValues(alpha: 0.28 * t),
                   borderRadius: BorderRadius.circular(14),
                 )
               : null,
@@ -4410,9 +4512,11 @@ class _CameraScreenState extends State<CameraScreen>
                 width: itemW - 6,
                 child: Container(
                   decoration: BoxDecoration(
-                    color: isOverlay
-                        ? Colors.white.withValues(alpha: 0.20)
-                        : colors.zoomActiveBg,
+                    color: Color.lerp(
+                      colors.zoomActiveBg,
+                      Colors.white.withValues(alpha: 0.20),
+                      t,
+                    ),
                     borderRadius: BorderRadius.circular(13),
                   ),
                 ),
@@ -4427,11 +4531,13 @@ class _CameraScreenState extends State<CameraScreen>
                       : stop;
                   final label =
                       '${(z - z.roundToDouble()).abs() < 0.05 ? z.round() : z.toStringAsFixed(1)}${active ? '×' : ''}';
-                  final textColor = isOverlay
-                      ? (active
-                          ? colors.sky
-                          : Colors.white.withValues(alpha: 0.85))
-                      : (active ? colors.skyText : colors.muted);
+                  final textColor = active
+                      ? Color.lerp(colors.skyText, colors.sky, t)!
+                      : Color.lerp(
+                          colors.muted,
+                          Colors.white.withValues(alpha: 0.85),
+                          t,
+                        )!;
                   return GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () {
@@ -4473,20 +4579,28 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildExpandedVernierRuler(
     FulookColors colors, {
     required double height,
-    required bool isOverlay,
+    double overlayT = 0.0,
   }) {
+    final t = overlayT.clamp(0.0, 1.0);
     final focalMm = (_baseFocalMm * _currentZoomLevel).round();
     final labelH = math.min(16.0, height * 0.40);
     final rulerH = math.max(18.0, height - labelH - 2.0);
-    final accentColor = isOverlay ? colors.sky : colors.skyDeep;
-    final subColor =
-        isOverlay ? Colors.white.withValues(alpha: 0.72) : colors.muted;
-    final majorColor = isOverlay
-        ? Colors.white.withValues(alpha: 0.85)
-        : colors.ink2.withValues(alpha: 0.72);
-    final minorColor = isOverlay
-        ? Colors.white.withValues(alpha: 0.45)
-        : colors.muted.withValues(alpha: 0.48);
+    final accentColor = Color.lerp(colors.skyDeep, colors.sky, t)!;
+    final subColor = Color.lerp(
+      colors.muted,
+      Colors.white.withValues(alpha: 0.72),
+      t,
+    )!;
+    final majorColor = Color.lerp(
+      colors.ink2.withValues(alpha: 0.72),
+      Colors.white.withValues(alpha: 0.85),
+      t,
+    )!;
+    final minorColor = Color.lerp(
+      colors.muted.withValues(alpha: 0.48),
+      Colors.white.withValues(alpha: 0.45),
+      t,
+    )!;
 
     return ShaderMask(
       key: const ValueKey('expanded_vernier'),
@@ -4557,8 +4671,9 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildModeSwitcherRow(
     FulookColors colors, {
     required double height,
-    required bool isOverlay,
+    double overlayT = 0.0,
   }) {
+    final t = overlayT.clamp(0.0, 1.0);
     const tabs = <(CameraMode, String)>[
       (CameraMode.photo, 'ẢNH'),
       (CameraMode.video, 'VIDEO'),
@@ -4583,11 +4698,13 @@ class _CameraScreenState extends State<CameraScreen>
                     children: List.generate(tabs.length, (i) {
                       final (mode, label) = tabs[i];
                       final selected = i == activeIndex;
-                      final textColor = isOverlay
-                          ? (selected
-                              ? Colors.white
-                              : Colors.white.withValues(alpha: 0.65))
-                          : (selected ? colors.ink : colors.muted);
+                      final textColor = selected
+                          ? Color.lerp(colors.ink, Colors.white, t)!
+                          : Color.lerp(
+                              colors.muted,
+                              Colors.white.withValues(alpha: 0.65),
+                              t,
+                            )!;
                       return Expanded(
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
@@ -4623,7 +4740,7 @@ class _CameraScreenState extends State<CameraScreen>
                       width: 4,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: isOverlay ? colors.sky : colors.skyDeep,
+                        color: Color.lerp(colors.skyDeep, colors.sky, t),
                         shape: BoxShape.circle,
                       ),
                     ),
@@ -4647,16 +4764,21 @@ class _CameraScreenState extends State<CameraScreen>
     bool enabled = true,
     double iconSize = 23,
     double size = 48.0,
-    bool isOverlay = false,
+    double overlayT = 0.0,
   }) {
-    final bg = isOverlay
-        ? (active
-            ? colors.sky.withValues(alpha: 0.28)
-            : Colors.white.withValues(alpha: 0.16))
-        : (active ? colors.skyTint : colors.bgControl);
-    final fg = isOverlay
-        ? (active ? colors.sky : Colors.white)
-        : (active ? colors.skyText : colors.ink);
+    final t = overlayT.clamp(0.0, 1.0);
+    final bg = Color.lerp(
+      active ? colors.skyTint : colors.bgControl,
+      active
+          ? colors.sky.withValues(alpha: 0.28)
+          : Colors.white.withValues(alpha: 0.16),
+      t,
+    );
+    final fg = Color.lerp(
+      active ? colors.skyText : colors.ink,
+      active ? colors.sky : Colors.white,
+      t,
+    );
 
     return Tooltip(
       message: tooltip,
@@ -4688,7 +4810,7 @@ class _CameraScreenState extends State<CameraScreen>
     FulookColors colors,
     double iconTurns, {
     double size = 48.0,
-    bool isOverlay = false,
+    double overlayT = 0.0,
   }) =>
       _buildVideoDeckCircleButton(
         colors: colors,
@@ -4699,14 +4821,14 @@ class _CameraScreenState extends State<CameraScreen>
         onTap: _togglePauseVideoRecording,
         iconSize: 24,
         size: size,
-        isOverlay: isOverlay,
+        overlayT: overlayT,
       );
 
   Widget _buildVideoTorchRowButton(
     FulookColors colors,
     double iconTurns, {
     double size = 48.0,
-    bool isOverlay = false,
+    double overlayT = 0.0,
   }) =>
       _buildVideoDeckCircleButton(
         colors: colors,
@@ -4720,15 +4842,16 @@ class _CameraScreenState extends State<CameraScreen>
         onTap: _toggleVideoTorch,
         iconSize: 22,
         size: size,
-        isOverlay: isOverlay,
+        overlayT: overlayT,
       );
 
   Widget _buildThumbnailButton(
     FulookColors colors,
     double iconTurns, {
     double size = 48.0,
-    bool isOverlay = false,
+    double overlayT = 0.0,
   }) {
+    final t = overlayT.clamp(0.0, 1.0);
     final isVideoThumb = _latestThumbnailPath != null &&
         StorageService.isVideo(_latestThumbnailPath!);
     final webThumbBytes = (_hasValidThumbnail &&
@@ -4738,6 +4861,7 @@ class _CameraScreenState extends State<CameraScreen>
         ? StorageService.instance.peekWebPhotoBytes(_latestThumbnailPath!)
         : null;
     final boxSide = size + 6.0;
+    final placeholderIconColor = Color.lerp(colors.muted, Colors.white70, t);
     return GestureDetector(
       onTap: _isRecordingVideo ? null : _openGallery,
       behavior: HitTestBehavior.opaque,
@@ -4761,9 +4885,11 @@ class _CameraScreenState extends State<CameraScreen>
                     width: size,
                     height: size,
                     decoration: BoxDecoration(
-                      color: isOverlay
-                          ? Colors.white.withValues(alpha: 0.16)
-                          : colors.bgControl,
+                      color: Color.lerp(
+                        colors.bgControl,
+                        Colors.white.withValues(alpha: 0.16),
+                        t,
+                      ),
                       borderRadius: BorderRadius.circular(13),
                     ),
                     clipBehavior: Clip.antiAlias,
@@ -4787,17 +4913,13 @@ class _CameraScreenState extends State<CameraScreen>
                                         cacheWidth: 144,
                                         errorBuilder: (_, _, _) => Icon(
                                           Icons.photo_outlined,
-                                          color: isOverlay
-                                              ? Colors.white70
-                                              : colors.muted,
+                                          color: placeholderIconColor,
                                           size: 22,
                                         ),
                                       )
                                     : Icon(
                                         Icons.photo_library_outlined,
-                                        color: isOverlay
-                                            ? Colors.white70
-                                            : colors.muted,
+                                        color: placeholderIconColor,
                                         size: 22,
                                       ))
                                 : Image.file(
@@ -4806,15 +4928,13 @@ class _CameraScreenState extends State<CameraScreen>
                                     cacheWidth: 144,
                                     errorBuilder: (_, _, _) => Icon(
                                       Icons.photo_outlined,
-                                      color: isOverlay
-                                          ? Colors.white70
-                                          : colors.muted,
+                                      color: placeholderIconColor,
                                       size: 22,
                                     ),
                                   )))
                         : Icon(
                             Icons.photo_library_outlined,
-                            color: isOverlay ? Colors.white70 : colors.muted,
+                            color: placeholderIconColor,
                             size: 22,
                           ),
                   ),
@@ -4831,9 +4951,11 @@ class _CameraScreenState extends State<CameraScreen>
                         color: const Color(0xFF0EA5E9),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: isOverlay
-                              ? const Color(0xCC0F172A)
-                              : colors.bgChrome,
+                          color: Color.lerp(
+                            colors.bgChrome,
+                            const Color(0xCC0F172A),
+                            t,
+                          )!,
                           width: 1.5,
                         ),
                       ),
@@ -4862,8 +4984,9 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildShutterButton(
     FulookColors colors, {
     double size = 72.0,
-    bool isOverlay = false,
+    double overlayT = 0.0,
   }) {
+    final t = overlayT.clamp(0.0, 1.0);
     final isVideo = _cameraMode == CameraMode.video;
     final isStopSquare = _isRecordingVideo || _isIntervalRunning;
     final coreSize = isStopSquare
@@ -4901,16 +5024,18 @@ class _CameraScreenState extends State<CameraScreen>
                     ? const Color(0xFFEF4444)
                     : (_isIntervalRunning
                         ? colors.skyDeep
-                        : (isOverlay
-                            ? Colors.white.withValues(alpha: 0.92)
-                            : colors.shutterCore)),
+                        : Color.lerp(
+                            colors.shutterCore,
+                            Colors.white.withValues(alpha: 0.92),
+                            t,
+                          )),
                 borderRadius: BorderRadius.circular(
                   isStopSquare ? 6 : size / 2,
                 ),
                 border: (isVideo || _isIntervalRunning)
                     ? null
                     : Border.all(
-                        color: isOverlay ? Colors.white : colors.shutterBorder,
+                        color: Color.lerp(colors.shutterBorder, Colors.white, t)!,
                         width: 1.5,
                       ),
               ),
@@ -4925,8 +5050,9 @@ class _CameraScreenState extends State<CameraScreen>
     FulookColors colors,
     double iconTurns, {
     double size = 48.0,
-    bool isOverlay = false,
+    double overlayT = 0.0,
   }) {
+    final t = overlayT.clamp(0.0, 1.0);
     final canFlip =
         !_isRecordingVideo && (_isDemoMode || _cameras.length >= 2);
     return Tooltip(
@@ -4938,9 +5064,9 @@ class _CameraScreenState extends State<CameraScreen>
         child: Container(
           width: size,
           height: size,
-          decoration: isOverlay
+          decoration: t > 0.01
               ? BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.14),
+                  color: Colors.white.withValues(alpha: 0.14 * t),
                   shape: BoxShape.circle,
                 )
               : null,
@@ -4955,7 +5081,7 @@ class _CameraScreenState extends State<CameraScreen>
                 child: Icon(
                   Icons.cameraswitch_outlined,
                   size: 25,
-                  color: isOverlay ? Colors.white : colors.ink,
+                  color: Color.lerp(colors.ink, Colors.white, t),
                 ),
               ),
             ),
@@ -4974,32 +5100,33 @@ class _CameraScreenState extends State<CameraScreen>
     SettingsModel settings,
     _CameraGeometry geo,
   ) {
-    final isOverlay = geo.leftOver;
+    final overlayT = geo.anyOverT.clamp(0.0, 1.0);
     final slotSize = math.min(42.0, geo.leftRailW - 4.0);
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (isOverlay)
+        if (overlayT > 0.01)
           IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: [
-                    Colors.black.withValues(alpha: 0.38),
-                    Colors.black.withValues(alpha: 0.14),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.65, 1.0],
+            child: Opacity(
+              opacity: overlayT,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.38),
+                      Colors.black.withValues(alpha: 0.14),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.65, 1.0],
+                  ),
                 ),
               ),
             ),
           ),
-        AnimatedContainer(
-          duration: _aspectDur,
-          curve: _snapCurve,
-          color: isOverlay ? Colors.transparent : colors.bgChrome,
+        Container(
+          color: Color.lerp(colors.bgChrome, Colors.transparent, overlayT),
           padding: EdgeInsets.only(
             left: geo.safeLeft,
             top: geo.safeTop,
@@ -5011,7 +5138,7 @@ class _CameraScreenState extends State<CameraScreen>
               colors,
               settings,
               0,
-              isOverlay: isOverlay,
+              overlayT: overlayT,
               slotSize: slotSize,
             ).map((w) => Flexible(child: w)).toList(),
           ),
@@ -5024,37 +5151,38 @@ class _CameraScreenState extends State<CameraScreen>
     FulookColors colors,
     _CameraGeometry geo,
   ) {
-    final isOverlay = geo.bottomOver;
+    final overlayT = geo.anyOverT.clamp(0.0, 1.0);
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (isOverlay)
+        if (overlayT > 0.01)
           IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [
-                    Colors.black.withValues(alpha: 0.42),
-                    Colors.black.withValues(alpha: 0.16),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.65, 1.0],
+            child: Opacity(
+              opacity: overlayT,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.42),
+                      Colors.black.withValues(alpha: 0.16),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.65, 1.0],
+                  ),
                 ),
               ),
             ),
           ),
-        AnimatedContainer(
-          duration: _aspectDur,
-          curve: _snapCurve,
-          color: isOverlay ? Colors.transparent : colors.bgChrome,
+        Container(
+          color: Color.lerp(colors.bgChrome, Colors.transparent, overlayT),
           padding: EdgeInsets.only(bottom: geo.safeBottom),
           child: _buildZoomDialRow(
             colors,
             0,
             height: geo.zoomRowH,
-            isOverlay: isOverlay,
+            overlayT: overlayT,
           ),
         ),
       ],
@@ -5070,32 +5198,33 @@ class _CameraScreenState extends State<CameraScreen>
       (CameraMode.video, 'VID'),
       (CameraMode.compare, 'SO'),
     ];
-    final isOverlay = geo.rightOver;
+    final overlayT = geo.anyOverT.clamp(0.0, 1.0);
     final thumbSide = (geo.shutterSize * 0.68).clamp(42.0, 48.0);
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (isOverlay)
+        if (overlayT > 0.01)
           IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerRight,
-                  end: Alignment.centerLeft,
-                  colors: [
-                    Colors.black.withValues(alpha: 0.46),
-                    Colors.black.withValues(alpha: 0.20),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.65, 1.0],
+            child: Opacity(
+              opacity: overlayT,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerRight,
+                    end: Alignment.centerLeft,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.46),
+                      Colors.black.withValues(alpha: 0.20),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.65, 1.0],
+                  ),
                 ),
               ),
             ),
           ),
-        AnimatedContainer(
-          duration: _aspectDur,
-          curve: _snapCurve,
-          color: isOverlay ? Colors.transparent : colors.bgChrome,
+        Container(
+          color: Color.lerp(colors.bgChrome, Colors.transparent, overlayT),
           padding: EdgeInsets.only(
             right: geo.safeRight,
             top: geo.safeTop,
@@ -5120,13 +5249,13 @@ class _CameraScreenState extends State<CameraScreen>
                               colors,
                               0,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             )
                           : _buildThumbnailButton(
                               colors,
                               0,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             ),
                       Column(
                         mainAxisSize: MainAxisSize.min,
@@ -5134,7 +5263,7 @@ class _CameraScreenState extends State<CameraScreen>
                           _buildShutterButton(
                             colors,
                             size: geo.shutterSize,
-                            isOverlay: isOverlay,
+                            overlayT: overlayT,
                           ),
                           const SizedBox(height: 8),
                           FittedBox(
@@ -5157,10 +5286,12 @@ class _CameraScreenState extends State<CameraScreen>
                                     ),
                                     decoration: BoxDecoration(
                                       color: active
-                                          ? (isOverlay
-                                              ? Colors.white
-                                                  .withValues(alpha: 0.20)
-                                              : colors.skyTint)
+                                          ? Color.lerp(
+                                              colors.skyTint,
+                                              Colors.white
+                                                  .withValues(alpha: 0.20),
+                                              overlayT,
+                                            )
                                           : Colors.transparent,
                                       borderRadius: BorderRadius.circular(8),
                                     ),
@@ -5168,12 +5299,16 @@ class _CameraScreenState extends State<CameraScreen>
                                       e.$2,
                                       style: TextStyle(
                                         color: active
-                                            ? (isOverlay
-                                                ? colors.sky
-                                                : colors.skyText)
-                                            : (isOverlay
-                                                ? Colors.white70
-                                                : colors.muted),
+                                            ? Color.lerp(
+                                                colors.skyText,
+                                                colors.sky,
+                                                overlayT,
+                                              )
+                                            : Color.lerp(
+                                                colors.muted,
+                                                Colors.white70,
+                                                overlayT,
+                                              ),
                                         fontSize: 10,
                                         fontWeight: FontWeight.w700,
                                       ),
@@ -5190,13 +5325,13 @@ class _CameraScreenState extends State<CameraScreen>
                               colors,
                               0,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             )
                           : _buildFlipCameraButton(
                               colors,
                               0,
                               size: thumbSide,
-                              isOverlay: isOverlay,
+                              overlayT: overlayT,
                             ),
                     ],
                   ),
@@ -5423,10 +5558,20 @@ class _CameraGeometry {
   final bool bottomOver;
   final bool leftOver;
   final bool rightOver;
+  final double topOverT;
+  final double bottomOverT;
+  final double leftOverT;
+  final double rightOverT;
   final double vfInsetTop;
   final double vfInsetBottom;
   final double vfInsetLeft;
   final double vfInsetRight;
+
+  bool get anyOver => topOver || bottomOver || leftOver || rightOver;
+  double get anyOverT => math.max(
+        math.max(topOverT, bottomOverT),
+        math.max(leftOverT, rightOverT),
+      );
 
   const _CameraGeometry({
     required this.isLandscape,
@@ -5455,11 +5600,67 @@ class _CameraGeometry {
     required this.bottomOver,
     required this.leftOver,
     required this.rightOver,
+    required this.topOverT,
+    required this.bottomOverT,
+    required this.leftOverT,
+    required this.rightOverT,
     required this.vfInsetTop,
     required this.vfInsetBottom,
     required this.vfInsetLeft,
     required this.vfInsetRight,
   });
+
+  factory _CameraGeometry.lerp(
+    _CameraGeometry a,
+    _CameraGeometry b,
+    double t,
+  ) {
+    final ct = t.clamp(0.0, 1.0);
+    final topOverT = ui.lerpDouble(a.topOverT, b.topOverT, ct)!;
+    final bottomOverT = ui.lerpDouble(a.bottomOverT, b.bottomOverT, ct)!;
+    final leftOverT = ui.lerpDouble(a.leftOverT, b.leftOverT, ct)!;
+    final rightOverT = ui.lerpDouble(a.rightOverT, b.rightOverT, ct)!;
+    return _CameraGeometry(
+      isLandscape: b.isLandscape,
+      screenW: b.screenW,
+      screenH: b.screenH,
+      safeTop: b.safeTop,
+      safeBottom: b.safeBottom,
+      safeLeft: b.safeLeft,
+      safeRight: b.safeRight,
+      topBarH: b.topBarH,
+      zoomRowH: b.zoomRowH,
+      modeRowH: b.modeRowH,
+      shutterSize: b.shutterSize,
+      shutterRowH: b.shutterRowH,
+      bottomPad: b.bottomPad,
+      leftRailW: b.leftRailW,
+      rightRailW: b.rightRailW,
+      topChromeEnd: ui.lerpDouble(a.topChromeEnd, b.topChromeEnd, ct)!,
+      bottomDeckTotalH:
+          ui.lerpDouble(a.bottomDeckTotalH, b.bottomDeckTotalH, ct)!,
+      bottomChromeStart:
+          ui.lerpDouble(a.bottomChromeStart, b.bottomChromeStart, ct)!,
+      leftChromeEnd: ui.lerpDouble(a.leftChromeEnd, b.leftChromeEnd, ct)!,
+      rightRailTotalW:
+          ui.lerpDouble(a.rightRailTotalW, b.rightRailTotalW, ct)!,
+      rightChromeStart:
+          ui.lerpDouble(a.rightChromeStart, b.rightChromeStart, ct)!,
+      vfRect: Rect.lerp(a.vfRect, b.vfRect, ct)!,
+      topOver: topOverT >= 0.5,
+      bottomOver: bottomOverT >= 0.5,
+      leftOver: leftOverT >= 0.5,
+      rightOver: rightOverT >= 0.5,
+      topOverT: topOverT,
+      bottomOverT: bottomOverT,
+      leftOverT: leftOverT,
+      rightOverT: rightOverT,
+      vfInsetTop: ui.lerpDouble(a.vfInsetTop, b.vfInsetTop, ct)!,
+      vfInsetBottom: ui.lerpDouble(a.vfInsetBottom, b.vfInsetBottom, ct)!,
+      vfInsetLeft: ui.lerpDouble(a.vfInsetLeft, b.vfInsetLeft, ct)!,
+      vfInsetRight: ui.lerpDouble(a.vfInsetRight, b.vfInsetRight, ct)!,
+    );
+  }
 
   factory _CameraGeometry.compute({
     required BoxConstraints constraints,
@@ -5549,6 +5750,10 @@ class _CameraGeometry {
         bottomOver: bottomOver,
         leftOver: false,
         rightOver: false,
+        topOverT: topOver ? 1.0 : 0.0,
+        bottomOverT: bottomOver ? 1.0 : 0.0,
+        leftOverT: 0.0,
+        rightOverT: 0.0,
         vfInsetTop: vfInsetTop,
         vfInsetBottom: vfInsetBottom,
         vfInsetLeft: wmMargin,
@@ -5646,6 +5851,10 @@ class _CameraGeometry {
       bottomOver: bottomOver,
       leftOver: leftOver,
       rightOver: rightOver,
+      topOverT: 0.0,
+      bottomOverT: bottomOver ? 1.0 : 0.0,
+      leftOverT: leftOver ? 1.0 : 0.0,
+      rightOverT: rightOver ? 1.0 : 0.0,
       vfInsetTop: vfInsetTop,
       vfInsetBottom: vfInsetBottom,
       vfInsetLeft: vfInsetLeft,

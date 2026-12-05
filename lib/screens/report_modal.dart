@@ -82,7 +82,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   }
 
   Future<void> _hydrateMissingMetadata() async {
-    if (_resolvedItems.isEmpty || kIsWeb) return;
+    if (_resolvedItems.isEmpty) return;
 
     final updated = List<ReportEvidenceItem>.from(_resolvedItems);
     bool changed = false;
@@ -90,11 +90,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     await Future.wait(
       List.generate(updated.length, (index) async {
         final item = updated[index];
-        try {
-          if (await item.file.exists()) {
-            _fileDateCache[item.file.path] = await item.file.lastModified();
-          }
-        } catch (_) {}
+        final isWebItem = kIsWeb || item.file.path.startsWith('web://');
+        if (!isWebItem) {
+          try {
+            if (await item.file.exists()) {
+              _fileDateCache[item.file.path] = await item.file.lastModified();
+            }
+          } catch (_) {}
+        }
 
         if (item.metadata == null) {
           try {
@@ -151,6 +154,12 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       HapticFeedback.lightImpact();
       setState(() {
         _savedPdfFile = pdfFile;
+        _isGenerating = false;
+      });
+    } on UnsupportedError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.message ?? 'Không hỗ trợ xuất PDF trên nền tảng này.';
         _isGenerating = false;
       });
     } catch (e) {
@@ -671,30 +680,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                         size: 26,
                       ),
                     )
-                  : kIsWeb
-                  ? Container(
-                      color: c.bgControl,
-                      child: Icon(
-                        Icons.photo_outlined,
-                        color: c.muted,
-                        size: 22,
-                      ),
-                    )
-                  : Image.file(
-                      item.file,
-                      width: 60,
-                      height: 60,
-                      fit: BoxFit.cover,
-                      cacheWidth: 160,
-                      errorBuilder: (_, _, _) => Container(
-                        color: c.bgControl,
-                        child: Icon(
-                          Icons.image_not_supported_outlined,
-                          color: c.muted,
-                          size: 20,
-                        ),
-                      ),
-                    ),
+                  : _buildEvidencePhotoThumb(c, item.file),
             ),
           ),
           const SizedBox(width: 12),
@@ -752,6 +738,42 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildEvidencePhotoThumb(FulookColors c, File file) {
+    final fallback = Container(
+      color: c.bgControl,
+      child: Icon(
+        Icons.image_not_supported_outlined,
+        color: c.muted,
+        size: 20,
+      ),
+    );
+    final webBytes = StorageService.instance.peekWebPhotoBytes(file.path);
+    if (webBytes != null) {
+      return Image.memory(
+        webBytes,
+        width: 60,
+        height: 60,
+        fit: BoxFit.cover,
+        cacheWidth: 160,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    }
+    if (kIsWeb || file.path.startsWith('web://')) {
+      return Container(
+        color: c.bgControl,
+        child: Icon(Icons.photo_outlined, color: c.muted, size: 22),
+      );
+    }
+    return Image.file(
+      file,
+      width: 60,
+      height: 60,
+      fit: BoxFit.cover,
+      cacheWidth: 160,
+      errorBuilder: (_, _, _) => fallback,
     );
   }
 }

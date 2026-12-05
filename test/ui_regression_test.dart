@@ -1895,6 +1895,8 @@ void main() {
             expect(find.text('Xuất CSV'), findsOneWidget);
 
             // Export CSV copies RFC-4180 log to clipboard
+            await tester.ensureVisible(find.text('Xuất CSV'));
+            await tester.pump();
             await tester.tap(find.text('Xuất CSV'));
             await tester.pump(const Duration(milliseconds: 200));
             expect(
@@ -1949,6 +1951,8 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 150));
 
+        await tester.ensureVisible(find.text('Ghép 2 ảnh'));
+        await tester.pump();
         await tester.tap(find.text('Ghép 2 ảnh'));
         await tester.pump(const Duration(milliseconds: 50));
         for (int i = 0;
@@ -2001,6 +2005,8 @@ void main() {
           ),
         );
 
+        await tester.ensureVisible(find.text('Cắt 1:1'));
+        await tester.pump();
         await tester.tap(find.text('Cắt 1:1'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
@@ -2029,6 +2035,8 @@ void main() {
         final croppedDecoded = img.decodeImage(croppedBytes!);
         expect(croppedDecoded!.width, croppedDecoded.height);
 
+        await tester.ensureVisible(find.text('Làm nét'));
+        await tester.pump();
         await tester.tap(find.text('Làm nét'));
         await tester.pump(const Duration(milliseconds: 50));
         for (int i = 0;
@@ -2098,6 +2106,113 @@ void main() {
               findsOneWidget,
             );
           }
+        }
+      },
+    );
+
+    testWidgets(
+      'FullScreenPhotoViewer keeps comfortable action button widths + web:// thumbnails render in StampStudio & OfflineReportModal',
+      (tester) async {
+        final storage = StorageService.instance;
+        storage.clearMemoryCacheForTest();
+        final sampleImg = img.Image(width: 120, height: 90);
+        img.fill(sampleImg, color: img.ColorRgb8(24, 96, 176));
+        final sampleJpg = Uint8List.fromList(img.encodeJpg(sampleImg));
+        final webPhoto = await tester.runAsync(
+          () => storage.savePhotoBytesForWeb(
+            sampleJpg,
+            metadata: MediaMetadata(
+              timestamp: DateTime(2026, 12, 5, 16, 30, 0),
+              latitude: 21.0361,
+              longitude: 105.7908,
+              address: 'Trạm Web 01',
+              customNote: 'Kiểm tra web:// UI',
+              showCustomNote: true,
+            ),
+          ),
+        );
+        expect(webPhoto, isNotNull);
+
+        _setViewport(tester, const Size(360, 780));
+        await _pumpAndCheckNoOverflow(
+          tester,
+          FullScreenPhotoViewer(
+            key: UniqueKey(),
+            photos: [webPhoto!],
+            initialIndex: 0,
+          ),
+        );
+        final reportSize = tester.getSize(find.byTooltip('Xuất PDF'));
+        expect(reportSize.width, greaterThanOrEqualTo(58.0));
+
+        await _pumpAndCheckNoOverflow(
+          tester,
+          StampStudioScreen(key: UniqueKey(), previewPhotoFile: webPhoto),
+        );
+        expect(find.byType(Image), findsWidgets);
+
+        await _pumpAndCheckNoOverflow(
+          tester,
+          OfflineReportModal(
+            key: UniqueKey(),
+            projectName: 'Web Report Preview',
+            items: [ReportEvidenceItem(file: webPhoto)],
+          ),
+        );
+        expect(find.byType(Image), findsWidgets);
+        expect(find.textContaining('Trạm Web 01'), findsOneWidget);
+
+        storage.clearMemoryCacheForTest();
+      },
+    );
+
+    testWidgets(
+      'CameraScreen aspect ratio switching (4:3 -> 16:9 -> 1:1 -> Full) animates mid-frame cleanly without overflow & offers Quick-Tools Tỷ lệ row',
+      (tester) async {
+        for (final vp in const [Size(396, 858), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() async {
+            await SettingsController.instance.resetToDefaults();
+          });
+          await _pumpAndCheckNoOverflow(
+            tester,
+            CameraScreen(key: UniqueKey()),
+          );
+          expect(
+            SettingsController.instance.settings.aspectRatio,
+            CameraAspectRatio.ratio4_3,
+          );
+
+          final aspectBtn = find.byTooltip('Tỷ lệ khung hình');
+          for (final expected in const [
+            CameraAspectRatio.ratio16_9,
+            CameraAspectRatio.ratio1_1,
+            CameraAspectRatio.ratioFull,
+            CameraAspectRatio.ratio4_3,
+          ]) {
+            await tester.tap(aspectBtn);
+            await tester.pump(const Duration(milliseconds: 60));
+            expect(tester.takeException(), isNull);
+            await tester.pump(const Duration(milliseconds: 90));
+            expect(tester.takeException(), isNull);
+            await tester.pump(const Duration(milliseconds: 220));
+            expect(tester.takeException(), isNull);
+            expect(SettingsController.instance.settings.aspectRatio, expected);
+          }
+
+          await tester.tap(find.byIcon(Icons.tune_rounded));
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Tỷ lệ'), findsOneWidget);
+          final chip169 = find.text('16:9');
+          await tester.ensureVisible(chip169);
+          await tester.pump();
+          await tester.tap(chip169);
+          await tester.pump(const Duration(milliseconds: 320));
+          expect(tester.takeException(), isNull);
+          expect(
+            SettingsController.instance.settings.aspectRatio,
+            CameraAspectRatio.ratio16_9,
+          );
         }
       },
     );

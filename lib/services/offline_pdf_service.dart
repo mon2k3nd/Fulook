@@ -171,8 +171,9 @@ class OfflinePdfService {
       // immediate codec disposal to keep peak memory minimal on Android.
       for (final item in pageItems) {
         ui.Image? thumb;
+        final isWebItem = kIsWeb || item.file.path.startsWith('web://');
         DateTime itemTime = item.metadata?.timestamp ?? generatedAt;
-        if (item.metadata == null) {
+        if (item.metadata == null && !isWebItem) {
           try {
             itemTime = await item.file.lastModified();
           } catch (_) {}
@@ -182,16 +183,18 @@ class OfflinePdfService {
         if (!item.isVideo && !StorageService.isVideoFile(item.file)) {
           ui.Codec? codec;
           try {
-            if (await item.file.exists()) {
-              final raw = await item.file.readAsBytes();
-              if (raw.isNotEmpty) {
-                codec = await ui.instantiateImageCodec(
-                  raw,
-                  targetWidth: 320,
-                );
-                final frame = await codec.getNextFrame();
-                thumb = frame.image;
-              }
+            final Uint8List? raw = isWebItem
+                ? StorageService.instance.peekWebPhotoBytes(item.file.path)
+                : (await item.file.exists()
+                    ? await item.file.readAsBytes()
+                    : null);
+            if (raw != null && raw.isNotEmpty) {
+              codec = await ui.instantiateImageCodec(
+                raw,
+                targetWidth: 320,
+              );
+              final frame = await codec.getNextFrame();
+              thumb = frame.image;
             }
           } catch (e) {
             debugPrint('OfflinePdfService thumb decode skipped: $e');

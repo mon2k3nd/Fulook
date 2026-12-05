@@ -254,7 +254,7 @@ class WatermarkService {
         rendered.width > 0 &&
         rendered.height > 0) {
       // Fast Android native hardware JPEG compression straight to outputPath (~30ms)
-      if (Platform.isAndroid) {
+      if (!kIsWeb && Platform.isAndroid) {
         try {
           final encodedPath = await _imageEncodeChannel.invokeMethod<String>(
             'encodeRgbaToJpeg',

@@ -59,9 +59,15 @@ Widget _buildGalleryPhotoImage(
 
 Future<void> _evictGalleryPhotoFileCache(File file) async {
   if (kIsWeb || file.path.startsWith('web://')) return;
+  final provider = FileImage(file);
   try {
-    await FileImage(file).evict();
+    await provider.evict();
   } catch (_) {}
+  for (final width in const [144, 160, 320, 640]) {
+    try {
+      await ResizeImage(provider, width: width).evict();
+    } catch (_) {}
+  }
 }
 
 String _extractFileName(String path) {
@@ -1639,9 +1645,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 Expanded(
                   child: Align(
                     alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -3254,7 +3260,11 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
         updatedMeta ?? await StorageService.instance.loadMediaMetadata(targetFile);
     if (!mounted) return;
     setState(() {
-      _photos[_currentIndex] = targetFile;
+      final targetIdx = _photos.indexWhere((f) => f.path == originalFile.path);
+      final updateIdx = targetIdx != -1 ? targetIdx : _currentIndex;
+      if (updateIdx >= 0 && updateIdx < _photos.length) {
+        _photos[updateIdx] = targetFile;
+      }
       if (refreshedMeta != null) {
         _metadataMap[targetFile.path] = refreshedMeta;
       }
@@ -3283,8 +3293,14 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     setState(() => _isRotating = true);
     try {
       final rotated = await StorageService.instance.rotatePhoto90(currentFile);
-      final targetFile = rotated ?? currentFile;
-      await _applyPhotoTransformResult(currentFile, targetFile);
+      if (!mounted) return;
+      if (rotated == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể xoay ảnh')),
+        );
+        return;
+      }
+      await _applyPhotoTransformResult(currentFile, rotated);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -3758,7 +3774,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
             Expanded(
               child: PageView.builder(
                 controller: _pageController,
-                physics: _isPhotoZoomed
+                physics: (_isPhotoZoomed || _isPhotoActionBusy)
                     ? const NeverScrollableScrollPhysics()
                     : const BouncingScrollPhysics(),
                 itemCount: _photos.length,
@@ -4209,6 +4225,97 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     required EdgeInsets padding,
   }) {
     final barHeight = isLandscape ? 48.0 : 60.0;
+    final actions = <Widget>[
+      _buildBottomAction(
+        icon: Icons.description_outlined,
+        label: 'Báo cáo',
+        tooltip: 'Xuất PDF',
+        color: c.ink,
+        compact: isLandscape,
+        onTap: _openSingleItemReport,
+      ),
+      _buildBottomAction(
+        icon: Icons.info_outline_rounded,
+        label: 'Thông số',
+        tooltip: 'Thông số',
+        color: _showExifDrawer ? c.skyDeep : c.ink,
+        isActive: _showExifDrawer,
+        activeTint: c.skyTint,
+        compact: isLandscape,
+        onTap: _toggleExifDrawer,
+      ),
+      _buildBottomAction(
+        icon: Icons.edit_outlined,
+        label: 'Ghi chú',
+        tooltip: 'Sửa ghi chú',
+        color: _showNoteDrawer ? c.skyDeep : c.ink,
+        isActive: _showNoteDrawer,
+        activeTint: c.skyTint,
+        compact: isLandscape,
+        onTap: _toggleNoteDrawer,
+      ),
+      if (!isVideo) ...[
+        _buildBottomAction(
+          icon: Icons.rotate_90_degrees_cw_rounded,
+          label: 'Xoay 90°',
+          tooltip: 'Xoay ảnh 90°',
+          color: _isRotating ? c.muted : c.ink,
+          compact: isLandscape,
+          onTap: _rotateCurrentPhoto,
+        ),
+        _buildBottomAction(
+          icon: Icons.flip_rounded,
+          label: 'Lật ngang',
+          tooltip: 'Lật ngang',
+          color: _isFlipping ? c.muted : c.ink,
+          compact: isLandscape,
+          onTap: _flipCurrentPhoto,
+        ),
+        _buildBottomAction(
+          icon: Icons.branding_watermark_outlined,
+          label: 'Đóng tem',
+          tooltip: 'Đóng tem lên ảnh',
+          color: _isStamping ? c.muted : c.ink,
+          compact: isLandscape,
+          onTap: _retroStampCurrentPhoto,
+        ),
+        _buildBottomAction(
+          icon: Icons.crop_rounded,
+          label: 'Cắt 1:1',
+          tooltip: 'Cắt khung ảnh',
+          color: _isCropping ? c.muted : c.ink,
+          compact: isLandscape,
+          onTap: _showCropAspectSheet,
+        ),
+        _buildBottomAction(
+          icon: Icons.auto_fix_high_rounded,
+          label: 'Làm nét',
+          tooltip: 'Làm nét ảnh',
+          color: _isEnhancing ? c.muted : c.ink,
+          compact: isLandscape,
+          onTap: _enhanceCurrentPhoto,
+        ),
+      ],
+      _buildBottomAction(
+        icon: Icons.ios_share_rounded,
+        label: 'Chia sẻ',
+        tooltip: 'Chia sẻ',
+        color: c.ink,
+        compact: isLandscape,
+        onTap: _shareCurrentMedia,
+      ),
+      _buildBottomAction(
+        icon: Icons.delete_outline_rounded,
+        label: 'Xóa',
+        tooltip: 'Xóa',
+        color: c.danger,
+        compact: isLandscape,
+        onTap: _confirmDelete,
+      ),
+    ];
+
+    final minItemWidth = isLandscape ? 48.0 : 62.0;
+
     return Container(
       padding: EdgeInsets.only(
         bottom: padding.bottom,
@@ -4221,95 +4328,29 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
           constraints: const BoxConstraints(maxWidth: 680),
           child: SizedBox(
             height: barHeight,
-            child: Row(
-              children: [
-                _buildBottomAction(
-                  icon: Icons.description_outlined,
-                  label: 'Báo cáo',
-                  tooltip: 'Xuất PDF',
-                  color: c.ink,
-                  compact: isLandscape,
-                  onTap: _openSingleItemReport,
-                ),
-                _buildBottomAction(
-                  icon: Icons.info_outline_rounded,
-                  label: 'Thông số',
-                  tooltip: 'Thông số',
-                  color: _showExifDrawer ? c.skyDeep : c.ink,
-                  isActive: _showExifDrawer,
-                  activeTint: c.skyTint,
-                  compact: isLandscape,
-                  onTap: _toggleExifDrawer,
-                ),
-                _buildBottomAction(
-                  icon: Icons.edit_outlined,
-                  label: 'Ghi chú',
-                  tooltip: 'Sửa ghi chú',
-                  color: _showNoteDrawer ? c.skyDeep : c.ink,
-                  isActive: _showNoteDrawer,
-                  activeTint: c.skyTint,
-                  compact: isLandscape,
-                  onTap: _toggleNoteDrawer,
-                ),
-                if (!isVideo) ...[
-                  _buildBottomAction(
-                    icon: Icons.rotate_90_degrees_cw_rounded,
-                    label: 'Xoay 90°',
-                    tooltip: 'Xoay ảnh 90°',
-                    color: _isRotating ? c.muted : c.ink,
-                    compact: isLandscape,
-                    onTap: _rotateCurrentPhoto,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final canSpread =
+                    constraints.maxWidth >= actions.length * minItemWidth;
+                if (canSpread) {
+                  return Row(
+                    children: [
+                      for (final action in actions) Expanded(child: action),
+                    ],
+                  );
+                }
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    children: [
+                      for (final action in actions)
+                        SizedBox(width: minItemWidth, child: action),
+                    ],
                   ),
-                  _buildBottomAction(
-                    icon: Icons.flip_rounded,
-                    label: 'Lật ngang',
-                    tooltip: 'Lật ngang',
-                    color: _isFlipping ? c.muted : c.ink,
-                    compact: isLandscape,
-                    onTap: _flipCurrentPhoto,
-                  ),
-                  _buildBottomAction(
-                    icon: Icons.branding_watermark_outlined,
-                    label: 'Đóng tem',
-                    tooltip: 'Đóng tem lên ảnh',
-                    color: _isStamping ? c.muted : c.ink,
-                    compact: isLandscape,
-                    onTap: _retroStampCurrentPhoto,
-                  ),
-                  _buildBottomAction(
-                    icon: Icons.crop_rounded,
-                    label: 'Cắt 1:1',
-                    tooltip: 'Cắt khung ảnh',
-                    color: _isCropping ? c.muted : c.ink,
-                    compact: isLandscape,
-                    onTap: _showCropAspectSheet,
-                  ),
-                  _buildBottomAction(
-                    icon: Icons.auto_fix_high_rounded,
-                    label: 'Làm nét',
-                    tooltip: 'Làm nét ảnh',
-                    color: _isEnhancing ? c.muted : c.ink,
-                    compact: isLandscape,
-                    onTap: _enhanceCurrentPhoto,
-                  ),
-                ],
-                _buildBottomAction(
-                  icon: Icons.ios_share_rounded,
-                  label: 'Chia sẻ',
-                  tooltip: 'Chia sẻ',
-                  color: c.ink,
-                  compact: isLandscape,
-                  onTap: _shareCurrentMedia,
-                ),
-                _buildBottomAction(
-                  icon: Icons.delete_outline_rounded,
-                  label: 'Xóa',
-                  tooltip: 'Xóa',
-                  color: c.danger,
-                  compact: isLandscape,
-                  onTap: _confirmDelete,
-                ),
-              ],
+                );
+              },
             ),
           ),
         ),
@@ -4327,51 +4368,49 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     Color? activeTint,
     bool compact = false,
   }) {
-    return Expanded(
-      child: Tooltip(
-        message: tooltip,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Center(
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: compact ? 4 : 2,
-                vertical: compact ? 5 : 4,
-              ),
-              decoration: isActive && activeTint != null
-                  ? BoxDecoration(
-                      color: activeTint,
-                      borderRadius: BorderRadius.circular(10),
-                    )
-                  : null,
-              child: compact
-                  ? FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Icon(icon, color: color, size: 20),
-                    )
-                  : FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(icon, color: color, size: 19),
-                          const SizedBox(height: 2),
-                          Text(
-                            label,
-                            maxLines: 1,
-                            style: TextStyle(
-                              color: color,
-                              fontSize: 10,
-                              fontWeight: isActive
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Center(
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 4 : 3,
+              vertical: compact ? 5 : 4,
             ),
+            decoration: isActive && activeTint != null
+                ? BoxDecoration(
+                    color: activeTint,
+                    borderRadius: BorderRadius.circular(10),
+                  )
+                : null,
+            child: compact
+                ? FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Icon(icon, color: color, size: 20),
+                  )
+                : FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(icon, color: color, size: 19),
+                        const SizedBox(height: 2),
+                        Text(
+                          label,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: color,
+                            fontSize: 10,
+                            fontWeight: isActive
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
           ),
         ),
       ),

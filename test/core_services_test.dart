@@ -2194,5 +2194,105 @@ void main() {
       expect(await storage.deletePhoto(webFile1), isTrue);
       expect(storage.peekWebPhotoBytes(webFile1.path), isNull);
     });
+
+    test('rotatePhoto90 & cropPhotoToAspectRatio synchronize originalRawFile so retroApplyWatermark preserves geometry', () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'fulook_transform_retro_sync_',
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (call) async {
+          if (call.method == 'getApplicationDocumentsDirectory' ||
+              call.method == 'getTemporaryDirectory') {
+            return tempDir.path;
+          }
+          return null;
+        },
+      );
+
+      final storage = StorageService.instance;
+      storage.clearMemoryCacheForTest();
+
+      try {
+        // Asymmetric 160x80 photo: left half green, right half blue
+        final asym = img.Image(width: 160, height: 80);
+        for (int y = 0; y < 80; y++) {
+          for (int x = 0; x < 160; x++) {
+            asym.setPixelRgb(
+              x,
+              y,
+              15,
+              x < 80 ? 220 : 25,
+              x < 80 ? 25 : 220,
+            );
+          }
+        }
+        final origRawFile = File('${tempDir.path}/raw_asym.jpg');
+        await origRawFile.writeAsBytes(img.encodeJpg(asym, quality: 92));
+        final workFile = File('${tempDir.path}/work_asym.jpg');
+        await workFile.writeAsBytes(await origRawFile.readAsBytes());
+
+        final saved = await storage.savePhoto(
+          workFile,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 5, 16, 0, 0),
+            latitude: 21.0361,
+            longitude: 105.7908,
+            address: 'Hoàn Kiếm, Hà Nội',
+            burnedIn: false,
+          ),
+          originalRawFile: origRawFile,
+        );
+
+        // 1. Rotate 90° clockwise: 160x80 -> 80x160
+        final rotated = await storage.rotatePhoto90(saved);
+        expect(rotated, isNotNull);
+        final rotatedImg = img.decodeImage(await rotated!.readAsBytes())!;
+        expect(rotatedImg.width, 80);
+        expect(rotatedImg.height, 160);
+
+        // 2. Crop 1:1 -> 80x80
+        final cropped = await storage.cropPhotoToAspectRatio(
+          saved,
+          CameraAspectRatio.ratio1_1,
+        );
+        expect(cropped, isNotNull);
+        final croppedImg = img.decodeImage(await cropped!.readAsBytes())!;
+        expect(croppedImg.width, 80);
+        expect(croppedImg.height, 80);
+
+        // 3. retroApplyWatermark MUST keep the 80x80 cropped/rotated geometry,
+        // NOT revert to the raw 160x80 original!
+        const stampSettings = SettingsModel(
+          showWatermark: true,
+          useCustomAddress: true,
+          customAddress: 'Sau xoay & cắt 1:1',
+        );
+        final stamped = await storage.retroApplyWatermark(saved, stampSettings);
+        expect(stamped, isNotNull);
+        final stampedImg = img.decodeImage(await stamped!.readAsBytes())!;
+        expect(stampedImg.width, 80);
+        expect(stampedImg.height, 80);
+
+        final finalMeta = storage.peekCachedMetadata(saved.path);
+        expect(finalMeta?.burnedIn, isTrue);
+        expect(finalMeta?.aspectRatio, '1:1');
+        expect(
+          (await storage.verifyMediaIntegrity(saved)).state,
+          IntegrityState.verified,
+        );
+      } finally {
+        storage.clearMemoryCacheForTest();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
   });
 }
