@@ -276,6 +276,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   GalleryViewMode _viewMode = GalleryViewMode.photos;
   GalleryFilter _activeFilter = GalleryFilter.all;
+  bool _sortNewestFirst = true;
   bool _isSelectionMode = false;
   final Set<String> _selectedPaths = {};
   String? _selectedMapPinPath;
@@ -287,7 +288,28 @@ class _GalleryScreenState extends State<GalleryScreen> {
   @override
   void initState() {
     super.initState();
-    _loadPhotos(showSpinner: true);
+    final cached = _storageService.peekCachedPhotos;
+    if (cached != null) {
+      _photos = cached;
+      for (final f in cached) {
+        final meta = _storageService.peekCachedMetadata(f.path);
+        if (meta != null) {
+          _metadataCache[f.path] = meta;
+          _photoDateCache[f.path] = meta.timestamp;
+          if (StorageService.isVideoFile(f)) {
+            _VideoGridInfoCache.putKnownInfo(
+              f.path,
+              metadata: meta,
+              metadataLoaded: true,
+            );
+          }
+        }
+      }
+      _isLoading = false;
+      _loadPhotos(showSpinner: false);
+    } else {
+      _loadPhotos(showSpinner: true);
+    }
   }
 
   @override
@@ -409,26 +431,51 @@ class _GalleryScreenState extends State<GalleryScreen> {
     }
 
     final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return byChip;
+    final List<File> matched;
+    if (q.isEmpty) {
+      matched = byChip;
+    } else {
+      matched = byChip.where((f) {
+        final meta = _metadataCache[f.path];
+        final addr = meta?.address?.toLowerCase() ?? '';
+        if (addr.contains(q)) return true;
+        final note = meta?.customNote.toLowerCase() ?? '';
+        if (note.contains(q)) return true;
+        final proj = meta?.projectName.toLowerCase() ?? '';
+        if (proj.contains(q)) return true;
+        final inspector = meta?.inspectorName.toLowerCase() ?? '';
+        if (inspector.contains(q)) return true;
 
-    return byChip.where((f) {
-      final meta = _metadataCache[f.path];
-      final addr = meta?.address?.toLowerCase() ?? '';
-      if (addr.contains(q)) return true;
-      final note = meta?.customNote.toLowerCase() ?? '';
-      if (note.contains(q)) return true;
-      final proj = meta?.projectName.toLowerCase() ?? '';
-      if (proj.contains(q)) return true;
-      final inspector = meta?.inspectorName.toLowerCase() ?? '';
-      if (inspector.contains(q)) return true;
+        final dt = meta?.timestamp ?? _photoDateCache[f.path];
+        if (dt != null) {
+          final dateStr = DateFormat('dd/MM/yyyy HH:mm yyyy-MM-dd').format(dt);
+          if (dateStr.contains(q)) return true;
+        }
+        return _extractFileName(f.path).toLowerCase().contains(q);
+      }).toList();
+    }
 
-      final dt = meta?.timestamp ?? _photoDateCache[f.path];
-      if (dt != null) {
-        final dateStr = DateFormat('dd/MM/yyyy HH:mm yyyy-MM-dd').format(dt);
-        if (dateStr.contains(q)) return true;
+    if (_sortNewestFirst || matched.length <= 1) {
+      return matched;
+    }
+
+    final indexed = <({File file, int idx, DateTime? dt})>[
+      for (int i = 0; i < matched.length; i++)
+        (
+          file: matched[i],
+          idx: i,
+          dt: _metadataCache[matched[i].path]?.timestamp ??
+              _photoDateCache[matched[i].path],
+        ),
+    ];
+    indexed.sort((a, b) {
+      if (a.dt != null && b.dt != null) {
+        final cmp = a.dt!.compareTo(b.dt!);
+        if (cmp != 0) return cmp;
       }
-      return _extractFileName(f.path).toLowerCase().contains(q);
-    }).toList();
+      return b.idx.compareTo(a.idx);
+    });
+    return indexed.map((e) => e.file).toList();
   }
 
   void _toggleSearch() {
@@ -505,6 +552,33 @@ class _GalleryScreenState extends State<GalleryScreen> {
       projectName: settings.projectName,
       items: items,
       inspectorName: settings.inspectorName,
+    );
+  }
+
+  Future<void> _copySelectedGps(SettingsModel settings) async {
+    if (_selectedPaths.isEmpty) return;
+    final lines = <String>[];
+    for (final f in _photos) {
+      if (!_selectedPaths.contains(f.path)) continue;
+      final meta = _metadataCache[f.path];
+      if (meta?.latitude == null || meta?.longitude == null) continue;
+      final coords = LocationService.formatCoordinatesFromLatLngWithFormat(
+        meta!.latitude!,
+        meta.longitude!,
+        settings.coordinateFormat,
+      );
+      final addr = meta.address?.trim() ?? '';
+      lines.add(addr.isNotEmpty ? '$coords — $addr' : coords);
+    }
+    if (lines.isEmpty) return;
+    HapticFeedback.selectionClick();
+    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Đã chép ${lines.length} tọa độ GPS'),
+        duration: const Duration(seconds: 2),
+      ),
     );
   }
 
@@ -1046,6 +1120,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ),
             child: Row(
               children: [
+                _buildSortChipItem(c),
+                const SizedBox(width: 8),
                 for (int i = 0; i < chips.length; i++) ...[
                   _buildFilterChipItem(
                     c: c,
@@ -1058,6 +1134,45 @@ class _GalleryScreenState extends State<GalleryScreen> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSortChipItem(FulookColors c) {
+    final activeOldest = !_sortNewestFirst;
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        setState(() => _sortNewestFirst = !_sortNewestFirst);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: activeOldest ? c.skyTint : c.bgControl,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.swap_vert_rounded,
+              size: 14,
+              color: activeOldest ? c.skyText : c.ink2,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              _sortNewestFirst ? 'Mới nhất' : 'Cũ nhất',
+              maxLines: 1,
+              style: TextStyle(
+                color: activeOldest ? c.skyText : c.ink2,
+                fontSize: 12,
+                fontWeight: activeOldest ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1318,6 +1433,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
     EdgeInsets padding,
   ) {
     final hasSelection = _selectedPaths.isNotEmpty;
+    final hasGpsSelection = _photos.any((f) {
+      if (!_selectedPaths.contains(f.path)) return false;
+      final m = _metadataCache[f.path];
+      return m?.latitude != null && m?.longitude != null;
+    });
     return Container(
       padding: EdgeInsets.only(
         bottom: padding.bottom,
@@ -1332,53 +1452,49 @@ class _GalleryScreenState extends State<GalleryScreen> {
             height: 54,
             child: Row(
               children: [
-                Flexible(
-                  flex: 5,
-                  child: GestureDetector(
-                    onTap: hasSelection
-                        ? () => _exportSelectedReport(settings)
-                        : null,
-                    child: Opacity(
-                      opacity: hasSelection ? 1.0 : 0.45,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.skyDeep,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.description_outlined,
+                GestureDetector(
+                  onTap: hasSelection
+                      ? () => _exportSelectedReport(settings)
+                      : null,
+                  child: Opacity(
+                    opacity: hasSelection ? 1.0 : 0.45,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.skyDeep,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.description_outlined,
+                              color: Colors.white,
+                              size: 15,
+                            ),
+                            SizedBox(width: 5),
+                            Text(
+                              'Xuất PDF',
+                              maxLines: 1,
+                              style: TextStyle(
                                 color: Colors.white,
-                                size: 15,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
                               ),
-                              SizedBox(width: 5),
-                              Text(
-                                'Xuất PDF',
-                                maxLines: 1,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
-                Flexible(
-                  flex: 4,
+                Expanded(
                   child: Align(
                     alignment: Alignment.centerRight,
                     child: FittedBox(
@@ -1387,6 +1503,25 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (hasGpsSelection)
+                            TextButton(
+                              onPressed: () => _copySelectedGps(settings),
+                              style: TextButton.styleFrom(
+                                foregroundColor: c.skyText,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                minimumSize: const Size(44, 38),
+                              ),
+                              child: Text(
+                                'Chép GPS',
+                                style: TextStyle(
+                                  color: c.skyText,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
                           TextButton(
                             onPressed: hasSelection ? _shareSelected : null,
                             style: TextButton.styleFrom(
@@ -2714,6 +2849,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
 
   bool _hasMutated = false;
   bool _isRotating = false;
+  bool _isFlipping = false;
+  bool _isStamping = false;
   bool _isPhotoZoomed = false;
   bool _showExifDrawer = false;
   bool _showNoteDrawer = false;
@@ -2741,6 +2878,12 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     _pageController = PageController(initialPage: _currentIndex);
     if (widget.initialMetadata != null) {
       _metadataMap.addAll(widget.initialMetadata!);
+    }
+    for (final f in _photos) {
+      if (!_metadataMap.containsKey(f.path)) {
+        final cached = StorageService.instance.peekCachedMetadata(f.path);
+        if (cached != null) _metadataMap[f.path] = cached;
+      }
     }
     if (_photos.isNotEmpty) {
       _loadPageDetails(_photos[_currentIndex]);
@@ -2899,7 +3042,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   }
 
   Future<void> _rotateCurrentPhoto() async {
-    if (_photos.isEmpty || _isRotating) return;
+    if (_photos.isEmpty || _isRotating || _isFlipping || _isStamping) return;
     final currentFile = _photos[_currentIndex];
     if (StorageService.isVideoFile(currentFile) || kIsWeb) return;
 
@@ -2931,6 +3074,119 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       setState(() => _isRotating = false);
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('Không thể xoay ảnh: $e')));
+    }
+  }
+
+  Future<void> _flipCurrentPhoto() async {
+    if (_photos.isEmpty || _isRotating || _isFlipping || _isStamping) return;
+    final currentFile = _photos[_currentIndex];
+    if (StorageService.isVideoFile(currentFile) || kIsWeb) return;
+
+    HapticFeedback.mediumImpact();
+    setState(() => _isFlipping = true);
+    try {
+      final flipped = await StorageService.instance.flipPhotoHorizontal(
+        currentFile,
+      );
+      if (!mounted) return;
+      if (flipped == null) {
+        setState(() => _isFlipping = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể lật ngang ảnh')),
+        );
+        return;
+      }
+      try {
+        await FileImage(currentFile).evict();
+      } catch (_) {}
+      if (flipped.path != currentFile.path) {
+        try {
+          await FileImage(flipped).evict();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _photos[_currentIndex] = flipped;
+        _photoRevisionMap[flipped.path] =
+            (_photoRevisionMap[flipped.path] ?? 0) + 1;
+        _fileSizeMap.remove(flipped.path);
+        _hasMutated = true;
+        _isFlipping = false;
+      });
+      await _loadPageDetails(flipped);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã lật ngang ảnh'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isFlipping = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Không thể lật ngang ảnh: $e')));
+    }
+  }
+
+  Future<void> _retroStampCurrentPhoto() async {
+    if (_photos.isEmpty || _isRotating || _isFlipping || _isStamping) return;
+    final currentFile = _photos[_currentIndex];
+    if (StorageService.isVideoFile(currentFile) || kIsWeb) return;
+
+    HapticFeedback.mediumImpact();
+    setState(() => _isStamping = true);
+    try {
+      final settings = SettingsController.instance.settings;
+      final stamped = await StorageService.instance.retroApplyWatermark(
+        currentFile,
+        settings,
+      );
+      if (!mounted) return;
+      if (stamped == null) {
+        setState(() => _isStamping = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể đóng tem lên ảnh')),
+        );
+        return;
+      }
+      try {
+        await FileImage(currentFile).evict();
+      } catch (_) {}
+      final refreshedMeta = await StorageService.instance.loadMediaMetadata(
+        stamped,
+      );
+      if (!mounted) return;
+      setState(() {
+        _photos[_currentIndex] = stamped;
+        if (refreshedMeta != null) {
+          _metadataMap[stamped.path] = refreshedMeta;
+        }
+        _photoRevisionMap[stamped.path] =
+            (_photoRevisionMap[stamped.path] ?? 0) + 1;
+        _fileSizeMap.remove(stamped.path);
+        _hasMutated = true;
+        _isStamping = false;
+      });
+      await _loadPageDetails(stamped);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              settings.showWatermark
+                  ? 'Đã đóng tem lên ảnh'
+                  : 'Đã cập nhật ảnh (tắt tem)',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isStamping = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Không thể đóng tem: $e')));
     }
   }
 
@@ -3679,7 +3935,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                   compact: isLandscape,
                   onTap: _toggleNoteDrawer,
                 ),
-                if (!isVideo)
+                if (!isVideo) ...[
                   _buildBottomAction(
                     icon: Icons.rotate_90_degrees_cw_rounded,
                     label: 'Xoay 90°',
@@ -3688,6 +3944,23 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                     compact: isLandscape,
                     onTap: _rotateCurrentPhoto,
                   ),
+                  _buildBottomAction(
+                    icon: Icons.flip_rounded,
+                    label: 'Lật ngang',
+                    tooltip: 'Lật ngang',
+                    color: _isFlipping ? c.muted : c.ink,
+                    compact: isLandscape,
+                    onTap: _flipCurrentPhoto,
+                  ),
+                  _buildBottomAction(
+                    icon: Icons.branding_watermark_outlined,
+                    label: 'Đóng tem',
+                    tooltip: 'Đóng tem lên ảnh',
+                    color: _isStamping ? c.muted : c.ink,
+                    compact: isLandscape,
+                    onTap: _retroStampCurrentPhoto,
+                  ),
+                ],
                 _buildBottomAction(
                   icon: Icons.ios_share_rounded,
                   label: 'Chia sẻ',
@@ -3731,7 +4004,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
           child: Center(
             child: Container(
               padding: EdgeInsets.symmetric(
-                horizontal: compact ? 6 : 3,
+                horizontal: compact ? 4 : 2,
                 vertical: compact ? 5 : 4,
               ),
               decoration: isActive && activeTint != null
@@ -3741,15 +4014,18 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                     )
                   : null,
               child: compact
-                  ? Icon(icon, color: color, size: 21)
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(icon, color: color, size: 20),
-                        const SizedBox(height: 2),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
+                  ? FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Icon(icon, color: color, size: 20),
+                    )
+                  : FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(icon, color: color, size: 19),
+                          const SizedBox(height: 2),
+                          Text(
                             label,
                             maxLines: 1,
                             style: TextStyle(
@@ -3760,8 +4036,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                                   : FontWeight.w500,
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
             ),
           ),

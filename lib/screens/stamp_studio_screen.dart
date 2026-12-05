@@ -109,12 +109,14 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   StreamSubscription<double?>? _headingSub;
   StreamSubscription<GnssSnapshot>? _gnssSub;
   StreamSubscription<EnvironmentData>? _envSub;
+  StreamSubscription<List<SavedPlace>>? _savedPlacesSub;
 
   Position? _currentPosition;
   String? _currentAddress;
   double? _liveHeading;
   GnssSnapshot _currentGnss = const GnssSnapshot();
   EnvironmentData _currentEnv = const EnvironmentData();
+  List<SavedPlace> _savedPlaces = const [];
   File? _fallbackPhotoFile;
 
   @override
@@ -135,6 +137,12 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _liveHeading = _locationService.effectiveHeading(_currentPosition);
     _currentGnss = _locationService.currentGnss;
     _currentEnv = _locationService.currentEnvironment;
+    _savedPlaces = _locationService.savedPlaces;
+    _locationService.loadSavedPlaces();
+
+    _savedPlacesSub = _locationService.savedPlacesStream.listen((places) {
+      if (mounted) setState(() => _savedPlaces = places);
+    });
 
     _positionSub = _locationService.positionStream.listen((pos) {
       if (mounted) {
@@ -166,6 +174,15 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     });
 
     if (!kIsWeb && widget.previewPhotoFile == null) {
+      final cached = StorageService.instance.peekCachedPhotos;
+      if (cached != null) {
+        for (final f in cached) {
+          if (!StorageService.isVideoFile(f)) {
+            _fallbackPhotoFile = f;
+            break;
+          }
+        }
+      }
       _loadLatestSavedPhoto();
     }
   }
@@ -191,6 +208,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _headingSub?.cancel();
     _gnssSub?.cancel();
     _envSub?.cancel();
+    _savedPlacesSub?.cancel();
     _controller.removeListener(_onSettingsChanged);
     _projectController.dispose();
     _inspectorController.dispose();
@@ -894,6 +912,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         : 'Áp suất & nhiệt độ (nếu có cảm biến)';
 
     return [
+      _buildDataPresetRow(c, settings),
+      const SizedBox(height: 14),
       _buildSectionLabel(c, 'THỜI GIAN & VỊ TRÍ'),
       const SizedBox(height: 8),
       _buildCardContainer(
@@ -1251,6 +1271,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                   _customAddressFocus.unfocus();
                                   _controller.updateSettings(
                                     useCustomAddress: false,
+                                    clearActiveSavedPlaceId: true,
                                   );
                                 },
                                 child: AnimatedContainer(
@@ -1377,32 +1398,36 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                           : c.bgControl,
                                       borderRadius: BorderRadius.circular(14),
                                     ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          _addressSavedFlash
-                                              ? Icons.check_circle_rounded
-                                              : Icons.bookmark_add_outlined,
-                                          size: 13,
-                                          color: _addressSavedFlash
-                                              ? c.skyText
-                                              : c.ink,
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          _addressSavedFlash
-                                              ? 'Đã lưu vị trí này'
-                                              : 'Lưu số nhà cho vị trí này',
-                                          style: TextStyle(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            _addressSavedFlash
+                                                ? Icons.check_circle_rounded
+                                                : Icons.bookmark_add_outlined,
+                                            size: 13,
                                             color: _addressSavedFlash
                                                 ? c.skyText
                                                 : c.ink,
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w600,
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            _addressSavedFlash
+                                                ? 'Đã lưu vị trí này'
+                                                : 'Lưu số nhà cho vị trí này',
+                                            maxLines: 1,
+                                            style: TextStyle(
+                                              color: _addressSavedFlash
+                                                  ? c.skyText
+                                                  : c.ink,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1413,6 +1438,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                   _customAddressFocus.unfocus();
                                   _controller.updateSettings(
                                     useCustomAddress: false,
+                                    clearActiveSavedPlaceId: true,
                                   );
                                 },
                                 child: Container(
@@ -1424,24 +1450,28 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                     color: c.skyTint,
                                     borderRadius: BorderRadius.circular(14),
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.my_location_rounded,
-                                        size: 13,
-                                        color: c.skyText,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'Lấy từ GPS',
-                                        style: TextStyle(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.my_location_rounded,
+                                          size: 13,
                                           color: c.skyText,
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          'Lấy từ GPS',
+                                          maxLines: 1,
+                                          style: TextStyle(
+                                            color: c.skyText,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1449,10 +1479,417 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                           ),
                         ),
                       ],
+                      const SizedBox(height: 12),
+                      _buildSavedPlacesRow(c, settings, liveAddress),
                     ],
                   ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildDataPresetRow(FulookColors c, SettingsModel settings) {
+    final isMinimal =
+        settings.showDateTime &&
+        settings.showAddress &&
+        !settings.showCoordinates &&
+        !settings.showAltitude &&
+        !settings.showAccuracy &&
+        !settings.showHeading;
+    final isFull =
+        settings.showDateTime &&
+        settings.showAddress &&
+        settings.showCoordinates &&
+        settings.showAltitude &&
+        settings.showAccuracy &&
+        settings.showHeading;
+
+    Widget option({
+      required String label,
+      required bool active,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7.5),
+            decoration: BoxDecoration(
+              color: active ? c.bgCard : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: active ? c.ink : c.ink2,
+                    fontSize: 12.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+      child: Row(
+        children: [
+          Text(
+            'Chế độ dữ liệu',
+            style: TextStyle(
+              color: c.muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.all(2.5),
+              decoration: BoxDecoration(
+                color: c.bgControl,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  option(
+                    label: 'Tối giản',
+                    active: isMinimal,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      _controller.updateSettings(
+                        showDateTime: true,
+                        showAddress: true,
+                        showCoordinates: false,
+                        showAltitude: false,
+                        showAccuracy: false,
+                        showHeading: false,
+                      );
+                    },
+                  ),
+                  option(
+                    label: 'Đầy đủ',
+                    active: isFull,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      _controller.updateSettings(
+                        showDateTime: true,
+                        showAddress: true,
+                        showCoordinates: true,
+                        showAltitude: true,
+                        showAccuracy: true,
+                        showHeading: true,
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSavedPlacesRow(
+    FulookColors c,
+    SettingsModel settings,
+    String liveAddress,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Text(
+                'Địa điểm đã lưu',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: c.muted,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _showPinPlaceDialog(settings, liveAddress),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.skyTint,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '+ Ghim vị trí này',
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: c.skyText,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_savedPlaces.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (int i = 0; i < _savedPlaces.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  _buildSavedPlacePill(c, settings, _savedPlaces[i]),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSavedPlacePill(
+    FulookColors c,
+    SettingsModel settings,
+    SavedPlace place,
+  ) {
+    final active =
+        settings.activeSavedPlaceId == place.id ||
+        (settings.useCustomAddress &&
+            settings.customAddress.trim() == place.address.trim() &&
+            place.address.trim().isNotEmpty);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _customAddressFocus.unfocus();
+        _customAddressController.text = place.address;
+        _controller.updateSettings(
+          showAddress: true,
+          useCustomAddress: true,
+          customAddress: place.address,
+          activeSavedPlaceId: place.id,
+        );
+      },
+      onLongPress: () => _deleteSavedPlace(place),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.fromLTRB(10, 5.5, 6, 5.5),
+        decoration: BoxDecoration(
+          color: active ? c.skyDeep : c.bgControl,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.place_rounded,
+              size: 13,
+              color: active ? Colors.white : c.skyText,
+            ),
+            const SizedBox(width: 4),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 160),
+              child: Text(
+                place.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? Colors.white : c.ink,
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _deleteSavedPlace(place),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 13,
+                  color: active ? Colors.white70 : c.muted,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deleteSavedPlace(SavedPlace place) async {
+    HapticFeedback.selectionClick();
+    await _locationService.deleteSavedPlace(place.id);
+    if (_controller.settings.activeSavedPlaceId == place.id) {
+      await _controller.updateSettings(clearActiveSavedPlaceId: true);
+    }
+  }
+
+  Future<void> _showPinPlaceDialog(
+    SettingsModel settings,
+    String liveAddress,
+  ) async {
+    HapticFeedback.selectionClick();
+    final c = context.fulook;
+    final currentText = settings.useCustomAddress
+        ? _customAddressController.text.trim()
+        : (_currentAddress ?? '').trim();
+    final seedAddress = currentText.isNotEmpty
+        ? currentText
+        : (liveAddress == 'Chưa có địa chỉ GPS' ? '' : liveAddress);
+    final seedName = seedAddress.isNotEmpty
+        ? seedAddress.split(',').first.trim()
+        : '';
+
+    final nameCtrl = TextEditingController(text: seedName);
+    final addrCtrl = TextEditingController(text: seedAddress);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          backgroundColor: c.bgCard,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: Text(
+            'Ghim vị trí này',
+            style: TextStyle(
+              color: c.ink,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  textInputAction: TextInputAction.next,
+                  style: TextStyle(color: c.ink, fontSize: 13.5),
+                  decoration: InputDecoration(
+                    hintText: 'Tên địa điểm (VD: Trạm B2)',
+                    hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                    filled: true,
+                    fillColor: c.bgControl,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: addrCtrl,
+                  minLines: 1,
+                  maxLines: 2,
+                  textInputAction: TextInputAction.done,
+                  style: TextStyle(color: c.ink, fontSize: 13.5),
+                  decoration: InputDecoration(
+                    hintText: 'Số nhà, đường, khu vực...',
+                    hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                    filled: true,
+                    fillColor: c.bgControl,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: Text('Hủy', style: TextStyle(color: c.ink2)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              style: TextButton.styleFrom(foregroundColor: c.skyDeep),
+              child: const Text(
+                'Ghim',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    final nameText = nameCtrl.text.trim();
+    final addrText = addrCtrl.text.trim();
+    nameCtrl.dispose();
+    addrCtrl.dispose();
+
+    if (confirmed != true || !mounted) return;
+    if (nameText.isEmpty && addrText.isEmpty) return;
+
+    final created = await _locationService.savePlace(
+      name: nameText,
+      address: addrText,
+      latitude: _currentPosition?.latitude,
+      longitude: _currentPosition?.longitude,
+    );
+    if (!mounted) return;
+
+    if (created != null) {
+      _customAddressController.text = created.address;
+      await _controller.updateSettings(
+        showAddress: true,
+        useCustomAddress: true,
+        customAddress: created.address,
+        activeSavedPlaceId: created.id,
+      );
+    }
+
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.clearSnackBars();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(
+          created != null
+              ? 'Đã ghim vị trí: ${created.name}'
+              : 'Chưa có tọa độ GPS để ghim vị trí',
+        ),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }

@@ -79,6 +79,103 @@ class LevelReading {
   });
 }
 
+/// User-bookmarked offline location with exact address & coordinates.
+@immutable
+class SavedPlace {
+  final String id;
+  final String name;
+  final String address;
+  final double latitude;
+  final double longitude;
+  final DateTime createdAt;
+
+  const SavedPlace({
+    required this.id,
+    required this.name,
+    required this.address,
+    required this.latitude,
+    required this.longitude,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'address': address,
+        'latitude': latitude,
+        'longitude': longitude,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory SavedPlace.fromMap(Map<String, dynamic> map) {
+    final idRaw = map['id'];
+    final nameRaw = map['name'];
+    final addrRaw = map['address'];
+    final latRaw = map['latitude'];
+    final lngRaw = map['longitude'];
+    final rawTs = map['createdAt'];
+
+    DateTime parsedCreatedAt;
+    if (rawTs is String) {
+      parsedCreatedAt =
+          DateTime.tryParse(rawTs) ?? DateTime.fromMillisecondsSinceEpoch(0);
+    } else if (rawTs is num) {
+      parsedCreatedAt = DateTime.fromMillisecondsSinceEpoch(rawTs.toInt());
+    } else {
+      parsedCreatedAt = DateTime.fromMillisecondsSinceEpoch(0);
+    }
+
+    final lat = (latRaw is num && latRaw.toDouble().isFinite)
+        ? latRaw.toDouble()
+        : 0.0;
+    final lng = (lngRaw is num && lngRaw.toDouble().isFinite)
+        ? lngRaw.toDouble()
+        : 0.0;
+
+    return SavedPlace(
+      id: idRaw is String ? idRaw : '',
+      name: nameRaw is String ? nameRaw : '',
+      address: addrRaw is String ? addrRaw : '',
+      latitude: lat,
+      longitude: lng,
+      createdAt: parsedCreatedAt,
+    );
+  }
+
+  static SavedPlace? _tryFromDynamic(dynamic raw) {
+    if (raw is! Map) return null;
+    final typed = Map<String, dynamic>.from(raw);
+    final latRaw = typed['latitude'];
+    final lngRaw = typed['longitude'];
+    final idRaw = typed['id'];
+    if (idRaw is! String ||
+        idRaw.isEmpty ||
+        latRaw is! num ||
+        lngRaw is! num ||
+        !latRaw.toDouble().isFinite ||
+        !lngRaw.toDouble().isFinite) {
+      return null;
+    }
+    return SavedPlace.fromMap(typed);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedPlace &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          address == other.address &&
+          latitude == other.latitude &&
+          longitude == other.longitude &&
+          createdAt == other.createdAt;
+
+  @override
+  int get hashCode =>
+      Object.hash(id, name, address, latitude, longitude, createdAt);
+}
+
 /// Hardware ambient environment telemetry (barometric pressure & temperature).
 @immutable
 class EnvironmentData {
@@ -340,13 +437,22 @@ class LocationService {
   // Major urban Quận / Huyện / Thành phố centers across Vietnam for 0ms offline
   // district-level fallback (radius <= 8 km) when no LRU street entry is within 3 km.
   static const List<_VietnamDistrictEntry> _vietnamDistricts = [
-    // Hà Nội (20 districts/towns)
+    // Hà Nội (districts, towns, urban hubs & industrial zones)
     _VietnamDistrictEntry('Q. Ba Đình', 'Hà Nội', 21.0338, 105.8142),
     _VietnamDistrictEntry('Q. Hoàn Kiếm', 'Hà Nội', 21.0285, 105.8542),
     _VietnamDistrictEntry('Q. Hai Bà Trưng', 'Hà Nội', 21.0059, 105.8576),
     _VietnamDistrictEntry('Q. Đống Đa', 'Hà Nội', 21.0169, 105.8278),
     _VietnamDistrictEntry('Q. Tây Hồ', 'Hà Nội', 21.0715, 105.8195),
     _VietnamDistrictEntry('Q. Cầu Giấy', 'Hà Nội', 21.0362, 105.7906),
+    _VietnamDistrictEntry('P. Mỹ Đình (Nam Từ Liêm)', 'Hà Nội', 21.0246, 105.7642),
+    _VietnamDistrictEntry('P. Trung Hòa (Cầu Giấy)', 'Hà Nội', 21.0096, 105.7986),
+    _VietnamDistrictEntry('KĐT Linh Đàm (Hoàng Mai)', 'Hà Nội', 20.9639, 105.8278),
+    _VietnamDistrictEntry('KĐT Ciputra (Tây Hồ)', 'Hà Nội', 21.0808, 105.7929),
+    _VietnamDistrictEntry('KĐT Vinhomes Ocean Park (Gia Lâm)', 'Hà Nội', 20.9922, 105.9467),
+    _VietnamDistrictEntry('KĐT Vinhomes Smart City (Nam Từ Liêm)', 'Hà Nội', 21.0038, 105.7418),
+    _VietnamDistrictEntry('Khu CNC Hòa Lạc (Thạch Thất)', 'Hà Nội', 21.0102, 105.5346),
+    _VietnamDistrictEntry('KCN Bắc Thăng Long (Đông Anh)', 'Hà Nội', 21.1194, 105.7796),
+    _VietnamDistrictEntry('Sân bay Nội Bài (Sóc Sơn)', 'Hà Nội', 21.2187, 105.8042),
     _VietnamDistrictEntry('Q. Thanh Xuân', 'Hà Nội', 20.9949, 105.8058),
     _VietnamDistrictEntry('Q. Hoàng Mai', 'Hà Nội', 20.9756, 105.8547),
     _VietnamDistrictEntry('Q. Long Biên', 'Hà Nội', 21.0398, 105.8935),
@@ -362,8 +468,16 @@ class LocationService {
     _VietnamDistrictEntry('H. Thường Tín', 'Hà Nội', 20.8706, 105.8586),
     _VietnamDistrictEntry('TX. Sơn Tây', 'Hà Nội', 21.1394, 105.5056),
 
-    // TP. Hồ Chí Minh (22 districts/city)
+    // TP. Hồ Chí Minh (districts, urban wards, airport & industrial hubs)
     _VietnamDistrictEntry('Quận 1', 'TP. Hồ Chí Minh', 10.7757, 106.7004),
+    _VietnamDistrictEntry('P. Tân Định (Quận 1)', 'TP. Hồ Chí Minh', 10.7905, 106.6895),
+    _VietnamDistrictEntry('KĐT Thủ Thiêm (TP. Thủ Đức)', 'TP. Hồ Chí Minh', 10.7720, 106.7215),
+    _VietnamDistrictEntry('KĐT Phú Mỹ Hưng (Quận 7)', 'TP. Hồ Chí Minh', 10.7292, 106.7217),
+    _VietnamDistrictEntry('Khu CNC TP.HCM (TP. Thủ Đức)', 'TP. Hồ Chí Minh', 10.8543, 106.7918),
+    _VietnamDistrictEntry('KCX Tân Thuận (Quận 7)', 'TP. Hồ Chí Minh', 10.7495, 106.7347),
+    _VietnamDistrictEntry('KCN Tân Tạo (Q. Bình Tân)', 'TP. Hồ Chí Minh', 10.7432, 106.5924),
+    _VietnamDistrictEntry('KCN Hiệp Phước (H. Nhà Bè)', 'TP. Hồ Chí Minh', 10.6352, 106.7536),
+    _VietnamDistrictEntry('Sân bay Tân Sơn Nhất (Q. Tân Bình)', 'TP. Hồ Chí Minh', 10.8185, 106.6588),
     _VietnamDistrictEntry('Quận 3', 'TP. Hồ Chí Minh', 10.7843, 106.6844),
     _VietnamDistrictEntry('Quận 4', 'TP. Hồ Chí Minh', 10.7578, 106.7013),
     _VietnamDistrictEntry('Quận 5', 'TP. Hồ Chí Minh', 10.7540, 106.6634),
@@ -387,8 +501,12 @@ class LocationService {
     _VietnamDistrictEntry('H. Củ Chi', 'TP. Hồ Chí Minh', 10.9736, 106.4932),
     _VietnamDistrictEntry('H. Nhà Bè', 'TP. Hồ Chí Minh', 10.6952, 106.7385),
 
-    // Đà Nẵng (7 districts)
+    // Đà Nẵng (districts, wards & industrial hubs)
     _VietnamDistrictEntry('Q. Hải Châu', 'Đà Nẵng', 16.0604, 108.2165),
+    _VietnamDistrictEntry('Sân bay Đà Nẵng (Q. Hải Châu)', 'Đà Nẵng', 16.0439, 108.1994),
+    _VietnamDistrictEntry('Khu CNC Đà Nẵng (H. Hòa Vang)', 'Đà Nẵng', 16.0912, 108.0815),
+    _VietnamDistrictEntry('KCN Hòa Khánh (Q. Liên Chiểu)', 'Đà Nẵng', 16.0778, 108.1261),
+    _VietnamDistrictEntry('P. Mỹ An (Q. Ngũ Hành Sơn)', 'Đà Nẵng', 16.0488, 108.2485),
     _VietnamDistrictEntry('Q. Thanh Khê', 'Đà Nẵng', 16.0637, 108.1873),
     _VietnamDistrictEntry('Q. Sơn Trà', 'Đà Nẵng', 16.0910, 108.2489),
     _VietnamDistrictEntry('Q. Ngũ Hành Sơn', 'Đà Nẵng', 16.0067, 108.2535),
@@ -396,35 +514,47 @@ class LocationService {
     _VietnamDistrictEntry('Q. Cẩm Lệ', 'Đà Nẵng', 16.0138, 108.1945),
     _VietnamDistrictEntry('H. Hòa Vang', 'Đà Nẵng', 16.0044, 108.1173),
 
-    // Hải Phòng (9 districts)
+    // Hải Phòng (districts, port & industrial zones)
     _VietnamDistrictEntry('Q. Hồng Bàng', 'Hải Phòng', 20.8617, 106.6708),
     _VietnamDistrictEntry('Q. Ngô Quyền', 'Hải Phòng', 20.8554, 106.6967),
     _VietnamDistrictEntry('Q. Lê Chân', 'Hải Phòng', 20.8414, 106.6752),
     _VietnamDistrictEntry('Q. Hải An', 'Hải Phòng', 20.8342, 106.7336),
+    _VietnamDistrictEntry('KKT Đình Vũ - Cát Hải', 'Hải Phòng', 20.8185, 106.7918),
+    _VietnamDistrictEntry('KCN Tràng Duệ (H. An Dương)', 'Hải Phòng', 20.8371, 106.5642),
+    _VietnamDistrictEntry('KCN VSIP Hải Phòng (H. Thủy Nguyên)', 'Hải Phòng', 20.9038, 106.6762),
     _VietnamDistrictEntry('Q. Kiến An', 'Hải Phòng', 20.8069, 106.6286),
     _VietnamDistrictEntry('Q. Đồ Sơn', 'Hải Phòng', 20.7278, 106.7745),
     _VietnamDistrictEntry('Q. Dương Kinh', 'Hải Phòng', 20.7852, 106.7042),
     _VietnamDistrictEntry('H. Thủy Nguyên', 'Hải Phòng', 20.9293, 106.6739),
     _VietnamDistrictEntry('H. An Dương', 'Hải Phòng', 20.8639, 106.6056),
 
-    // Cần Thơ (6 districts)
+    // Cần Thơ (districts & industrial zones)
     _VietnamDistrictEntry('Q. Ninh Kiều', 'Cần Thơ', 10.0342, 105.7720),
+    _VietnamDistrictEntry('KCN Trà Nóc (Q. Bình Thủy)', 'Cần Thơ', 10.1045, 105.7068),
+    _VietnamDistrictEntry('Sân bay Cần Thơ (Q. Bình Thủy)', 'Cần Thơ', 10.0851, 105.7119),
     _VietnamDistrictEntry('Q. Bình Thủy', 'Cần Thơ', 10.0725, 105.7419),
     _VietnamDistrictEntry('Q. Cái Răng', 'Cần Thơ', 10.0047, 105.7748),
     _VietnamDistrictEntry('Q. Ô Môn', 'Cần Thơ', 10.1142, 105.6223),
     _VietnamDistrictEntry('Q. Thốt Nốt', 'Cần Thơ', 10.2683, 105.5356),
     _VietnamDistrictEntry('H. Phong Điền', 'Cần Thơ', 10.0024, 105.6673),
 
-    // Bình Dương (6 cities/districts)
+    // Bình Dương (cities/districts & industrial zones)
     _VietnamDistrictEntry('TP. Thủ Dầu Một', 'Bình Dương', 10.9804, 106.6519),
+    _VietnamDistrictEntry('KCN VSIP I (TP. Thuận An)', 'Bình Dương', 10.9412, 106.7275),
+    _VietnamDistrictEntry('KCN VSIP II (TP. Thủ Dầu Một)', 'Bình Dương', 11.0697, 106.6911),
+    _VietnamDistrictEntry('KCN Mỹ Phước (TP. Bến Cát)', 'Bình Dương', 11.1356, 106.6053),
+    _VietnamDistrictEntry('KCN Sóng Thần (TP. Dĩ An)', 'Bình Dương', 10.8924, 106.7481),
     _VietnamDistrictEntry('TP. Dĩ An', 'Bình Dương', 10.9068, 106.7695),
     _VietnamDistrictEntry('TP. Thuận An', 'Bình Dương', 10.9333, 106.7069),
     _VietnamDistrictEntry('TP. Tân Uyên', 'Bình Dương', 11.0692, 106.7793),
     _VietnamDistrictEntry('TP. Bến Cát', 'Bình Dương', 11.1583, 106.5978),
     _VietnamDistrictEntry('H. Bàu Bàng', 'Bình Dương', 11.2464, 106.6189),
 
-    // Đồng Nai (6 cities/districts)
+    // Đồng Nai (cities/districts & industrial zones)
     _VietnamDistrictEntry('TP. Biên Hòa', 'Đồng Nai', 10.9574, 106.8427),
+    _VietnamDistrictEntry('KCN Amata (TP. Biên Hòa)', 'Đồng Nai', 10.9347, 106.8837),
+    _VietnamDistrictEntry('KCN Nhơn Trạch (H. Nhơn Trạch)', 'Đồng Nai', 10.7186, 106.9214),
+    _VietnamDistrictEntry('Sân bay Long Thành (H. Long Thành)', 'Đồng Nai', 10.7712, 107.0642),
     _VietnamDistrictEntry('TP. Long Khánh', 'Đồng Nai', 10.9358, 107.2422),
     _VietnamDistrictEntry('H. Long Thành', 'Đồng Nai', 10.7858, 106.9531),
     _VietnamDistrictEntry('H. Nhơn Trạch', 'Đồng Nai', 10.6975, 106.8858),
@@ -527,6 +657,7 @@ class LocationService {
   static const String _keyCachedAddrLng = 'fulook_cached_addr_lng';
   static const String _keyCachedAddress = 'fulook_cached_address';
   static const String _keyCachedAddrLru = 'fulook_cached_addr_lru';
+  static const String _keySavedPlaces = 'fulook_saved_places';
   static const int _maxAddressLruEntries = 500;
 
   /// Approximate global EGM96 geoid undulation N (meters above WGS84 ellipsoid)
@@ -558,6 +689,8 @@ class LocationService {
   LevelReading _currentLevel = const LevelReading();
   EnvironmentData _currentEnvironment = const EnvironmentData();
   final List<_CachedAddressEntry> _addressLru = [];
+  final List<SavedPlace> _savedPlaces = [];
+  int _savedPlaceIdSeq = 0;
 
   StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<dynamic>? _compassSubscription;
@@ -582,6 +715,7 @@ class LocationService {
   final _statusController = StreamController<GpsStatus>.broadcast();
   final _positionController = StreamController<Position>.broadcast();
   final _addressController = StreamController<String?>.broadcast();
+  final _savedPlacesController = StreamController<List<SavedPlace>>.broadcast();
   late final StreamController<double?> _headingController =
       StreamController<double?>.broadcast(onListen: _ensureCompassStarted);
   late final StreamController<GnssSnapshot> _gnssController =
@@ -599,6 +733,7 @@ class LocationService {
   LevelReading get currentLevel => _currentLevel;
   EnvironmentData get currentEnvironment => _currentEnvironment;
   bool get isUsingCachedLocation => _isUsingCachedLocation;
+  List<SavedPlace> get savedPlaces => List<SavedPlace>.unmodifiable(_savedPlaces);
 
   bool get isGpsLocked =>
       !_isUsingCachedLocation &&
@@ -609,6 +744,8 @@ class LocationService {
   Stream<GpsStatus> get statusStream => _statusController.stream;
   Stream<Position> get positionStream => _positionController.stream;
   Stream<String?> get addressStream => _addressController.stream;
+  Stream<List<SavedPlace>> get savedPlacesStream =>
+      _savedPlacesController.stream;
   Stream<double?> get headingStream => _headingController.stream;
   Stream<GnssSnapshot> get gnssStream => _gnssController.stream;
   Stream<LevelReading> get levelStream => _levelController.stream;
@@ -930,6 +1067,9 @@ class LocationService {
     try {
       final prefs = await SharedPreferences.getInstance();
 
+      // Load offline saved places (Tier-0 priority)
+      _loadSavedPlacesFromPrefs(prefs);
+
       // Load 500-entry structured LRU address cache into memory for 0ms lookup
       final lruRaw = prefs.getString(_keyCachedAddrLru);
       if (lruRaw != null && lruRaw.isNotEmpty) {
@@ -1095,9 +1235,178 @@ class LocationService {
     }
   }
 
-  /// Applies instant offline address (tiered LRU cache -> 120+ Vietnam districts
-  /// -> 63-province lookup) if current address is empty or moved >= 35m.
+  void _loadSavedPlacesFromPrefs(SharedPreferences prefs) {
+    final savedRaw = prefs.getString(_keySavedPlaces);
+    _savedPlaces.clear();
+    if (savedRaw != null && savedRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(savedRaw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            final place = SavedPlace._tryFromDynamic(item);
+            if (place != null) _savedPlaces.add(place);
+          }
+        }
+      } catch (_) {}
+    }
+    if (!_savedPlacesController.isClosed) {
+      _savedPlacesController.add(savedPlaces);
+    }
+  }
+
+  /// Reload saved offline places from [SharedPreferences].
+  Future<void> loadSavedPlaces() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _loadSavedPlacesFromPrefs(prefs);
+    } catch (_) {}
+  }
+
+  /// Persist a bookmarked offline place (`fulook_saved_places`) for 0ms Tier-0
+  /// address matching within 65m.
+  Future<SavedPlace?> savePlace({
+    required String name,
+    required String address,
+    double? latitude,
+    double? longitude,
+  }) async {
+    final cleanName = name.trim();
+    final cleanAddress = address.trim();
+    if (cleanName.isEmpty && cleanAddress.isEmpty) return null;
+
+    double? lat;
+    double? lng;
+    if (latitude != null &&
+        longitude != null &&
+        latitude.isFinite &&
+        longitude.isFinite &&
+        (latitude != 0.0 || longitude != 0.0)) {
+      lat = latitude;
+      lng = longitude;
+    } else if (_currentPosition != null &&
+        _currentPosition!.latitude.isFinite &&
+        _currentPosition!.longitude.isFinite &&
+        (_currentPosition!.latitude != 0.0 ||
+            _currentPosition!.longitude != 0.0)) {
+      lat = _currentPosition!.latitude;
+      lng = _currentPosition!.longitude;
+    } else if (_currentAddressLat != null &&
+        _currentAddressLng != null &&
+        _currentAddressLat!.isFinite &&
+        _currentAddressLng!.isFinite &&
+        (_currentAddressLat != 0.0 || _currentAddressLng != 0.0)) {
+      lat = _currentAddressLat;
+      lng = _currentAddressLng;
+    }
+
+    if (lat == null || lng == null) return null;
+
+    final effectiveName =
+        cleanName.isNotEmpty ? cleanName : cleanAddress.split(',').first.trim();
+    final effectiveAddress =
+        cleanAddress.isNotEmpty ? cleanAddress : cleanName;
+
+    final now = DateTime.now();
+    _savedPlaceIdSeq++;
+    final place = SavedPlace(
+      id: 'place_${now.microsecondsSinceEpoch}_$_savedPlaceIdSeq',
+      name: effectiveName,
+      address: effectiveAddress,
+      latitude: lat,
+      longitude: lng,
+      createdAt: now,
+    );
+
+    _savedPlaces.insert(0, place);
+    if (!_savedPlacesController.isClosed) {
+      _savedPlacesController.add(savedPlaces);
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _keySavedPlaces,
+        jsonEncode(_savedPlaces.map((e) => e.toMap()).toList()),
+      );
+    } catch (_) {}
+
+    if (_currentPosition == null ||
+        Geolocator.distanceBetween(
+              _currentPosition!.latitude,
+              _currentPosition!.longitude,
+              lat,
+              lng,
+            ) <=
+            65.0) {
+      _setAddressAndNotify(effectiveAddress, lat, lng);
+    }
+
+    return place;
+  }
+
+  /// Delete a saved offline place by [id] and persist changes.
+  Future<void> deleteSavedPlace(String id) async {
+    final before = _savedPlaces.length;
+    _savedPlaces.removeWhere((p) => p.id == id);
+    if (_savedPlaces.length == before) return;
+    if (!_savedPlacesController.isClosed) {
+      _savedPlacesController.add(savedPlaces);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _keySavedPlaces,
+        jsonEncode(_savedPlaces.map((e) => e.toMap()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  /// Find the closest [SavedPlace] within [maxMeters] (default 65m).
+  SavedPlace? findNearestSavedPlace(
+    double lat,
+    double lng, {
+    double maxMeters = 65.0,
+  }) {
+    if (!lat.isFinite || !lng.isFinite || _savedPlaces.isEmpty) return null;
+    SavedPlace? best;
+    double bestDist = maxMeters;
+    for (final place in _savedPlaces) {
+      final dist = Geolocator.distanceBetween(
+        lat,
+        lng,
+        place.latitude,
+        place.longitude,
+      );
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = place;
+      }
+    }
+    return best;
+  }
+
+  @visibleForTesting
+  void debugResetSavedPlacesForTest() {
+    _savedPlaces.clear();
+    if (!_savedPlacesController.isClosed) {
+      _savedPlacesController.add(const []);
+    }
+  }
+
+  /// Applies instant offline address (Tier-0 saved places -> tiered LRU cache
+  /// -> urban Vietnam districts -> 63-province lookup).
   bool _applyInstantOfflineAddress(double lat, double lng) {
+    final savedMatch = findNearestSavedPlace(lat, lng);
+    if (savedMatch != null) {
+      final addr = savedMatch.address.trim().isNotEmpty
+          ? savedMatch.address.trim()
+          : savedMatch.name.trim();
+      if (addr.isNotEmpty) {
+        _setAddressAndNotify(addr, lat, lng);
+        return true;
+      }
+    }
+
     final bool stale = _currentAddress == null ||
         _currentAddressLat == null ||
         _currentAddressLng == null ||
@@ -1777,8 +2086,13 @@ class LocationService {
   }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
 
-    // 0ms immediate local/district/province resolution
+    // 0ms immediate local/saved-place/district/province resolution
     _applyInstantOfflineAddress(latitude, longitude);
+
+    // Strict local offline enforcement: never hit network/sockets when offlineMode is enabled
+    if (SettingsController.instance.settings.offlineMode) {
+      return _currentAddress;
+    }
 
     if (_isResolvingAddress) {
       return _currentAddress;
@@ -2325,6 +2639,7 @@ class LocationService {
     if (!_statusController.isClosed) _statusController.close();
     if (!_positionController.isClosed) _positionController.close();
     if (!_addressController.isClosed) _addressController.close();
+    if (!_savedPlacesController.isClosed) _savedPlacesController.close();
     if (!_headingController.isClosed) _headingController.close();
     if (!_gnssController.isClosed) _gnssController.close();
     if (!_levelController.isClosed) _levelController.close();

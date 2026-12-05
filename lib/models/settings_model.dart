@@ -4,6 +4,24 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../theme/fulook_theme.dart';
 
+/// Supported viewfinder composition grid overlay types.
+enum GridOverlayType {
+  none,
+  thirds,
+  crosshair;
+
+  String get displayName {
+    switch (this) {
+      case GridOverlayType.none:
+        return 'Tắt';
+      case GridOverlayType.thirds:
+        return '3×3';
+      case GridOverlayType.crosshair:
+        return 'Tâm điểm';
+    }
+  }
+}
+
 /// Supported positions for the on-photo watermark overlay.
 enum WatermarkPosition {
   bottomLeft,
@@ -183,8 +201,13 @@ class SettingsModel {
   final bool showAddress;
   final bool showHeading;
   final bool showAccuracy;
-  final bool showGrid;
+  final GridOverlayType gridType;
   final int timerSeconds;
+  final bool touchToCapture;
+  final bool burstMode;
+  final int intervalSeconds;
+  final bool showCompassHud;
+  final String? activeSavedPlaceId;
   final bool showCustomNote;
   final String customNote;
   final WatermarkPosition watermarkPosition;
@@ -226,8 +249,13 @@ class SettingsModel {
     this.showAddress = true,
     this.showHeading = false,
     this.showAccuracy = false,
-    this.showGrid = false,
+    this.gridType = GridOverlayType.none,
     this.timerSeconds = 0,
+    this.touchToCapture = false,
+    this.burstMode = false,
+    this.intervalSeconds = 0,
+    this.showCompassHud = false,
+    this.activeSavedPlaceId,
     this.showCustomNote = false,
     this.customNote = '',
     this.watermarkPosition = WatermarkPosition.bottomLeft,
@@ -259,6 +287,9 @@ class SettingsModel {
     this.customAddress = '',
   });
 
+  /// Backward-compatible boolean view of [gridType].
+  bool get showGrid => gridType != GridOverlayType.none;
+
   String get watermarkStyleDisplayName =>
       watermarkStyleNames[watermarkStyle.clamp(0, watermarkStyleNames.length - 1)];
 
@@ -282,7 +313,13 @@ class SettingsModel {
   static const String _keyShowHeading = 'fulook_show_heading';
   static const String _keyShowAccuracy = 'fulook_show_accuracy';
   static const String _keyShowGrid = 'fulook_show_grid';
+  static const String _keyGridType = 'fulook_grid_type';
   static const String _keyTimerSeconds = 'fulook_timer_seconds';
+  static const String _keyTouchToCapture = 'fulook_touch_to_capture';
+  static const String _keyBurstMode = 'fulook_burst_mode';
+  static const String _keyIntervalSeconds = 'fulook_interval_seconds';
+  static const String _keyShowCompassHud = 'fulook_show_compass_hud';
+  static const String _keyActiveSavedPlaceId = 'fulook_active_saved_place_id';
   static const String _keyShowCustomNote = 'fulook_show_custom_note';
   static const String _keyCustomNote = 'fulook_custom_note';
   static const String _keyWatermarkPosition = 'fulook_watermark_position';
@@ -334,7 +371,14 @@ class SettingsModel {
     bool? showHeading,
     bool? showAccuracy,
     bool? showGrid,
+    GridOverlayType? gridType,
     int? timerSeconds,
+    bool? touchToCapture,
+    bool? burstMode,
+    int? intervalSeconds,
+    bool? showCompassHud,
+    String? activeSavedPlaceId,
+    bool clearActiveSavedPlaceId = false,
     bool? showCustomNote,
     String? customNote,
     WatermarkPosition? watermarkPosition,
@@ -375,8 +419,18 @@ class SettingsModel {
       showAddress: showAddress ?? this.showAddress,
       showHeading: showHeading ?? this.showHeading,
       showAccuracy: showAccuracy ?? this.showAccuracy,
-      showGrid: showGrid ?? this.showGrid,
+      gridType: gridType ??
+          (showGrid != null
+              ? (showGrid ? GridOverlayType.thirds : GridOverlayType.none)
+              : this.gridType),
       timerSeconds: (timerSeconds ?? this.timerSeconds).clamp(0, 60),
+      touchToCapture: touchToCapture ?? this.touchToCapture,
+      burstMode: burstMode ?? this.burstMode,
+      intervalSeconds: (intervalSeconds ?? this.intervalSeconds).clamp(0, 60),
+      showCompassHud: showCompassHud ?? this.showCompassHud,
+      activeSavedPlaceId: clearActiveSavedPlaceId
+          ? null
+          : (activeSavedPlaceId ?? this.activeSavedPlaceId),
       showCustomNote: showCustomNote ?? this.showCustomNote,
       customNote: customNote ?? this.customNote,
       watermarkPosition: watermarkPosition ?? this.watermarkPosition,
@@ -430,8 +484,14 @@ class SettingsModel {
       'showAddress': showAddress,
       'showHeading': showHeading,
       'showAccuracy': showAccuracy,
+      'gridType': gridType.name,
       'showGrid': showGrid,
       'timerSeconds': timerSeconds,
+      'touchToCapture': touchToCapture,
+      'burstMode': burstMode,
+      'intervalSeconds': intervalSeconds,
+      'showCompassHud': showCompassHud,
+      'activeSavedPlaceId': activeSavedPlaceId,
       'showCustomNote': showCustomNote,
       'customNote': customNote,
       'watermarkPosition': watermarkPosition.name,
@@ -492,6 +552,25 @@ class SettingsModel {
       return result;
     }
 
+    final rawGridTypeName = map['gridType'];
+    GridOverlayType parsedGridType;
+    if (rawGridTypeName is String &&
+        GridOverlayType.values.any((e) => e.name == rawGridTypeName)) {
+      parsedGridType = GridOverlayType.values.firstWhere(
+        (e) => e.name == rawGridTypeName,
+      );
+    } else {
+      parsedGridType = readBool('showGrid', false)
+          ? GridOverlayType.thirds
+          : GridOverlayType.none;
+    }
+
+    final rawSavedPlaceId = map['activeSavedPlaceId'];
+    final parsedSavedPlaceId =
+        (rawSavedPlaceId is String && rawSavedPlaceId.isNotEmpty)
+            ? rawSavedPlaceId
+            : null;
+
     return SettingsModel(
       showWatermark: readBool('showWatermark', true),
       showAppName: readBool('showAppName', true),
@@ -502,8 +581,13 @@ class SettingsModel {
       showAddress: readBool('showAddress', true),
       showHeading: readBool('showHeading', false),
       showAccuracy: readBool('showAccuracy', false),
-      showGrid: readBool('showGrid', false),
+      gridType: parsedGridType,
       timerSeconds: readInt('timerSeconds', 0, min: 0, max: 60),
+      touchToCapture: readBool('touchToCapture', false),
+      burstMode: readBool('burstMode', false),
+      intervalSeconds: readInt('intervalSeconds', 0, min: 0, max: 60),
+      showCompassHud: readBool('showCompassHud', false),
+      activeSavedPlaceId: parsedSavedPlaceId,
       showCustomNote: readBool('showCustomNote', false),
       customNote: readString('customNote', ''),
       watermarkPosition: WatermarkPosition.values.firstWhere(
@@ -680,6 +764,23 @@ class SettingsModel {
         }
       }
 
+      final rawGridTypeName = readString(_keyGridType, '');
+      final GridOverlayType loadedGridType;
+      if (rawGridTypeName.isNotEmpty &&
+          GridOverlayType.values.any((e) => e.name == rawGridTypeName)) {
+        loadedGridType = GridOverlayType.values.firstWhere(
+          (e) => e.name == rawGridTypeName,
+        );
+      } else {
+        loadedGridType = readBool(_keyShowGrid, false)
+            ? GridOverlayType.thirds
+            : GridOverlayType.none;
+      }
+
+      final rawSavedPlaceId = readString(_keyActiveSavedPlaceId, '');
+      final loadedSavedPlaceId =
+          rawSavedPlaceId.isNotEmpty ? rawSavedPlaceId : null;
+
       return SettingsModel(
         showWatermark: readBool(_keyShowWatermark, true),
         showAppName: readBool(_keyShowAppName, true),
@@ -690,8 +791,13 @@ class SettingsModel {
         showAddress: readBool(_keyShowAddress, true),
         showHeading: migratedShowHeading,
         showAccuracy: migratedShowAccuracy,
-        showGrid: readBool(_keyShowGrid, false),
+        gridType: loadedGridType,
         timerSeconds: readInt(_keyTimerSeconds, 0, min: 0, max: 60),
+        touchToCapture: readBool(_keyTouchToCapture, false),
+        burstMode: readBool(_keyBurstMode, false),
+        intervalSeconds: readInt(_keyIntervalSeconds, 0, min: 0, max: 60),
+        showCompassHud: readBool(_keyShowCompassHud, false),
+        activeSavedPlaceId: loadedSavedPlaceId,
         showCustomNote: readBool(_keyShowCustomNote, false),
         customNote: readString(_keyCustomNote, ''),
         watermarkPosition: readEnum(
@@ -768,7 +874,16 @@ class SettingsModel {
         prefs.setBool(_keyShowHeading, showHeading),
         prefs.setBool(_keyShowAccuracy, showAccuracy),
         prefs.setBool(_keyShowGrid, showGrid),
+        prefs.setString(_keyGridType, gridType.name),
         prefs.setInt(_keyTimerSeconds, timerSeconds.clamp(0, 60)),
+        prefs.setBool(_keyTouchToCapture, touchToCapture),
+        prefs.setBool(_keyBurstMode, burstMode),
+        prefs.setInt(_keyIntervalSeconds, intervalSeconds.clamp(0, 60)),
+        prefs.setBool(_keyShowCompassHud, showCompassHud),
+        if (activeSavedPlaceId != null && activeSavedPlaceId!.isNotEmpty)
+          prefs.setString(_keyActiveSavedPlaceId, activeSavedPlaceId!)
+        else
+          prefs.remove(_keyActiveSavedPlaceId),
         prefs.setBool(_keyShowCustomNote, showCustomNote),
         prefs.setString(_keyCustomNote, customNote),
         prefs.setString(_keyWatermarkPosition, watermarkPosition.name),
@@ -824,8 +939,13 @@ class SettingsModel {
           showAddress == other.showAddress &&
           showHeading == other.showHeading &&
           showAccuracy == other.showAccuracy &&
-          showGrid == other.showGrid &&
+          gridType == other.gridType &&
           timerSeconds == other.timerSeconds &&
+          touchToCapture == other.touchToCapture &&
+          burstMode == other.burstMode &&
+          intervalSeconds == other.intervalSeconds &&
+          showCompassHud == other.showCompassHud &&
+          activeSavedPlaceId == other.activeSavedPlaceId &&
           showCustomNote == other.showCustomNote &&
           customNote == other.customNote &&
           watermarkPosition == other.watermarkPosition &&
@@ -867,8 +987,13 @@ class SettingsModel {
         showAddress,
         showHeading,
         showAccuracy,
-        showGrid,
+        gridType,
         timerSeconds,
+        touchToCapture,
+        burstMode,
+        intervalSeconds,
+        showCompassHud,
+        activeSavedPlaceId,
         showCustomNote,
         customNote,
         watermarkPosition,
@@ -960,7 +1085,14 @@ class SettingsController extends ChangeNotifier {
     bool? showHeading,
     bool? showAccuracy,
     bool? showGrid,
+    GridOverlayType? gridType,
     int? timerSeconds,
+    bool? touchToCapture,
+    bool? burstMode,
+    int? intervalSeconds,
+    bool? showCompassHud,
+    String? activeSavedPlaceId,
+    bool clearActiveSavedPlaceId = false,
     bool? showCustomNote,
     String? customNote,
     WatermarkPosition? watermarkPosition,
@@ -1002,7 +1134,14 @@ class SettingsController extends ChangeNotifier {
       showHeading: showHeading,
       showAccuracy: showAccuracy,
       showGrid: showGrid,
+      gridType: gridType,
       timerSeconds: timerSeconds,
+      touchToCapture: touchToCapture,
+      burstMode: burstMode,
+      intervalSeconds: intervalSeconds,
+      showCompassHud: showCompassHud,
+      activeSavedPlaceId: activeSavedPlaceId,
+      clearActiveSavedPlaceId: clearActiveSavedPlaceId,
       showCustomNote: showCustomNote,
       customNote: customNote,
       watermarkPosition: watermarkPosition,

@@ -90,12 +90,16 @@ void main() {
           .setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
     }
     LocationService.instance.debugSetCompassHeading(null);
+    LocationService.instance.debugResetSavedPlacesForTest();
+    StorageService.instance.clearMemoryCacheForTest();
     SettingsController.instance.debugResetForTest();
     await SettingsController.instance.resetToDefaults();
   });
 
   tearDown(() {
     LocationService.instance.debugSetCompassHeading(null);
+    LocationService.instance.debugResetSavedPlacesForTest();
+    StorageService.instance.clearMemoryCacheForTest();
     for (final ch in [
       'com.fulook.fulook/compass',
       'com.fulook.fulook/gnss',
@@ -222,7 +226,6 @@ void main() {
             );
             expect(find.text('Cài đặt'), findsOneWidget);
             expect(find.text('Làm mới').evaluate().length, lessThanOrEqualTo(1));
-            expect(find.textContaining('100% Cục bộ'), findsNothing);
             expect(find.textContaining('Offline Pro'), findsNothing);
           },
         );
@@ -1140,6 +1143,330 @@ void main() {
             expect(find.textContaining('Tệp đã thay đổi'), findsNothing);
             expect(find.textContaining('Chưa có dấu SHA-256'), findsNothing);
             expect(find.textContaining('SHA256:'), findsNothing);
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'CameraScreen Quick-Tools drawer new toggle chips work & render cleanly across themes & 320x568/858x396',
+      (tester) async {
+        LocationService.instance.debugSetCompassHeading(135.0);
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              CameraScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            await tester.tap(find.byIcon(Icons.tune_rounded));
+            await tester.pump(const Duration(milliseconds: 300));
+
+            for (final label in const [
+              'Tem ảnh',
+              '100% Cục bộ',
+              'Tâm điểm',
+              'Chạm chụp',
+              'Chụp 3×',
+              'La bàn nổi',
+            ]) {
+              expect(find.text(label), findsOneWidget,
+                  reason: '${themeMode.name} @ $vp missing $label');
+            }
+
+            // Toggle each new chip and verify SettingsController state updates without overflow
+            Future<void> tapChip(String label) async {
+              final finder = find.text(label);
+              await tester.ensureVisible(finder);
+              await tester.pump();
+              await tester.tap(finder);
+              await tester.pump(const Duration(milliseconds: 200));
+            }
+
+            await tapChip('Tâm điểm');
+            expect(
+              SettingsController.instance.settings.gridType,
+              GridOverlayType.crosshair,
+            );
+
+            await tapChip('Chạm chụp');
+            expect(
+              SettingsController.instance.settings.touchToCapture,
+              isTrue,
+            );
+
+            await tapChip('Chụp 3×');
+            expect(SettingsController.instance.settings.burstMode, isTrue);
+
+            await tapChip('La bàn nổi');
+            expect(
+              SettingsController.instance.settings.showCompassHud,
+              isTrue,
+            );
+            expect(find.textContaining('135°'), findsWidgets);
+
+            await tapChip('100% Cục bộ');
+            expect(
+              SettingsController.instance.settings.offlineMode,
+              isFalse,
+            );
+            await tapChip('100% Cục bộ');
+            expect(
+              SettingsController.instance.settings.offlineMode,
+              isTrue,
+            );
+
+            await tapChip('Tem ảnh');
+            expect(
+              SettingsController.instance.settings.showWatermark,
+              isFalse,
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'StampStudioScreen Tối giản/Đầy đủ presets & Saved Places render cleanly across themes & 320x568/858x396',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              LocationService.instance.debugResetSavedPlacesForTest();
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+              await LocationService.instance.savePlace(
+                name: 'Trạm A1',
+                address: '12 Xuân Thủy, Cầu Giấy, Hà Nội',
+                latitude: 21.0368,
+                longitude: 105.7830,
+              );
+            });
+
+            await _pumpAndCheckNoOverflow(
+              tester,
+              StampStudioScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            await tester.tap(find.text('Dữ liệu'));
+            await tester.pump(const Duration(milliseconds: 250));
+
+            expect(find.text('Tối giản'), findsOneWidget);
+            expect(find.text('Đầy đủ'), findsOneWidget);
+
+            // Switch to Đầy đủ preset
+            await tester.ensureVisible(find.text('Đầy đủ'));
+            await tester.pump();
+            await tester.tap(find.text('Đầy đủ'));
+            await tester.pump(const Duration(milliseconds: 200));
+            var s = SettingsController.instance.settings;
+            expect(s.showDateTime, isTrue);
+            expect(s.showAddress, isTrue);
+            expect(s.showCoordinates, isTrue);
+            expect(s.showAltitude, isTrue);
+            expect(s.showAccuracy, isTrue);
+            expect(s.showHeading, isTrue);
+
+            // Switch back to Tối giản preset
+            await tester.ensureVisible(find.text('Tối giản'));
+            await tester.pump();
+            await tester.tap(find.text('Tối giản'));
+            await tester.pump(const Duration(milliseconds: 200));
+            s = SettingsController.instance.settings;
+            expect(s.showDateTime, isTrue);
+            expect(s.showAddress, isTrue);
+            expect(s.showCoordinates, isFalse);
+            expect(s.showAltitude, isFalse);
+            expect(s.showAccuracy, isFalse);
+            expect(s.showHeading, isFalse);
+
+            // Saved Places section & pill tap-to-apply + delete
+            final savedHeader = find.text('Địa điểm đã lưu');
+            await tester.ensureVisible(savedHeader);
+            await tester.pump();
+            expect(savedHeader, findsOneWidget);
+            expect(find.text('+ Ghim vị trí này'), findsOneWidget);
+
+            final placePill = find.text('Trạm A1');
+            await tester.ensureVisible(placePill);
+            await tester.pump();
+            expect(placePill, findsOneWidget);
+
+            await tester.tap(placePill);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(
+              SettingsController.instance.settings.customAddress,
+              '12 Xuân Thủy, Cầu Giấy, Hà Nội',
+            );
+            expect(
+              SettingsController.instance.settings.useCustomAddress,
+              isTrue,
+            );
+
+            final deletePillIcon = find.byIcon(Icons.close_rounded).last;
+            await tester.ensureVisible(deletePillIcon);
+            await tester.pump(const Duration(milliseconds: 100));
+            await tester.tap(deletePillIcon);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(LocationService.instance.savedPlaces, isEmpty);
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'SettingsScreen new offline/grid/camera toggles work across themes & 320x568/858x396 without overflow',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              SettingsScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            final scrollable = find.byType(Scrollable).first;
+
+            Future<void> scrollAndToggleSwitch(String title) async {
+              final titleFinder = find.text(title);
+              await tester.scrollUntilVisible(
+                titleFinder,
+                180.0,
+                scrollable: scrollable,
+              );
+              await tester.pump(const Duration(milliseconds: 100));
+              expect(titleFinder, findsOneWidget);
+              final sw = find.descendant(
+                of: find.ancestor(of: titleFinder, matching: find.byType(Row)).first,
+                matching: find.byType(FulookIosSwitch),
+              );
+              await tester.tap(sw);
+              await tester.pump(const Duration(milliseconds: 150));
+            }
+
+            await scrollAndToggleSwitch('Chế độ 100% Cục bộ (Không dùng mạng)');
+            expect(SettingsController.instance.settings.offlineMode, isFalse);
+
+            final gridTitle = find.text('Kiểu lưới');
+            await tester.scrollUntilVisible(
+              gridTitle,
+              180.0,
+              scrollable: scrollable,
+            );
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(gridTitle, findsOneWidget);
+            await tester.tap(find.text('Tâm điểm'));
+            await tester.pump(const Duration(milliseconds: 150));
+            expect(
+              SettingsController.instance.settings.gridType,
+              GridOverlayType.crosshair,
+            );
+
+            await scrollAndToggleSwitch('Chạm màn hình chụp');
+            expect(
+              SettingsController.instance.settings.touchToCapture,
+              isTrue,
+            );
+
+            await scrollAndToggleSwitch('Chụp nhanh 3 ảnh');
+            expect(SettingsController.instance.settings.burstMode, isTrue);
+
+            await scrollAndToggleSwitch('La bàn nổi trên màn hình');
+            expect(
+              SettingsController.instance.settings.showCompassHud,
+              isTrue,
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'OfflineHubScreen ĐỊA ĐIỂM ĐÃ LƯU section renders, applies, and deletes across themes & 320x568/858x396',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              LocationService.instance.debugResetSavedPlacesForTest();
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+              await LocationService.instance.savePlace(
+                name: 'Kho vật tư B2',
+                address: '45 Bạch Đằng, Hải Châu, Đà Nẵng',
+                latitude: 16.0604,
+                longitude: 108.2165,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              OfflineHubScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            final scrollable = find.byType(Scrollable).first;
+            final sectionHeader = find.text('ĐỊA ĐIỂM ĐÃ LƯU');
+            await tester.scrollUntilVisible(
+              sectionHeader,
+              180.0,
+              scrollable: scrollable,
+            );
+            await tester.pump(const Duration(milliseconds: 150));
+
+            expect(sectionHeader, findsOneWidget);
+            expect(find.text('+ Lưu vị trí hiện tại'), findsOneWidget);
+
+            final placeRow = find.text('Kho vật tư B2');
+            await tester.scrollUntilVisible(
+              placeRow,
+              150.0,
+              scrollable: scrollable,
+            );
+            await tester.pump(const Duration(milliseconds: 150));
+            expect(placeRow, findsOneWidget);
+            expect(
+              find.text('45 Bạch Đằng, Hải Châu, Đà Nẵng'),
+              findsOneWidget,
+            );
+
+            await tester.tap(placeRow);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(
+              SettingsController.instance.settings.customAddress,
+              '45 Bạch Đằng, Hải Châu, Đà Nẵng',
+            );
+
+            final deleteBtn = find.byTooltip('Xóa địa điểm');
+            await tester.ensureVisible(deleteBtn);
+            await tester.pump();
+            await tester.tap(deleteBtn);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(LocationService.instance.savedPlaces, isEmpty);
+            expect(
+              find.text('Chưa có địa điểm nào được lưu trên thiết bị.'),
+              findsOneWidget,
+            );
           }
         }
       },

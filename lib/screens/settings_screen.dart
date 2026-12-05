@@ -46,6 +46,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _gpsStatus = _locationService.gpsStatus;
     _currentPosition = _locationService.currentPosition;
     _currentGnss = _locationService.currentGnss;
+    _storageStats = StorageService.instance.peekCachedStats;
 
     _gpsStatusSub = _locationService.statusStream.listen((status) {
       if (mounted) setState(() => _gpsStatus = status);
@@ -222,7 +223,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   String _formatStorageSummary() {
     final s = _storageStats;
-    if (s == null) return 'Đang kiểm tra bộ nhớ...';
+    if (s == null) return 'Đang đồng bộ bộ nhớ...';
     final mb = s.totalMegabytes;
     final sizeStr = mb >= 1024
         ? '${(mb / 1024).toStringAsFixed(2)} GB'
@@ -270,7 +271,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       const SizedBox(height: 14),
                       _insetDivider(c),
                       const SizedBox(height: 14),
-                      _buildSectionLabel(c, 'MÁY ẢNH'),
+                      _buildSectionLabel(c, 'MÁY ẢNH & ĐỊNH VỊ'),
                       const SizedBox(height: 4),
                       _buildCameraSection(c, settings),
                       const SizedBox(height: 10),
@@ -660,9 +661,32 @@ class _SettingsScreenState extends State<SettingsScreen>
       children: [
         _buildSwitchRow(
           c,
-          title: 'Lưới 3×3',
-          value: settings.showGrid,
-          onChanged: (v) => _controller.updateSettings(showGrid: v),
+          title: 'Chế độ 100% Cục bộ (Không dùng mạng)',
+          value: settings.offlineMode,
+          onChanged: (v) => _controller.updateSettings(offlineMode: v),
+        ),
+        _insetDivider(c),
+        _buildGridTypeRow(c, settings),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Chạm màn hình chụp',
+          value: settings.touchToCapture,
+          onChanged: (v) => _controller.updateSettings(touchToCapture: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Chụp nhanh 3 ảnh',
+          value: settings.burstMode,
+          onChanged: (v) => _controller.updateSettings(burstMode: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'La bàn nổi trên màn hình',
+          value: settings.showCompassHud,
+          onChanged: (v) => _controller.updateSettings(showCompassHud: v),
         ),
         _insetDivider(c),
         _buildSwitchRow(
@@ -762,6 +786,85 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildGridTypeRow(FulookColors c, SettingsModel settings) {
+    const types = [
+      GridOverlayType.none,
+      GridOverlayType.thirds,
+      GridOverlayType.crosshair,
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Kiểu lưới',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.ink,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Flexible(
+            fit: FlexFit.loose,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Container(
+                padding: const EdgeInsets.all(2.5),
+                decoration: BoxDecoration(
+                  color: c.bgControl,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: types.map((type) {
+                    final selected = settings.gridType == type;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        if (selected) return;
+                        HapticFeedback.selectionClick();
+                        _controller.updateSettings(gridType: type);
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        curve: Curves.easeOutCubic,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected ? c.bgCard : Colors.transparent,
+                          borderRadius: BorderRadius.circular(7.5),
+                        ),
+                        child: Text(
+                          type.displayName,
+                          style: TextStyle(
+                            color: selected ? c.ink : c.ink2,
+                            fontSize: 11.5,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 

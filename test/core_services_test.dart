@@ -45,11 +45,15 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     LocationService.instance.debugSetCompassHeading(null);
+    LocationService.instance.debugResetSavedPlacesForTest();
+    StorageService.instance.clearMemoryCacheForTest();
     SettingsController.instance.debugResetForTest();
   });
 
   tearDown(() {
     LocationService.instance.debugSetCompassHeading(null);
+    LocationService.instance.debugResetSavedPlacesForTest();
+    StorageService.instance.clearMemoryCacheForTest();
   });
 
   group('SettingsModel Tests', () {
@@ -1477,6 +1481,303 @@ void main() {
         () => OfflinePdfService.buildPdf14Document(const []),
         throwsArgumentError,
       );
+    });
+  });
+
+  group('Pure-Local Offline Features & 0ms Cache Tests', () {
+    test('SettingsModel new fields serialization, copyWith, clamping & backward-compat showGrid migration', () async {
+      const defaults = SettingsModel();
+      expect(defaults.gridType, GridOverlayType.none);
+      expect(defaults.showGrid, isFalse);
+      expect(defaults.touchToCapture, isFalse);
+      expect(defaults.burstMode, isFalse);
+      expect(defaults.intervalSeconds, 0);
+      expect(defaults.showCompassHud, isFalse);
+      expect(defaults.activeSavedPlaceId, isNull);
+      expect(defaults.offlineMode, isTrue);
+
+      expect(GridOverlayType.none.displayName, 'Tắt');
+      expect(GridOverlayType.thirds.displayName, '3×3');
+      expect(GridOverlayType.crosshair.displayName, 'Tâm điểm');
+
+      // Backward-compatible showGrid copyWith mapping & interval clamping
+      final legacyOn = defaults.copyWith(showGrid: true, intervalSeconds: 99);
+      expect(legacyOn.gridType, GridOverlayType.thirds);
+      expect(legacyOn.showGrid, isTrue);
+      expect(legacyOn.intervalSeconds, 60);
+
+      final legacyOff = legacyOn.copyWith(showGrid: false, intervalSeconds: -5);
+      expect(legacyOff.gridType, GridOverlayType.none);
+      expect(legacyOff.showGrid, isFalse);
+      expect(legacyOff.intervalSeconds, 0);
+
+      final configured = defaults.copyWith(
+        gridType: GridOverlayType.crosshair,
+        touchToCapture: true,
+        burstMode: true,
+        intervalSeconds: 5,
+        showCompassHud: true,
+        activeSavedPlaceId: 'place_42',
+        offlineMode: false,
+      );
+      expect(configured.showGrid, isTrue);
+      expect(configured.gridType, GridOverlayType.crosshair);
+      expect(configured.touchToCapture, isTrue);
+      expect(configured.burstMode, isTrue);
+      expect(configured.intervalSeconds, 5);
+      expect(configured.showCompassHud, isTrue);
+      expect(configured.activeSavedPlaceId, 'place_42');
+      expect(configured.offlineMode, isFalse);
+
+      // JSON roundtrip preserves all new fields
+      final restoredJson = SettingsModel.fromJson(configured.toJson());
+      expect(restoredJson, equals(configured));
+      expect(restoredJson.hashCode, equals(configured.hashCode));
+
+      // clearActiveSavedPlaceId clears activeSavedPlaceId cleanly
+      final cleared = configured.copyWith(clearActiveSavedPlaceId: true);
+      expect(cleared.activeSavedPlaceId, isNull);
+
+      // SharedPreferences save/load roundtrip
+      await configured.save();
+      final loaded = await SettingsModel.load();
+      expect(loaded, equals(configured));
+
+      // Legacy migration: fulook_show_grid: true without fulook_grid_type -> GridOverlayType.thirds
+      SharedPreferences.setMockInitialValues({
+        'fulook_clean_stamp_v2_migrated': true,
+        'fulook_show_grid': true,
+      });
+      final migratedLegacyGrid = await SettingsModel.load();
+      expect(migratedLegacyGrid.gridType, GridOverlayType.thirds);
+      expect(migratedLegacyGrid.showGrid, isTrue);
+
+      // JSON fromMap backward compatibility when gridType missing and showGrid present
+      final mapFromLegacy = SettingsModel.fromMap({'showGrid': true});
+      expect(mapFromLegacy.gridType, GridOverlayType.thirds);
+      expect(mapFromLegacy.showGrid, isTrue);
+    });
+
+    test('StorageService 0ms memory cache, flipPhotoHorizontal & retroApplyWatermark', () async {
+      final tempDir = await Directory.systemTemp.createTemp('fulook_local_ops_');
+      try {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'getApplicationDocumentsDirectory') {
+              return tempDir.path;
+            }
+            return null;
+          },
+        );
+
+        final storage = StorageService.instance;
+        storage.clearMemoryCacheForTest();
+        expect(storage.peekCachedPhotos, isNull);
+        expect(storage.peekCachedStats, isNull);
+        expect(storage.peekCachedMetadata('missing.jpg'), isNull);
+
+        // Warm index & stats from empty directory
+        expect(await storage.getSavedPhotos(), isEmpty);
+        expect(storage.peekCachedPhotos, isEmpty);
+        final initialStats = await storage.getLocalStorageStats();
+        expect(initialStats.photoCount, 0);
+        expect(storage.peekCachedStats, equals(initialStats));
+
+        // Build asymmetric 120x80 image: blue background with green top-left quadrant
+        final srcImg = img.Image(width: 120, height: 80);
+        img.fill(srcImg, color: img.ColorRgba8(30, 60, 210, 255));
+        for (int y = 0; y < 24; y++) {
+          for (int x = 0; x < 36; x++) {
+            srcImg.setPixelRgba(x, y, 20, 220, 40, 255);
+          }
+        }
+        final rawFile = File('${tempDir.path}/src_asym.jpg');
+        await rawFile.writeAsBytes(img.encodeJpg(srcImg, quality: 95));
+
+        final origRawImg = img.Image(width: 120, height: 80);
+        img.fill(origRawImg, color: img.ColorRgba8(210, 40, 30, 255));
+        final origRawFile = File('${tempDir.path}/orig_raw.jpg');
+        await origRawFile.writeAsBytes(img.encodeJpg(origRawImg, quality: 95));
+
+        final saved = await storage.savePhoto(
+          rawFile,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 5, 11, 0, 0),
+            latitude: 21.0361,
+            longitude: 105.7908,
+            address: 'Cầu Giấy, Hà Nội',
+            burnedIn: false,
+          ),
+          originalRawFile: origRawFile,
+        );
+
+        // 0ms memory cache updated synchronously on savePhoto
+        final peekList = storage.peekCachedPhotos;
+        expect(peekList, isNotNull);
+        expect(peekList!.map((f) => f.path), contains(saved.path));
+        final peekMeta = storage.peekCachedMetadata(saved.path);
+        expect(peekMeta, isNotNull);
+        expect(peekMeta!.address, 'Cầu Giấy, Hà Nội');
+        expect(storage.peekCachedStats, isNotNull);
+        expect(storage.peekCachedStats!.photoCount, 1);
+
+        // flipPhotoHorizontal mirrors image horizontally & updates SHA-256 + memory cache
+        final flipped = await storage.flipPhotoHorizontal(saved);
+        expect(flipped, isNotNull);
+        final flippedBytes = await flipped!.readAsBytes();
+        final decodedFlipped = img.decodeImage(flippedBytes);
+        expect(decodedFlipped, isNotNull);
+        expect(decodedFlipped!.width, 120);
+        expect(decodedFlipped.height, 80);
+        // Green quadrant moved from top-left (x=10) to top-right (x=105)
+        final topLeftAfterFlip = decodedFlipped.getPixel(10, 10);
+        final topRightAfterFlip = decodedFlipped.getPixel(105, 10);
+        expect(topLeftAfterFlip.b, greaterThan(topLeftAfterFlip.g));
+        expect(topRightAfterFlip.g, greaterThan(topRightAfterFlip.b));
+
+        final metaAfterFlip = storage.peekCachedMetadata(saved.path);
+        expect(metaAfterFlip, isNotNull);
+        expect(
+          metaAfterFlip!.sha256Hash,
+          StorageService.computeSha256Hex(flippedBytes),
+        );
+        expect(
+          (await storage.verifyMediaIntegrity(saved)).state,
+          IntegrityState.verified,
+        );
+
+        // retroApplyWatermark burns stamp offline using archived originalRawFile
+        const stampSettings = SettingsModel(
+          showWatermark: true,
+          useCustomAddress: true,
+          customAddress: 'Mốc C12 Offline',
+        );
+        final restamped = await storage.retroApplyWatermark(saved, stampSettings);
+        expect(restamped, isNotNull);
+        final restampedBytes = await restamped!.readAsBytes();
+        expect(img.decodeImage(restampedBytes), isNotNull);
+
+        final metaAfterStamp = storage.peekCachedMetadata(saved.path);
+        expect(metaAfterStamp, isNotNull);
+        expect(metaAfterStamp!.burnedIn, isTrue);
+        expect(
+          metaAfterStamp.sha256Hash,
+          StorageService.computeSha256Hex(restampedBytes),
+        );
+        expect(
+          (await storage.verifyMediaIntegrity(saved)).state,
+          IntegrityState.verified,
+        );
+
+        // deletePhoto removes from memory cache & stats synchronously
+        expect(await storage.deletePhoto(saved), isTrue);
+        expect(storage.peekCachedPhotos, isEmpty);
+        expect(storage.peekCachedMetadata(saved.path), isNull);
+        expect(storage.peekCachedStats!.photoCount, 0);
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('LocationService SavedPlace save/nearest-match/delete & strict offlineMode zero-network guarantee', () async {
+      // SavedPlace serialization roundtrip
+      final samplePlace = SavedPlace(
+        id: 'p1',
+        name: 'Trạm A1',
+        address: '12 Xuân Thủy, Cầu Giấy, Hà Nội',
+        latitude: 21.0368,
+        longitude: 105.7830,
+        createdAt: DateTime(2026, 12, 5, 12, 0, 0),
+      );
+      expect(SavedPlace.fromMap(samplePlace.toMap()), equals(samplePlace));
+
+      final svc = LocationService.instance;
+      // Fails cleanly when both name and address are blank
+      final blankPlace = await svc.savePlace(name: '   ', address: '   ');
+      expect(blankPlace, isNull);
+
+      final saved = await svc.savePlace(
+        name: 'Trạm A1',
+        address: '12 Xuân Thủy, Cầu Giấy, Hà Nội',
+        latitude: 21.0368,
+        longitude: 105.7830,
+      );
+      expect(saved, isNotNull);
+      expect(svc.savedPlaces, hasLength(1));
+
+      // Reload from SharedPreferences preserves saved places
+      svc.debugResetSavedPlacesForTest();
+      expect(svc.savedPlaces, isEmpty);
+      await svc.loadSavedPlaces();
+      expect(svc.savedPlaces, hasLength(1));
+      expect(svc.savedPlaces.first.name, 'Trạm A1');
+
+      // Nearest match within 65m succeeds, >65m (~150m away) returns null
+      final near = svc.findNearestSavedPlace(21.0369, 105.7830);
+      expect(near, isNotNull);
+      expect(near!.id, saved!.id);
+      expect(svc.findNearestSavedPlace(21.0382, 105.7830), isNull);
+
+      // Strict offlineMode == true zero-network guarantee:
+      // Any HttpClient creation or native geocoding call throws immediately.
+      await SettingsController.instance.updateSettings(offlineMode: true);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.fulook.fulook/geocoder'),
+        (call) async => throw StateError('Native geocoder forbidden in offlineMode'),
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.fulook.fulook/env'),
+        (call) async {
+          if (call.method == 'isNetworkOnline') {
+            throw StateError('Network check forbidden in offlineMode');
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('com.fulook.fulook/geocoder'),
+          null,
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('com.fulook.fulook/env'),
+          null,
+        );
+      });
+
+      await HttpOverrides.runZoned(
+        () async {
+          // Tier-0 SavedPlace resolution inside 65m
+          final resolvedSaved = await svc.resolveAddress(21.03685, 105.7830);
+          expect(resolvedSaved, '12 Xuân Thủy, Cầu Giấy, Hà Nội');
+
+          // Urban district offline fallback outside 65m (Ho Chi Minh City District 1)
+          final resolvedDistrict = await svc.resolveAddress(10.7769, 106.7009);
+          expect(resolvedDistrict, 'Quận 1, TP. Hồ Chí Minh');
+        },
+        createHttpClient: (_) =>
+            throw StateError('HTTP socket forbidden in offlineMode'),
+      );
+
+      // Delete saved place removes from memory & SharedPreferences
+      await svc.deleteSavedPlace(saved.id);
+      expect(svc.savedPlaces, isEmpty);
+      svc.debugResetSavedPlacesForTest();
+      await svc.loadSavedPlaces();
+      expect(svc.savedPlaces, isEmpty);
     });
   });
 }
