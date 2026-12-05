@@ -28,16 +28,14 @@ void main() async {
     DeviceOrientation.landscapeRight,
   ]);
 
-  // Load offline persisted settings before rendering first frame so the
-  // Soft Daylight (#EEF4F9) / Crisp White / Soft Dark theme applies immediately.
+  // Load persisted settings before rendering first frame so the active theme applies immediately.
   await SettingsController.instance.load();
 
   SystemChrome.setSystemUIOverlayStyle(
     fulookSystemUiOverlay(SettingsController.instance.settings.themeMode),
   );
 
-  // Pre-warm saved places and gallery/metadata index in the background so the
-  // first frame renders instantaneously with 0ms wait.
+  // Pre-warm saved places and gallery/metadata index in the background.
   unawaited(LocationService.instance.loadSavedPlaces());
   unawaited(StorageService.instance.prewarmIndex());
 

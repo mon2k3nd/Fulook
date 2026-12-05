@@ -1124,7 +1124,7 @@ void main() {
     );
 
     testWidgets(
-      'FullScreenPhotoViewer & EXIF drawer render cleanly across themes & viewports with zero SHA-256 AI badges',
+      'FullScreenPhotoViewer & EXIF drawer render cleanly across themes & viewports without hash badges',
       (tester) async {
         final tempDir = await tester.runAsync(
           () => Directory.systemTemp.createTemp('fulook_viewer_ui_'),
@@ -1531,7 +1531,7 @@ void main() {
     );
   });
 
-  group('Toolkit Pro UI Regression Tests', () {
+  group('Local Field Toolkit UI Regression Tests', () {
     setUp(() async {
       await LocationService.instance.clearDistanceAnchor();
     });

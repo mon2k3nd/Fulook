@@ -15,14 +15,14 @@ void main() {
     await SettingsController.instance.resetToDefaults();
   });
 
-  testWidgets('FulookApp defaults to Soft Daylight (#EEF4F9) and switches live themes',
+  testWidgets('FulookApp defaults to Soft Daylight (#FFFFFF) and switches live themes',
       (WidgetTester tester) async {
     await tester.pumpWidget(const FulookApp());
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.byType(FulookApp), findsOneWidget);
 
-    // Default theme is Soft Daylight (#EEF4F9) and clean watermark defaults
+    // Default theme is Soft Daylight (#FFFFFF) and clean watermark defaults
     final defaults = SettingsController.instance.settings;
     expect(defaults.showWatermark, isTrue);
     expect(defaults.projectName, isEmpty);

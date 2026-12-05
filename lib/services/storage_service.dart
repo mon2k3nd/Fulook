@@ -68,7 +68,7 @@ class MediaMetadata {
   final WatermarkPosition watermarkPosition;
   final bool burnedIn;
 
-  // FULOOK Offline Pro tamper-proof & fieldwork fields
+  // FULOOK fieldwork and integrity metadata fields
   final String? sha256Hash;
   final String projectName;
   final String inspectorName;
@@ -664,7 +664,7 @@ class StorageService {
   static const int _maxMetaMemoryCacheEntries = 300;
   static const int _prewarmMetadataLimit = 30;
 
-  // 0ms in-memory index & metadata cache
+  // In-memory index and metadata cache
   List<File>? _cachedPhotos;
   StorageStats? _cachedStats;
   final Map<String, MediaMetadata> _metaMemoryCache = <String, MediaMetadata>{};
@@ -694,18 +694,18 @@ class StorageService {
     return path != null && path.toLowerCase().endsWith('.png');
   }
 
-  /// Synchronous 0ms access to warm gallery photo/video list (`null` if cold).
+  /// Synchronous access to warm gallery photo/video list (`null` if cold).
   List<File>? get peekCachedPhotos =>
       _cachedPhotos == null ? null : List<File>.of(_cachedPhotos!);
 
-  /// Synchronous 0ms access to warm local storage stats (`null` if cold).
+  /// Synchronous access to warm local storage stats (`null` if cold).
   StorageStats? get peekCachedStats => _cachedStats;
 
-  /// Synchronous 0ms access to cached [MediaMetadata] for [path] (`null` if absent).
+  /// Synchronous access to cached [MediaMetadata] for [path] (`null` if absent).
   MediaMetadata? peekCachedMetadata(String path) =>
       _metaMemoryCache[_cacheKey(path)];
 
-  /// Synchronous 0ms access to stored JPEG/PNG bytes for a Web memory photo (`null` if absent).
+  /// Synchronous access to stored JPEG/PNG bytes for a Web memory photo (`null` if absent).
   Uint8List? peekWebPhotoBytes(String path) =>
       _webEntriesMap[_cacheKey(path)]?.bytes;
 

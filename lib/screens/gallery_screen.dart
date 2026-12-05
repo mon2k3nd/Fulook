@@ -625,7 +625,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         settings.coordinateFormat,
       );
       final addr = meta.address?.trim() ?? '';
-      lines.add(addr.isNotEmpty ? '$coords — $addr' : coords);
+      lines.add(addr.isNotEmpty ? '$coords · $addr' : coords);
     }
     if (lines.isEmpty) return;
     HapticFeedback.selectionClick();
@@ -4288,7 +4288,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
           onTap: _showCropAspectSheet,
         ),
         _buildBottomAction(
-          icon: Icons.auto_fix_high_rounded,
+          icon: Icons.deblur_rounded,
           label: 'Làm nét',
           tooltip: 'Làm nét ảnh',
           color: _isEnhancing ? c.muted : c.ink,

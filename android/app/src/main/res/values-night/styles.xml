@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Soft Dark launch theme matching FULOOK Offline Pro dark mode (#0E141B) -->
+    <!-- Dark launch theme matching FULOOK dark mode (#0E141B) -->
     <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
         <item name="android:windowBackground">@drawable/launch_background</item>
     </style>

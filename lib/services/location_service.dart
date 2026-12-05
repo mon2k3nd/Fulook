@@ -345,7 +345,7 @@ class _CachedAddressEntry {
 }
 
 /// Hardware GPS positioning, native magnetometer compass, EGM96 MSL altitude
-/// correction, and 0ms offline-first reverse geocoding service.
+/// correction, and offline-first reverse geocoding service.
 class LocationService {
   static final LocationService instance = LocationService._();
   LocationService._() {
@@ -434,7 +434,7 @@ class LocationService {
     _VietnamProvinceEntry('Cà Mau', 9.1768, 105.1524),
   ];
 
-  // Major urban Quận / Huyện / Thành phố centers across Vietnam for 0ms offline
+  // Major urban Quận / Huyện / Thành phố centers across Vietnam for offline
   // district-level fallback (radius <= 8 km) when no LRU street entry is within 3 km.
   static const List<_VietnamDistrictEntry> _vietnamDistricts = [
     // Hà Nội (districts, towns, urban hubs & industrial zones)
@@ -769,7 +769,7 @@ class LocationService {
 
   void _init() {
     // Run offline cache load, OS last-known position, compass, and GPS stream
-    // simultaneously so coordinates and province appear with 0ms startup wait.
+    // simultaneously so coordinates and province appear immediately at startup.
     _loadOfflineCacheOnStartup();
     _loadOsLastKnownImmediate();
     _ensureCompassStarted();
@@ -1083,13 +1083,13 @@ class LocationService {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      // Load offline saved places (Tier-0 priority)
+      // Load offline saved places (highest priority)
       _loadSavedPlacesFromPrefs(prefs);
 
       // Load offline Distance Anchor (0m)
       _loadDistanceAnchorFromPrefs(prefs);
 
-      // Load 500-entry structured LRU address cache into memory for 0ms lookup
+      // Load 500-entry structured LRU address cache into memory for fast lookup
       final lruRaw = prefs.getString(_keyCachedAddrLru);
       if (lruRaw != null && lruRaw.isNotEmpty) {
         final decoded = jsonDecode(lruRaw);
@@ -1170,7 +1170,7 @@ class LocationService {
   }
 
   /// Synchronously resolves a tiered distance-aware address from the in-memory
-  /// 500-entry LRU cache (0ms) so UI & stamps never wait on network:
+  /// 500-entry LRU cache so UI & stamps do not wait on network:
   /// - `<= 35m`: exact cached address (includes house number)
   /// - `35m < d <= 120m`: `"Gần ${house?}$road, $ward..."`
   /// - `120m < d <= 400m`: street without house number (`"$road, $ward, $district, $province"`)
@@ -1281,7 +1281,7 @@ class LocationService {
     } catch (_) {}
   }
 
-  /// Persist a bookmarked offline place (`fulook_saved_places`) for 0ms Tier-0
+  /// Persist a bookmarked offline place (`fulook_saved_places`) for offline
   /// address matching within 65m.
   Future<SavedPlace?> savePlace({
     required String name,
@@ -1505,7 +1505,7 @@ class LocationService {
   }
 
   /// Compute offline distance & compass bearing from the active Distance Anchor
-  /// in `0ms` (`Cách mốc: Xm · Y° DIR`, or `km` when `>= 1000m`).
+  /// offline (`Cách mốc: Xm · Y° DIR`, or `km` when `>= 1000m`).
   ({double meters, double bearingDeg, String formatted})? distanceFromAnchor([
     Position? pos,
   ]) {
@@ -1552,7 +1552,7 @@ class LocationService {
     );
   }
 
-  /// Applies instant offline address (Tier-0 saved places -> tiered LRU cache
+  /// Applies local offline address (saved places -> tiered LRU cache
   /// -> urban Vietnam districts -> 63-province lookup).
   bool _applyInstantOfflineAddress(double lat, double lng) {
     final savedMatch = findNearestSavedPlace(lat, lng);
@@ -1690,7 +1690,7 @@ class LocationService {
       _positionController.add(position);
     }
 
-    // Populate 0ms offline street/province synchronously before async geocoding
+    // Populate local offline street/province synchronously before async geocoding
     _applyInstantOfflineAddress(position.latitude, position.longitude);
     if (resolveOnlineAddress) {
       resolveAddress(position.latitude, position.longitude);
@@ -2244,7 +2244,7 @@ class LocationService {
     );
   }
 
-  /// 0ms offline-first address resolution (500-entry tiered LRU cache + 120+
+  /// Offline-first address resolution (500-entry tiered LRU cache + 120+
   /// Vietnam urban districts + 63 provinces), enriching online via Native
   /// Android Geocoder + OSM Nominatim in parallel (with `geocoding` fallback)
   /// ONLY when native network is validated online.
@@ -2255,7 +2255,7 @@ class LocationService {
   }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
 
-    // 0ms immediate local/saved-place/district/province resolution
+    // Immediate local saved-place/district/province resolution
     _applyInstantOfflineAddress(latitude, longitude);
 
     // Strict local offline enforcement: never hit network/sockets when offlineMode is enabled

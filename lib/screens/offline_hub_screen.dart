@@ -623,7 +623,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             ],
           ] else if (hasAnchor) ...[
             Text(
-              'Đã đặt mốc 0m — đang chờ tín hiệu GPS hiện tại',
+              'Đã đặt mốc 0m - đang chờ tín hiệu GPS hiện tại',
               style: TextStyle(
                 color: c.ink,
                 fontSize: 13.5,
@@ -1033,7 +1033,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     final videos = stats?.videoCount ?? 0;
 
     final sizeText = _loadingStorage
-        ? '—'
+        ? '--'
         : _formatStorageSize(totalBytes);
     final countText = _loadingStorage
         ? 'Đang đồng bộ bộ nhớ...'
@@ -1109,7 +1109,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   }
 }
 
-/// Static crisp GNSS skyplot painter — repaints only when satellites or theme change.
+/// Static crisp GNSS skyplot painter: repaints only when satellites or theme change.
 class _GnssSkyplotPainter extends CustomPainter {
   final List<GnssSatellite> satellites;
   final FulookColors colors;

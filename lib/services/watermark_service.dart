@@ -214,7 +214,7 @@ class WatermarkService {
     }
     final rawFile = File(imagePath);
 
-    // 0ms fast-path when watermark is OFF, no mirror, no color filter, and full aspect ratio is already JPEG
+    // Fast-path when watermark is OFF, no mirror, no color filter, and full aspect ratio is already JPEG
     if (!settings.showWatermark &&
         !mirrorPhoto &&
         settings.colorFilter.colorMatrix == null &&
@@ -336,7 +336,7 @@ class WatermarkService {
     int? photoNumber,
     bool mirrorPhoto = false,
   }) async {
-    // 0ms fast-path when watermark is OFF, no mirror, no color filter, ratioFull is selected, and input is JPEG
+    // Fast-path when watermark is OFF, no mirror, no color filter, ratioFull is selected, and input is JPEG
     if (!settings.showWatermark &&
         !mirrorPhoto &&
         settings.colorFilter.colorMatrix == null &&

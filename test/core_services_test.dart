@@ -128,7 +128,7 @@ void main() {
       expect(lowerBound.fontScalePercent, 60.0);
     });
 
-    test('serialization roundtrip preserves all legacy and Pro fields', () {
+    test('serialization roundtrip preserves all legacy and fieldwork fields', () {
       const settings = SettingsModel(
         showWatermark: false,
         showAppName: true,
@@ -937,7 +937,7 @@ void main() {
       final rawBytes = Uint8List.fromList(img.encodeJpg(srcImg, quality: 95));
       final service = WatermarkService.instance;
 
-      // 1) Watermark OFF + mirrorPhoto: true must bypass 0ms no-op and mirror canvas
+      // 1) Watermark OFF + mirrorPhoto: true must bypass fast-path no-op and mirror canvas
       const noStampSettings = SettingsModel(
         showWatermark: false,
         aspectRatio: CameraAspectRatio.ratioFull,
@@ -1488,7 +1488,7 @@ void main() {
     });
   });
 
-  group('Pure-Local Offline Features & 0ms Cache Tests', () {
+  group('Pure-Local Offline Features & Memory Cache Tests', () {
     test('SettingsModel new fields serialization, copyWith, clamping & backward-compat showGrid migration', () async {
       const defaults = SettingsModel();
       expect(defaults.gridType, GridOverlayType.none);
@@ -1562,7 +1562,7 @@ void main() {
       expect(mapFromLegacy.showGrid, isTrue);
     });
 
-    test('StorageService 0ms memory cache, flipPhotoHorizontal & retroApplyWatermark', () async {
+    test('StorageService synchronous memory cache, flipPhotoHorizontal & retroApplyWatermark', () async {
       final tempDir = await Directory.systemTemp.createTemp('fulook_local_ops_');
       try {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -1617,7 +1617,7 @@ void main() {
           originalRawFile: origRawFile,
         );
 
-        // 0ms memory cache updated synchronously on savePhoto
+        // Synchronous memory cache updated on savePhoto
         final peekList = storage.peekCachedPhotos;
         expect(peekList, isNotNull);
         expect(peekList!.map((f) => f.path), contains(saved.path));
@@ -1764,7 +1764,7 @@ void main() {
 
       await HttpOverrides.runZoned(
         () async {
-          // Tier-0 SavedPlace resolution inside 65m
+          // Primary SavedPlace resolution inside 65m
           final resolvedSaved = await svc.resolveAddress(21.03685, 105.7830);
           expect(resolvedSaved, '12 Xuân Thủy, Cầu Giấy, Hà Nội');
 
@@ -1789,7 +1789,7 @@ void main() {
     });
   });
 
-  group('Toolkit Pro Local Features Tests', () {
+  group('Local Field Toolkit Tests', () {
     Uint8List createSyntheticJpeg({int width = 800, int height = 600}) {
       final testImage = img.Image(width: width, height: height);
       img.fill(testImage, color: img.ColorRgba8(50, 100, 150, 255));
@@ -1864,7 +1864,7 @@ void main() {
       expect(persistedAfterConsume.photoCounter, 3);
     });
 
-    test('LocationService Distance Anchor set, distanceFromAnchor & clearDistanceAnchor (0ms offline)', () async {
+    test('LocationService Distance Anchor set, distanceFromAnchor & clearDistanceAnchor (offline)', () async {
       final svc = LocationService.instance;
       expect(svc.hasDistanceAnchor, isFalse);
       expect(svc.anchorLatitude, isNull);

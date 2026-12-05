@@ -61,7 +61,7 @@ class FulookColors extends ThemeExtension<FulookColors> {
     required this.isDark,
   });
 
-  /// Soft Daylight (default) — clean white monochrome canvas.
+  /// Soft Daylight (default): clean white monochrome canvas.
   static const FulookColors soft = FulookColors(
     bgChrome: Color(0xFFFFFFFF),
     bgElevated: Color(0xFFFAFAFA),
@@ -81,7 +81,7 @@ class FulookColors extends ThemeExtension<FulookColors> {
     isDark: false,
   );
 
-  /// Crisp White — `#FFFFFF` unified pure daylight canvas.
+  /// Crisp White: `#FFFFFF` unified pure daylight canvas.
   static const FulookColors white = FulookColors(
     bgChrome: Color(0xFFFFFFFF),
     bgElevated: Color(0xFFFFFFFF),
@@ -101,7 +101,7 @@ class FulookColors extends ThemeExtension<FulookColors> {
     isDark: false,
   );
 
-  /// Soft Dark — `#0E141B` unified low-glare dark canvas with crisp white accents.
+  /// Soft Dark: `#0E141B` unified low-glare dark canvas with white accents.
   static const FulookColors dark = FulookColors(
     bgChrome: Color(0xFF0E141B),
     bgElevated: Color(0xFF131B25),
