@@ -2216,5 +2216,41 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'CameraScreen tap-to-focus reticle, EV drag, tap-to-reset EV & smooth fade-out work cleanly without overflow',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester.runAsync(() async {
+          await SettingsController.instance.resetToDefaults();
+        });
+        await _pumpAndCheckNoOverflow(
+          tester,
+          CameraScreen(key: UniqueKey()),
+        );
+
+        // Tap center of viewfinder to trigger focus reticle + EV slider
+        await tester.tapAt(const Offset(198, 400));
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.takeException(), isNull);
+        expect(find.byIcon(Icons.wb_sunny_rounded), findsOneWidget);
+
+        // Drag EV sun control upward -> non-zero EV pill becomes visible
+        final sunFinder = find.byIcon(Icons.wb_sunny_rounded);
+        await tester.drag(sunFinder, const Offset(0, -45));
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(tester.takeException(), isNull);
+        expect(find.textContaining('EV'), findsOneWidget);
+
+        // Tap EV badge/slider to reset EV back to 0.0
+        await tester.tap(find.textContaining('EV'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.takeException(), isNull);
+
+        // Advance past auto-hide timer (2.6s + 280ms reverse fade)
+        await tester.pump(const Duration(milliseconds: 3100));
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

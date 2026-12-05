@@ -122,6 +122,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   Offset? _focusPoint;
   bool _showFocusEvOverlay = false;
+  bool _isDraggingEv = false;
   bool _isAeAfLocked = false;
   double _evValue = 0.0;
   double _minExposureOffset = -1.5;
@@ -141,10 +142,15 @@ class _CameraScreenState extends State<CameraScreen>
 
   late final AnimationController _focusAnim = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 180),
+    duration: const Duration(milliseconds: 240),
   );
-  late final Animation<double> _focusScale = Tween<double>(begin: 1.28, end: 1.0)
-      .animate(CurvedAnimation(parent: _focusAnim, curve: Curves.easeOutBack));
+  late final Animation<double> _focusScale = Tween<double>(begin: 1.34, end: 1.0)
+      .animate(CurvedAnimation(parent: _focusAnim, curve: Curves.easeOutCubic));
+  late final AnimationController _focusFadeAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+    reverseDuration: const Duration(milliseconds: 280),
+  );
 
   late final AnimationController _shutterFlashAnim = AnimationController(
     vsync: this,
@@ -822,6 +828,7 @@ class _CameraScreenState extends State<CameraScreen>
     LocationService.instance.stopLevelMonitoring();
     LocationService.instance.stopEnvironmentMonitoring();
     _focusAnim.dispose();
+    _focusFadeAnim.dispose();
     _shutterFlashAnim.dispose();
     _recPulseAnim.dispose();
     _thumbPopAnim.dispose();
@@ -1157,9 +1164,28 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _scheduleFocusAutoHide() {
     _focusHideTimer?.cancel();
-    _focusHideTimer = Timer(const Duration(milliseconds: 2800), () {
-      if (mounted) setState(() => _showFocusEvOverlay = false);
+    if (_isDraggingEv) return;
+    _focusHideTimer = Timer(const Duration(milliseconds: 2600), () {
+      if (!mounted || _isDraggingEv) return;
+      _focusFadeAnim.reverse().then((_) {
+        if (mounted &&
+            !_isDraggingEv &&
+            _focusFadeAnim.status == AnimationStatus.dismissed) {
+          setState(() => _showFocusEvOverlay = false);
+        }
+      });
     });
+  }
+
+  void _resetEvToZero() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _evValue = 0.0;
+      _isDraggingEv = false;
+      _showFocusEvOverlay = true;
+    });
+    _scheduleFocusAutoHide();
+    unawaited(_applyExposureOffset(0.0));
   }
 
   Future<void> _setFocusPoint(
@@ -1187,10 +1213,12 @@ class _CameraScreenState extends State<CameraScreen>
         local.dy.clamp(58.0, math.max(58.0, vfSize.height - 58.0)).toDouble(),
       );
       _showFocusEvOverlay = true;
+      _isDraggingEv = false;
       _isAeAfLocked = lockAeAf;
       if (!lockAeAf) _evValue = 0.0;
     });
     _focusAnim.forward(from: 0.0);
+    _focusFadeAnim.forward();
     _scheduleFocusAutoHide();
 
     if (_controller == null || !_isCameraInitialized || _isDemoMode) {
@@ -1429,7 +1457,12 @@ class _CameraScreenState extends State<CameraScreen>
     if (_activeGesturePointers < 2 &&
         _showFocusEvOverlay &&
         _supportsExposureOffset &&
-        details.pointerCount == 1) {
+        details.pointerCount == 1 &&
+        details.focalPointDelta.dy.abs() > 0.25) {
+      if (!_isDraggingEv) {
+        _focusHideTimer?.cancel();
+        setState(() => _isDraggingEv = true);
+      }
       _updateEvByDelta(details.focalPointDelta.dy);
     }
   }
@@ -1437,6 +1470,10 @@ class _CameraScreenState extends State<CameraScreen>
   void _handleViewfinderScaleEnd(ScaleEndDetails details) {
     if (_activeGesturePointers >= 2 && _isZoomDialExpanded) {
       _scheduleZoomDialCollapse();
+    }
+    if (_isDraggingEv) {
+      setState(() => _isDraggingEv = false);
+      _scheduleFocusAutoHide();
     }
     _activeGesturePointers = 0;
   }
@@ -3918,19 +3955,18 @@ class _CameraScreenState extends State<CameraScreen>
     FulookColors colors,
     _CameraGeometry geo,
   ) {
-    final rollDeg = _levelReading.rollDegrees.clamp(-45.0, 45.0);
+    final rawRoll = _levelReading.rollDegrees.clamp(-45.0, 45.0);
     final isLevel = _levelReading.isLevel;
-    final isNearLevel = rollDeg.abs() <= 8.0;
+    final snappedRoll = (isLevel && rawRoll.abs() < 0.35) ? 0.0 : rawRoll;
+    final isNearLevel = snappedRoll.abs() <= 8.0;
     final barColor = isLevel
         ? const Color(0xFF38BDF8)
         : (isNearLevel
-            ? const Color(0xFF38BDF8).withValues(alpha: 0.85)
-            : Colors.white.withValues(alpha: 0.52));
+            ? Colors.white.withValues(alpha: 0.90)
+            : Colors.white.withValues(alpha: 0.50));
     final refColor = isLevel
-        ? const Color(0xFF38BDF8).withValues(alpha: 0.85)
-        : (isNearLevel
-            ? const Color(0xFF38BDF8).withValues(alpha: 0.45)
-            : Colors.white.withValues(alpha: 0.28));
+        ? const Color(0xFF38BDF8).withValues(alpha: 0.72)
+        : Colors.white.withValues(alpha: 0.30);
 
     return Positioned(
       top: geo.vfInsetTop,
@@ -3940,24 +3976,25 @@ class _CameraScreenState extends State<CameraScreen>
       child: IgnorePointer(
         child: Center(
           child: AnimatedScale(
-            scale: isLevel ? 1.06 : 1.0,
-            duration: const Duration(milliseconds: 150),
-            curve: Curves.easeOutBack,
+            scale: isLevel ? 1.04 : 1.0,
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
             child: TweenAnimationBuilder<double>(
-              tween: Tween(end: rollDeg),
-              duration: const Duration(milliseconds: 60),
+              tween: Tween(end: snappedRoll),
+              duration: const Duration(milliseconds: 85),
               curve: Curves.easeOut,
               builder: (_, roll, _) {
                 final near = roll.abs() <= 8.0;
-                final degText = roll.abs() < 0.05
+                final displayZero = isLevel || roll.abs() < 0.15;
+                final degText = displayZero
                     ? '0.0°'
                     : '${roll >= 0 ? '+' : ''}${roll.toStringAsFixed(1)}°';
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SizedBox(
-                      width: 108,
-                      height: 22,
+                      width: 112,
+                      height: 20,
                       child: CustomPaint(
                         painter: _HorizonSpiritLevelPainter(
                           rollRadians: roll * math.pi / 180.0,
@@ -3971,29 +4008,31 @@ class _CameraScreenState extends State<CameraScreen>
                       opacity: near ? 1.0 : 0.0,
                       duration: _snapDur,
                       child: near
-                          ? Padding(
-                              padding: const EdgeInsets.only(top: 1),
+                          ? Container(
+                              margin: const EdgeInsets.only(top: 2),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x660F172A),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
                               child: Text(
                                 degText,
                                 style: TextStyle(
                                   color: isLevel
                                       ? const Color(0xFF38BDF8)
-                                      : const Color(0xFF7DD3FC),
-                                  fontSize: 10,
+                                      : Colors.white.withValues(alpha: 0.88),
+                                  fontSize: 9.5,
                                   fontWeight: FontWeight.w600,
                                   fontFeatures: const [
                                     FontFeature.tabularFigures(),
                                   ],
-                                  shadows: const [
-                                    Shadow(
-                                      color: Color(0x99000000),
-                                      blurRadius: 4,
-                                    ),
-                                  ],
                                 ),
                               ),
                             )
-                          : const SizedBox(height: 15),
+                          : const SizedBox(height: 17),
                     ),
                   ],
                 );
@@ -4111,16 +4150,22 @@ class _CameraScreenState extends State<CameraScreen>
     _CameraGeometry geo,
   ) {
     final pt = _focusPoint!;
-    const double reticleSize = 64.0;
-    const double sliderW = 46.0;
-    const double sliderH = 112.0;
+    const double reticleSize = 68.0;
+    const double sliderW = 44.0;
+    const double sliderH = 108.0;
 
     final minX = math.max(8.0, geo.vfInsetLeft - 6.0);
-    final maxRight = math.max(minX + reticleSize, vfSize.width - math.max(8.0, geo.vfInsetRight - 6.0));
+    final maxRight = math.max(
+      minX + reticleSize,
+      vfSize.width - math.max(8.0, geo.vfInsetRight - 6.0),
+    );
     final minY = math.max(16.0, geo.vfInsetTop);
-    final maxBottom = math.max(minY + reticleSize, vfSize.height - geo.vfInsetBottom);
+    final maxBottom = math.max(
+      minY + reticleSize,
+      vfSize.height - geo.vfInsetBottom,
+    );
 
-    final placeLeft = pt.dx + reticleSize / 2 + sliderW + 14 > maxRight;
+    final placeLeft = pt.dx + reticleSize / 2 + sliderW + 12 > maxRight;
     final reticleLeft = (pt.dx - reticleSize / 2)
         .clamp(minX, math.max(minX, maxRight - reticleSize))
         .toDouble();
@@ -4128,121 +4173,186 @@ class _CameraScreenState extends State<CameraScreen>
         .clamp(minY, math.max(minY, maxBottom - reticleSize))
         .toDouble();
     final sliderLeft =
-        (placeLeft ? reticleLeft - sliderW - 6 : reticleLeft + reticleSize + 6)
+        (placeLeft ? reticleLeft - sliderW - 4 : reticleLeft + reticleSize + 4)
             .clamp(4.0, math.max(4.0, vfSize.width - sliderW))
             .toDouble();
     final sliderTop = (pt.dy - sliderH / 2)
-        .clamp(minY, math.max(minY, maxBottom - sliderH - 10.0))
+        .clamp(minY, math.max(minY, maxBottom - sliderH - 12.0))
         .toDouble();
 
     final normEv = ((_evValue - _effectiveEvMin) /
             math.max(0.01, _effectiveEvMax - _effectiveEvMin))
         .clamp(0.0, 1.0);
     final sunTop = (1.0 - normEv) * (sliderH - 22.0);
-    final reticleColor = _isAeAfLocked ? Colors.amberAccent : colors.sky;
+    final reticleColor = _isAeAfLocked
+        ? const Color(0xFFFBBF24)
+        : colors.sky;
+    final evAdjusted = _isDraggingEv || _evValue.abs() >= 0.05;
+    final railOpacity = _isDraggingEv ? 1.0 : (evAdjusted ? 0.85 : 0.48);
 
-    return Stack(
-      children: [
-        Positioned(
-          left: reticleLeft,
-          top: reticleTop,
-          child: IgnorePointer(
-            child: AnimatedBuilder(
-              animation: _focusAnim,
-              builder: (_, child) =>
-                  Transform.scale(scale: _focusScale.value, child: child),
-              child: SizedBox(
-                width: reticleSize,
-                height: reticleSize,
-                child: CustomPaint(
-                  painter: _FocusReticlePainter(
-                    reticleColor,
-                    isLocked: _isAeAfLocked,
+    return FadeTransition(
+      opacity: CurvedAnimation(
+        parent: _focusFadeAnim,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            left: reticleLeft,
+            top: reticleTop,
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _focusAnim,
+                builder: (_, child) =>
+                    Transform.scale(scale: _focusScale.value, child: child),
+                child: SizedBox(
+                  width: reticleSize,
+                  height: reticleSize,
+                  child: CustomPaint(
+                    painter: _FocusReticlePainter(
+                      reticleColor,
+                      isLocked: _isAeAfLocked,
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-        if (_supportsExposureOffset)
-          Positioned(
-            left: sliderLeft,
-            top: sliderTop,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {},
-              onVerticalDragStart: (_) => _scheduleFocusAutoHide(),
-              onVerticalDragUpdate: (d) => _updateEvByDelta(d.delta.dy),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: sliderW,
-                    height: sliderH,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Container(
-                          width: 2,
-                          height: sliderH - 16,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.48),
-                            borderRadius: BorderRadius.circular(1),
-                          ),
-                        ),
-                        Positioned(
-                          top: math.min(sliderH / 2, sunTop + 11),
-                          height: ((sliderH / 2) - (sunTop + 11)).abs(),
-                          child: Container(
-                            width: 2.5,
-                            decoration: BoxDecoration(
-                              color: reticleColor,
-                              borderRadius: BorderRadius.circular(1.5),
+          if (_supportsExposureOffset)
+            Positioned(
+              left: sliderLeft,
+              top: sliderTop,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: evAdjusted ? _resetEvToZero : () {},
+                onVerticalDragStart: (_) {
+                  _focusHideTimer?.cancel();
+                  _focusFadeAnim.forward();
+                  setState(() => _isDraggingEv = true);
+                },
+                onVerticalDragUpdate: (d) => _updateEvByDelta(d.delta.dy),
+                onVerticalDragEnd: (_) {
+                  setState(() => _isDraggingEv = false);
+                  _scheduleFocusAutoHide();
+                },
+                onVerticalDragCancel: () {
+                  setState(() => _isDraggingEv = false);
+                  _scheduleFocusAutoHide();
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedOpacity(
+                      opacity: railOpacity,
+                      duration: const Duration(milliseconds: 140),
+                      child: SizedBox(
+                        width: sliderW,
+                        height: sliderH,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Container(
+                              width: 1.5,
+                              height: sliderH - 14,
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.white.withValues(alpha: 0.0),
+                                    Colors.white.withValues(alpha: 0.55),
+                                    Colors.white.withValues(alpha: 0.55),
+                                    Colors.white.withValues(alpha: 0.0),
+                                  ],
+                                  stops: const [0.0, 0.16, 0.84, 1.0],
+                                ),
+                                borderRadius: BorderRadius.circular(1),
+                              ),
                             ),
-                          ),
-                        ),
-                        Positioned(
-                          top: sunTop,
-                          child: Container(
-                            width: 22,
-                            height: 22,
-                            decoration: BoxDecoration(
-                              color: const Color(0xCC0F172A),
-                              shape: BoxShape.circle,
+                            Container(
+                              width: 5,
+                              height: 1,
+                              color: Colors.white.withValues(alpha: 0.45),
                             ),
-                            child: Icon(
-                              Icons.wb_sunny_rounded,
-                              size: 13,
-                              color: reticleColor,
+                            if (evAdjusted)
+                              Positioned(
+                                top: math.min(sliderH / 2, sunTop + 11),
+                                height: ((sliderH / 2) - (sunTop + 11)).abs(),
+                                child: Container(
+                                  width: 2.0,
+                                  decoration: BoxDecoration(
+                                    color: reticleColor,
+                                    borderRadius: BorderRadius.circular(1.0),
+                                  ),
+                                ),
+                              ),
+                            Positioned(
+                              top: sunTop,
+                              child: AnimatedScale(
+                                scale: _isDraggingEv ? 1.24 : 1.0,
+                                duration: const Duration(milliseconds: 110),
+                                curve: Curves.easeOutCubic,
+                                child: SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: Center(
+                                    child: Icon(
+                                      Icons.wb_sunny_rounded,
+                                      size: 16,
+                                      color: reticleColor,
+                                      shadows: const [
+                                        Shadow(
+                                          color: Color(0xB8000000),
+                                          blurRadius: 6,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xB80F172A),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      '${_evValue >= 0 ? '+' : ''}${_evValue.toStringAsFixed(1)} EV',
-                      style: TextStyle(
-                        color: reticleColor,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
-                  ),
-                ],
+                    AnimatedOpacity(
+                      opacity: evAdjusted ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 140),
+                      child: AnimatedScale(
+                        scale: evAdjusted ? 1.0 : 0.86,
+                        duration: const Duration(milliseconds: 140),
+                        curve: Curves.easeOutCubic,
+                        child: Container(
+                          margin: const EdgeInsets.only(top: 3),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0x880F172A),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${_evValue >= 0 ? '+' : ''}${_evValue.toStringAsFixed(1)} EV',
+                            style: TextStyle(
+                              color: reticleColor,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -6047,9 +6157,9 @@ class _HorizonSpiritLevelPainter extends CustomPainter {
       ..color = referenceColor
       ..strokeWidth = 1.0
       ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(6, cy), Offset(22, cy), ref);
+    canvas.drawLine(Offset(6, cy), Offset(21, cy), ref);
     canvas.drawLine(
-      Offset(size.width - 22, cy),
+      Offset(size.width - 21, cy),
       Offset(size.width - 6, cy),
       ref,
     );
@@ -6058,26 +6168,26 @@ class _HorizonSpiritLevelPainter extends CustomPainter {
     canvas.rotate(rollRadians);
     if (isLevel) {
       canvas.drawLine(
-        const Offset(-24, 0),
-        const Offset(24, 0),
+        const Offset(-23, 0),
+        const Offset(23, 0),
         Paint()
-          ..color = barColor.withValues(alpha: 0.35)
+          ..color = barColor.withValues(alpha: 0.28)
           ..strokeWidth = 5.0
           ..strokeCap = StrokeCap.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5),
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.2),
       );
     }
     canvas.drawLine(
-      const Offset(-22, 0),
-      const Offset(22, 0),
+      const Offset(-21, 0),
+      const Offset(21, 0),
       Paint()
         ..color = barColor
-        ..strokeWidth = isLevel ? 2.0 : 1.15
+        ..strokeWidth = isLevel ? 2.0 : 1.4
         ..strokeCap = StrokeCap.round,
     );
     canvas.drawCircle(
       Offset.zero,
-      isLevel ? 2.2 : 1.3,
+      isLevel ? 2.2 : 1.5,
       Paint()..color = barColor,
     );
     canvas.restore();
@@ -6098,41 +6208,81 @@ class _FocusReticlePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const leg = 13.0;
-    const pad = 2.0;
+    const leg = 12.0;
+    const r = 6.0;
+    const pad = 2.5;
     final w = size.width;
     final h = size.height;
-    final path = Path()
-      ..moveTo(pad, pad + leg)
-      ..lineTo(pad, pad)
-      ..lineTo(pad + leg, pad)
-      ..moveTo(w - pad - leg, pad)
-      ..lineTo(w - pad, pad)
-      ..lineTo(w - pad, pad + leg)
-      ..moveTo(w - pad, h - pad - leg)
-      ..lineTo(w - pad, h - pad)
-      ..lineTo(w - pad - leg, h - pad)
-      ..moveTo(pad + leg, h - pad)
-      ..lineTo(pad, h - pad)
-      ..lineTo(pad, h - pad - leg);
 
-    for (final (c, sw) in [
-      (Colors.black.withValues(alpha: 0.45), 3.2),
-      (color, isLocked ? 2.2 : 1.8),
-    ]) {
-      canvas.drawPath(
-        path,
+    final path = Path()
+      // Top-left rounded bracket
+      ..moveTo(pad, pad + r + leg)
+      ..lineTo(pad, pad + r)
+      ..quadraticBezierTo(pad, pad, pad + r, pad)
+      ..lineTo(pad + r + leg, pad)
+      // Top-right rounded bracket
+      ..moveTo(w - pad - r - leg, pad)
+      ..lineTo(w - pad - r, pad)
+      ..quadraticBezierTo(w - pad, pad, w - pad, pad + r)
+      ..lineTo(w - pad, pad + r + leg)
+      // Bottom-right rounded bracket
+      ..moveTo(w - pad, h - pad - r - leg)
+      ..lineTo(w - pad, h - pad - r)
+      ..quadraticBezierTo(w - pad, h - pad, w - pad - r, h - pad)
+      ..lineTo(w - pad - r - leg, h - pad)
+      // Bottom-left rounded bracket
+      ..moveTo(pad + r + leg, h - pad)
+      ..lineTo(pad + r, h - pad)
+      ..quadraticBezierTo(pad, h - pad, pad, h - pad - r)
+      ..lineTo(pad, h - pad - r - leg);
+
+    // Subtle rangefinder center cross-ticks (top/bottom/left/right)
+    final cx = w / 2.0;
+    final cy = h / 2.0;
+    path
+      ..moveTo(cx, cy - 8.5)
+      ..lineTo(cx, cy - 4.5)
+      ..moveTo(cx, cy + 4.5)
+      ..lineTo(cx, cy + 8.5)
+      ..moveTo(cx - 8.5, cy)
+      ..lineTo(cx - 4.5, cy)
+      ..moveTo(cx + 4.5, cy)
+      ..lineTo(cx + 8.5, cy);
+
+    // Soft ambient shadow instead of heavy black outline
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.42)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.2
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.8),
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color.withValues(alpha: 0.96)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isLocked ? 2.0 : 1.65
+        ..strokeCap = StrokeCap.round,
+    );
+
+    if (isLocked) {
+      canvas.drawCircle(
+        Offset(cx, cy),
+        12.0,
         Paint()
-          ..color = c
+          ..color = color.withValues(alpha: 0.28)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = sw
-          ..strokeCap = StrokeCap.round,
+          ..strokeWidth = 1.2,
       );
     }
+
     canvas.drawCircle(
-      Offset(w / 2, h / 2),
-      isLocked ? 2.4 : 1.8,
-      Paint()..color = color.withValues(alpha: 0.9),
+      Offset(cx, cy),
+      isLocked ? 2.2 : 1.6,
+      Paint()..color = color.withValues(alpha: 0.95),
     );
   }
 
