@@ -158,15 +158,10 @@ void _applyContentTypeAndCacheHeaders(HttpResponse response, String filePath) {
       HttpHeaders.contentTypeHeader,
       'application/javascript; charset=utf-8',
     );
-    if (lower.endsWith('flutter_bootstrap.js') ||
-        lower.endsWith('flutter_service_worker.js')) {
-      response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
-    }
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   } else if (lower.endsWith('.json') || lower.endsWith('.map')) {
     response.headers.contentType = ContentType.json;
-    if (lower.endsWith('manifest.json') || lower.endsWith('version.json')) {
-      response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
-    }
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   } else if (lower.endsWith('.png')) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'image/png');
   } else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
@@ -179,6 +174,7 @@ void _applyContentTypeAndCacheHeaders(HttpResponse response, String filePath) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'image/x-icon');
   } else if (lower.endsWith('.wasm')) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'application/wasm');
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   } else if (lower.endsWith('.css')) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'text/css; charset=utf-8');
   } else if (lower.endsWith('.ttf')) {
