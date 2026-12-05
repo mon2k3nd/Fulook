@@ -70,19 +70,13 @@ class OfflinePdfService {
   static const MethodChannel _imageEncodeChannel =
       MethodChannel('com.fulook.fulook/image_encode');
 
-  /// Generate an offline PDF field report under `Fulook/Reports/` and return
-  /// the created [File].
-  Future<File> generateFieldReportPdf({
+  /// Generate offline PDF 1.4 bytes and suggested filename (works on Android,
+  /// Desktop, and Web with zero network calls).
+  Future<({Uint8List bytes, String fileName})> generateFieldReportPdfBytes({
     required String projectName,
     required List<ReportEvidenceItem> items,
     String? inspectorName,
   }) async {
-    if (kIsWeb) {
-      throw UnsupportedError(
-        'Xuất tệp PDF cục bộ hiện chỉ hỗ trợ trên thiết bị Android/Desktop.',
-      );
-    }
-
     final now = DateTime.now();
     final effectiveProject = projectName.trim().isNotEmpty
         ? projectName.trim()
@@ -118,16 +112,38 @@ class OfflinePdfService {
     }
 
     final pdfBytes = buildPdf14Document(encodedPages);
-    final reportsDir = await StorageService.instance.getReportsDirectory();
     final tsSlug = DateFormat('yyyyMMdd_HHmmss').format(now);
-    var outPath = '${reportsDir.path}/FULOOK_Report_$tsSlug.pdf';
+    return (bytes: pdfBytes, fileName: 'FULOOK_Report_$tsSlug.pdf');
+  }
+
+  /// Generate an offline PDF field report under `Fulook/Reports/` and return
+  /// the created [File].
+  Future<File> generateFieldReportPdf({
+    required String projectName,
+    required List<ReportEvidenceItem> items,
+    String? inspectorName,
+  }) async {
+    if (kIsWeb) {
+      throw UnsupportedError(
+        'Dùng generateFieldReportPdfBytes trên Web.',
+      );
+    }
+
+    final generated = await generateFieldReportPdfBytes(
+      projectName: projectName,
+      items: items,
+      inspectorName: inspectorName,
+    );
+    final reportsDir = await StorageService.instance.getReportsDirectory();
+    var outPath = '${reportsDir.path}/${generated.fileName}';
+    final baseSlug = generated.fileName.replaceAll('.pdf', '');
     var suffix = 2;
     while (await File(outPath).exists()) {
-      outPath = '${reportsDir.path}/FULOOK_Report_${tsSlug}_$suffix.pdf';
+      outPath = '${reportsDir.path}/${baseSlug}_$suffix.pdf';
       suffix++;
     }
     final outFile = File(outPath);
-    await outFile.writeAsBytes(pdfBytes, flush: true);
+    await outFile.writeAsBytes(generated.bytes, flush: true);
     return outFile;
   }
 

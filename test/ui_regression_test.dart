@@ -1451,8 +1451,11 @@ void main() {
               await tester.pump(const Duration(milliseconds: 150));
             }
 
-            await scrollAndToggleSwitch('Chế độ 100% Cục bộ (Không dùng mạng)');
-            expect(SettingsController.instance.settings.offlineMode, isFalse);
+            expect(
+              find.text('Chế độ 100% Cục bộ (Không dùng mạng)'),
+              findsNothing,
+            );
+            expect(SettingsController.instance.settings.offlineMode, isTrue);
 
             final gridTitle = find.text('Kiểu lưới');
             await tester.scrollUntilVisible(

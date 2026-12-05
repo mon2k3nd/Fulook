@@ -1524,7 +1524,6 @@ void main() {
         intervalSeconds: 5,
         showCompassHud: true,
         activeSavedPlaceId: 'place_42',
-        offlineMode: false,
       );
       expect(configured.showGrid, isTrue);
       expect(configured.gridType, GridOverlayType.crosshair);
@@ -1533,7 +1532,7 @@ void main() {
       expect(configured.intervalSeconds, 5);
       expect(configured.showCompassHud, isTrue);
       expect(configured.activeSavedPlaceId, 'place_42');
-      expect(configured.offlineMode, isFalse);
+      expect(configured.offlineMode, isTrue);
 
       // JSON roundtrip preserves all new fields
       final restoredJson = SettingsModel.fromJson(configured.toJson());

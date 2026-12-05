@@ -659,13 +659,6 @@ class _SettingsScreenState extends State<SettingsScreen>
 
     return Column(
       children: [
-        _buildSwitchRow(
-          c,
-          title: 'Chế độ 100% Cục bộ (Không dùng mạng)',
-          value: settings.offlineMode,
-          onChanged: (v) => _controller.updateSettings(offlineMode: v),
-        ),
-        _insetDivider(c),
         _buildGridTypeRow(c, settings),
         _insetDivider(c),
         _buildSwitchRow(

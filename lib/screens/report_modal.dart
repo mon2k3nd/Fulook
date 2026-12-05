@@ -70,6 +70,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   final Map<String, DateTime> _fileDateCache = {};
   bool _isGenerating = false;
   File? _savedPdfFile;
+  Uint8List? _savedPdfBytes;
+  String? _savedPdfName;
   String? _errorMessage;
   late final DateTime _openedAt;
 
@@ -143,19 +145,37 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     });
 
     try {
-      final pdfFile = await OfflinePdfService.instance.generateFieldReportPdf(
-        projectName: _displayProjectName,
-        items: _resolvedItems,
-        inspectorName: _effectiveInspectorName.isNotEmpty
-            ? _effectiveInspectorName
-            : null,
-      );
-      if (!mounted) return;
-      HapticFeedback.lightImpact();
-      setState(() {
-        _savedPdfFile = pdfFile;
-        _isGenerating = false;
-      });
+      if (kIsWeb) {
+        final generated =
+            await OfflinePdfService.instance.generateFieldReportPdfBytes(
+          projectName: _displayProjectName,
+          items: _resolvedItems,
+          inspectorName: _effectiveInspectorName.isNotEmpty
+              ? _effectiveInspectorName
+              : null,
+        );
+        if (!mounted) return;
+        HapticFeedback.lightImpact();
+        setState(() {
+          _savedPdfBytes = generated.bytes;
+          _savedPdfName = generated.fileName;
+          _isGenerating = false;
+        });
+      } else {
+        final pdfFile = await OfflinePdfService.instance.generateFieldReportPdf(
+          projectName: _displayProjectName,
+          items: _resolvedItems,
+          inspectorName: _effectiveInspectorName.isNotEmpty
+              ? _effectiveInspectorName
+              : null,
+        );
+        if (!mounted) return;
+        HapticFeedback.lightImpact();
+        setState(() {
+          _savedPdfFile = pdfFile;
+          _isGenerating = false;
+        });
+      }
     } on UnsupportedError catch (e) {
       if (!mounted) return;
       setState(() {
@@ -173,12 +193,28 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
   Future<void> _sharePdf() async {
     final pdfFile = _savedPdfFile;
-    if (pdfFile == null) return;
+    final pdfBytes = _savedPdfBytes;
+    if (pdfFile == null && pdfBytes == null) return;
     HapticFeedback.lightImpact();
     try {
-      await SharePlus.instance.share(
-        ShareParams(files: [XFile(pdfFile.path)], text: _displayProjectName),
-      );
+      if (pdfFile != null) {
+        await SharePlus.instance.share(
+          ShareParams(files: [XFile(pdfFile.path)], text: _displayProjectName),
+        );
+      } else if (pdfBytes != null) {
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [
+              XFile.fromData(
+                pdfBytes,
+                mimeType: 'application/pdf',
+                name: _savedPdfName ?? 'FULOOK_Report.pdf',
+              ),
+            ],
+            text: _displayProjectName,
+          ),
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -235,7 +271,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (_savedPdfFile != null) ...[
+                              if (_savedPdfFile != null || _savedPdfBytes != null) ...[
                                 _buildSuccessBanner(c),
                                 const SizedBox(height: 12),
                               ],
@@ -403,7 +439,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   }
 
   Widget _buildSuccessBanner(FulookColors c) {
-    final pdfFile = _savedPdfFile!;
+    final displayPath = _savedPdfFile?.path ??
+        '${_savedPdfName ?? 'FULOOK_Report.pdf'} (${((_savedPdfBytes?.length ?? 0) / 1024).toStringAsFixed(0)} KB)';
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -431,7 +468,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
           ),
           const SizedBox(height: 6),
           Text(
-            pdfFile.path,
+            displayPath,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -466,26 +503,27 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   ),
                 ),
               ),
-              TextButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: pdfFile.path));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Đã sao chép đường dẫn PDF'),
-                      duration: Duration(seconds: 2),
+              if (_savedPdfFile != null)
+                TextButton.icon(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: _savedPdfFile!.path));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Đã sao chép đường dẫn PDF'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  icon: Icon(Icons.copy_rounded, size: 15, color: c.ink2),
+                  label: Text(
+                    'Sao chép đường dẫn',
+                    style: TextStyle(
+                      color: c.ink2,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
                     ),
-                  );
-                },
-                icon: Icon(Icons.copy_rounded, size: 15, color: c.ink2),
-                label: Text(
-                  'Sao chép đường dẫn',
-                  style: TextStyle(
-                    color: c.ink2,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
                   ),
-                ),
-                style: TextButton.styleFrom(
+                  style: TextButton.styleFrom(
                   backgroundColor: c.bgControl,
                   foregroundColor: c.ink2,
                   padding: const EdgeInsets.symmetric(

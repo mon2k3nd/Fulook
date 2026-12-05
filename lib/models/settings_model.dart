@@ -971,7 +971,7 @@ class SettingsModel {
         showLevel: migratedShowLevel,
         saveOriginal: readBool(_keySaveOriginal, true),
         shutterSound: readBool(_keyShutterSound, true),
-        offlineMode: readBool(_keyOfflineMode, true),
+        offlineMode: true,
         volumeKeyShutter: readBool(_keyVolumeKeyShutter, true),
         mirrorFrontCamera: readBool(_keyMirrorFrontCamera, true),
         videoQuality: readEnum(

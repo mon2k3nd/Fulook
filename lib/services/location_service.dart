@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/settings_model.dart';
@@ -376,8 +375,6 @@ class LocationService {
       EventChannel('com.fulook.fulook/level');
   static const EventChannel _envChannel =
       EventChannel('com.fulook.fulook/env');
-  static const MethodChannel _networkChannel =
-      MethodChannel('com.fulook.fulook/network');
   static const MethodChannel _geocoderChannel =
       MethodChannel('com.fulook.fulook/geocoder');
 
@@ -761,11 +758,7 @@ class LocationService {
   bool _envUnavailable = false;
   Future<bool>? _permissionCheckInFlight;
 
-  bool _isResolvingAddress = false;
   bool _hasLiveStreamPosition = false;
-  DateTime? _lastOnlineResolvedTime;
-  double? _lastOnlineResolvedLat;
-  double? _lastOnlineResolvedLng;
   DateTime? _lastPositionCacheTime;
   double? _lastCachedPosLat;
   double? _lastCachedPosLng;
@@ -1830,9 +1823,6 @@ class LocationService {
       return;
     }
 
-    _lastOnlineResolvedTime = DateTime.now();
-    _lastOnlineResolvedLat = lat;
-    _lastOnlineResolvedLng = lng;
     _setAddressAndNotify(clean, lat, lng);
 
     final parsed = _parseAddressComponents(clean);
@@ -2008,381 +1998,16 @@ class LocationService {
     return filtered.join(', ');
   }
 
-  /// Fast <1ms connectivity check via native Android ConnectivityManager.
-  Future<bool> _isNetworkOnline() async {
-    if (kIsWeb) return false;
-    if (!Platform.isAndroid) return true;
-    try {
-      final online = await _networkChannel
-          .invokeMethod<bool>('isOnline')
-          .timeout(const Duration(milliseconds: 250));
-      return online == true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<_ResolvedAddressCandidate?> _resolveViaNativeGeocoder(
-    double latitude,
-    double longitude,
-  ) async {
-    if (kIsWeb || !Platform.isAndroid) return null;
-    try {
-      final raw = await _geocoderChannel
-          .invokeMapMethod<String, dynamic>('reverseGeocode', {
-            'latitude': latitude,
-            'longitude': longitude,
-          })
-          .timeout(const Duration(milliseconds: 2200));
-      if (raw == null) return null;
-
-      final houseNumber = _cleanAddressToken(raw['houseNumber'] as String?);
-      final road = _cleanAddressToken(raw['road'] as String?);
-      final subLocality = _cleanAddressToken(raw['subLocality'] as String?);
-      final locality = _cleanAddressToken(raw['locality'] as String?);
-      final subAdminArea = _cleanAddressToken(raw['subAdminArea'] as String?);
-      final adminArea = _cleanAddressToken(raw['adminArea'] as String?);
-      final formatted = _cleanAddressToken(raw['formatted'] as String?);
-
-      final ward = subLocality;
-      final district = subAdminArea ??
-          ((locality != null && locality != adminArea) ? locality : null);
-      final province = adminArea ?? locality;
-
-      final candidate = _ResolvedAddressCandidate(
-        houseNumber: houseNumber,
-        road: road,
-        ward: ward,
-        district: district,
-        province: province,
-        formatted: formatted,
-      );
-      return candidate.hasAnyData ? candidate : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<_ResolvedAddressCandidate?> _resolveViaNominatim(
-    double latitude,
-    double longitude,
-  ) async {
-    if (kIsWeb) return null;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(milliseconds: 1800);
-    try {
-      final uri = Uri.parse(
-        'https://nominatim.openstreetmap.org/reverse'
-        '?format=jsonv2&lat=$latitude&lon=$longitude'
-        '&zoom=18&addressdetails=1&accept-language=vi',
-      );
-      final request = await client.getUrl(uri).timeout(
-            const Duration(milliseconds: 2200),
-          );
-      request.headers.set(HttpHeaders.userAgentHeader, 'FulookCamera/1.0');
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-
-      final response = await request.close().timeout(
-            const Duration(milliseconds: 2200),
-          );
-      if (response.statusCode != HttpStatus.ok) return null;
-
-      final body = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(milliseconds: 2200));
-      if (body.isEmpty) return null;
-
-      final decoded = jsonDecode(body);
-      if (decoded is! Map) return null;
-
-      final addr = decoded['address'];
-      String? houseNumber;
-      String? road;
-      String? ward;
-      String? district;
-      String? province;
-
-      if (addr is Map) {
-        houseNumber = _cleanAddressToken(addr['house_number']?.toString());
-        road = _cleanAddressToken(
-          (addr['road'] ??
-                  addr['pedestrian'] ??
-                  addr['footway'] ??
-                  addr['residential'] ??
-                  addr['path'])
-              ?.toString(),
-        );
-        final districtRaw = _cleanAddressToken(
-          (addr['city_district'] ??
-                  addr['district'] ??
-                  addr['county'] ??
-                  addr['town'])
-              ?.toString(),
-        );
-        final quarterRaw = _cleanAddressToken(addr['quarter']?.toString());
-        final suburbRaw = _cleanAddressToken(addr['suburb']?.toString());
-        final villageRaw = _cleanAddressToken(
-          (addr['village'] ?? addr['neighbourhood'] ?? addr['hamlet'])
-              ?.toString(),
-        );
-
-        if (districtRaw == null && quarterRaw != null && suburbRaw != null) {
-          ward = quarterRaw;
-          district = suburbRaw;
-        } else {
-          ward = quarterRaw ?? suburbRaw ?? villageRaw;
-          district = districtRaw;
-        }
-
-        province = _cleanAddressToken(
-          (addr['city'] ?? addr['state'] ?? addr['province'])?.toString(),
-        );
-      }
-
-      final displayName = _cleanAddressToken(decoded['display_name']?.toString());
-      final candidate = _ResolvedAddressCandidate(
-        houseNumber: houseNumber,
-        road: road,
-        ward: ward,
-        district: district,
-        province: province,
-        formatted: displayName,
-      );
-      return candidate.hasAnyData ? candidate : null;
-    } catch (_) {
-      return null;
-    } finally {
-      try {
-        client.close(force: true);
-      } catch (_) {}
-    }
-  }
-
-  Future<_ResolvedAddressCandidate?> _resolveViaGeocodingPlugin(
-    double latitude,
-    double longitude,
-  ) async {
-    try {
-      final geocoding = Geocoding();
-      final placemarks = await geocoding
-          .placemarkFromCoordinates(latitude, longitude)
-          .timeout(const Duration(seconds: 2));
-      if (placemarks.isEmpty) return null;
-
-      final p = placemarks.first;
-      final subThoroughfare = _cleanAddressToken(p.subThoroughfare);
-      final thoroughfare = _cleanAddressToken(p.thoroughfare);
-      final street = _cleanAddressToken(p.street);
-
-      var houseNumber = subThoroughfare;
-      var road = thoroughfare;
-      if (road == null && street != null) {
-        final match = _houseNumberPrefixRegex.firstMatch(street);
-        if (match != null) {
-          houseNumber ??= match.group(1)?.trim();
-          road = match.group(2)?.trim();
-        } else {
-          road = street;
-        }
-      }
-
-      final ward = _cleanAddressToken(p.subLocality);
-      final district = _cleanAddressToken(p.subAdministrativeArea) ??
-          _cleanAddressToken(p.locality);
-      final province = _cleanAddressToken(p.administrativeArea);
-
-      final formatted = _joinUniqueAddressParts([
-        street,
-        road,
-        ward,
-        p.locality,
-        p.subAdministrativeArea,
-        province,
-        (ward == null && district == null && province == null)
-            ? p.country
-            : null,
-      ]);
-
-      final candidate = _ResolvedAddressCandidate(
-        houseNumber: houseNumber,
-        road: road,
-        ward: ward,
-        district: district,
-        province: province,
-        formatted: formatted,
-      );
-      return candidate.hasAnyData ? candidate : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  _CachedAddressEntry? _mergeOnlineCandidates(
-    double latitude,
-    double longitude,
-    List<_ResolvedAddressCandidate?> candidates,
-  ) {
-    final valid =
-        candidates.whereType<_ResolvedAddressCandidate>().where((c) => c.hasAnyData).toList();
-    if (valid.isEmpty) return null;
-
-    // Prefer the candidate with houseNumber + road, else road, else first valid.
-    final streetWinner = valid.firstWhere(
-      (c) => c.hasHouseAndRoad,
-      orElse: () => valid.firstWhere(
-        (c) => c.hasRoad,
-        orElse: () => valid.first,
-      ),
-    );
-
-    String? firstNonEmpty(String? Function(_ResolvedAddressCandidate c) pick) {
-      for (final c in valid) {
-        final val = pick(c);
-        if (val != null && val.isNotEmpty) return val;
-      }
-      return null;
-    }
-
-    final houseNumber = streetWinner.houseNumber;
-    final road = streetWinner.road ?? firstNonEmpty((c) => c.road);
-    final ward = firstNonEmpty((c) => c.ward);
-    final district = firstNonEmpty((c) => c.district);
-    final province = firstNonEmpty((c) => c.province);
-
-    String? streetPart;
-    if (houseNumber != null && road != null) {
-      streetPart = road.toLowerCase().contains(houseNumber.toLowerCase())
-          ? road
-          : '$houseNumber $road';
-    } else {
-      streetPart = road ?? houseNumber;
-    }
-
-    final hasAdmin = (ward != null && ward.isNotEmpty) ||
-        (district != null && district.isNotEmpty) ||
-        (province != null && province.isNotEmpty);
-
-    var formatted = _joinUniqueAddressParts(
-      [streetPart, ward, district, province],
-      stripVietnamWhenAdminPresent: true,
-    );
-
-    if (formatted == null) {
-      final rawFallback = streetWinner.formatted ?? firstNonEmpty((c) => c.formatted);
-      if (rawFallback != null) {
-        formatted = _joinUniqueAddressParts(
-          [rawFallback],
-          stripVietnamWhenAdminPresent: hasAdmin,
-        );
-      }
-    }
-
-    if (formatted == null || formatted.isEmpty) return null;
-    if (hasAdmin && _isVietnamCountryToken(formatted)) return null;
-
-    return _CachedAddressEntry(
-      lat: latitude,
-      lng: longitude,
-      houseNumber: houseNumber,
-      road: road,
-      ward: ward,
-      district: district,
-      province: province,
-      address: formatted,
-    );
-  }
-
-  /// Offline-first address resolution (500-entry tiered LRU cache + 120+
-  /// Vietnam urban districts + 63 provinces), enriching online via Native
-  /// Android Geocoder + OSM Nominatim in parallel (with `geocoding` fallback)
-  /// ONLY when native network is validated online.
+  /// Offline address resolution (saved places -> 500-entry tiered LRU cache
+  /// -> 120+ Vietnam urban districts -> 63 provinces -> global places/region).
+  /// Runs 100% locally with zero network requests.
   Future<String?> resolveAddress(
     double latitude,
     double longitude, {
     bool force = false,
   }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
-
-    // Immediate local saved-place/district/province resolution
     _applyInstantOfflineAddress(latitude, longitude);
-
-    // Strict local offline enforcement: never hit network/sockets when offlineMode is enabled
-    if (SettingsController.instance.settings.offlineMode) {
-      return _currentAddress;
-    }
-
-    if (_isResolvingAddress) {
-      return _currentAddress;
-    }
-
-    final now = DateTime.now();
-    final bool elapsed8s = _lastOnlineResolvedTime == null ||
-        now.difference(_lastOnlineResolvedTime!).inSeconds >= 8;
-    final bool movedOver25m = _lastOnlineResolvedLat == null ||
-        _lastOnlineResolvedLng == null ||
-        Geolocator.distanceBetween(
-              latitude,
-              longitude,
-              _lastOnlineResolvedLat!,
-              _lastOnlineResolvedLng!,
-            ) >
-            25;
-
-    if (!force && !elapsed8s && !movedOver25m) {
-      return _currentAddress;
-    }
-
-    // Skip HTTP geocoding immediately (<1ms) when offline or in Airplane mode
-    if (!await _isNetworkOnline()) {
-      return _currentAddress;
-    }
-
-    _isResolvingAddress = true;
-    _lastOnlineResolvedTime = now;
-    _lastOnlineResolvedLat = latitude;
-    _lastOnlineResolvedLng = longitude;
-
-    try {
-      final results = await Future.wait<_ResolvedAddressCandidate?>([
-        _resolveViaNativeGeocoder(latitude, longitude),
-        _resolveViaNominatim(latitude, longitude),
-      ]);
-
-      var merged = _mergeOnlineCandidates(latitude, longitude, results);
-      if (merged == null ||
-          (merged.houseNumber == null && merged.road == null)) {
-        final pluginCandidate =
-            await _resolveViaGeocodingPlugin(latitude, longitude);
-        if (pluginCandidate != null) {
-          merged = _mergeOnlineCandidates(
-            latitude,
-            longitude,
-            [...results, pluginCandidate],
-          );
-        }
-      }
-
-      if (merged != null) {
-        _setAddressAndNotify(merged.address, latitude, longitude);
-        _saveAddressToLru(
-          latitude,
-          longitude,
-          merged.address,
-          houseNumber: merged.houseNumber,
-          road: merged.road,
-          ward: merged.ward,
-          district: merged.district,
-          province: merged.province,
-        );
-        return merged.address;
-      }
-    } catch (e) {
-      debugPrint('LocationService geocoding skipped/timeout: $e');
-    } finally {
-      _isResolvingAddress = false;
-    }
-
     return _currentAddress;
   }
 
