@@ -2804,5 +2804,70 @@ void main() {
         SettingsController.instance.debugSetVideoQualityCapabilities(const {});
       },
     );
+
+    testWidgets(
+      'CameraScreen middle top-bar filter button opens live Filter Picker strip and switches ColorFilter cleanly across 320x568 and 858x396 without overflow',
+      (tester) async {
+        for (final vp in const [Size(320, 568), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() async {
+            await SettingsController.instance.resetToDefaults();
+          });
+
+          await _pumpAndCheckNoOverflow(
+            tester,
+            CameraScreen(key: UniqueKey()),
+          );
+
+          final filterBtn = find.byKey(const ValueKey('top_filter_btn'));
+          expect(filterBtn, findsOneWidget);
+          expect(find.byTooltip('Bộ lọc màu'), findsOneWidget);
+          expect(find.byKey(const ValueKey('filter_picker_bar')), findsNothing);
+
+          // Tap middle filter button -> opens glassmorphic live filter carousel
+          await tester.tap(filterBtn);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 240));
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const ValueKey('filter_picker_bar')), findsOneWidget);
+
+          // All 5 filter swatches render cleanly
+          for (final preset in CameraFilterPreset.values) {
+            expect(
+              find.byKey(ValueKey('filter_swatch_${preset.name}')),
+              findsOneWidget,
+            );
+          }
+
+          // Tap 'Tài liệu' swatch -> updates colorFilter live with micro-toast
+          await tester.tap(find.byKey(const ValueKey('filter_swatch_document')));
+          await tester.pump(const Duration(milliseconds: 180));
+          expect(tester.takeException(), isNull);
+          expect(
+            SettingsController.instance.settings.colorFilter,
+            CameraFilterPreset.document,
+          );
+
+          // Tap 'Phim dịu' swatch (ensureVisible handles narrow 320px scroll)
+          final warmSwatch = find.byKey(const ValueKey('filter_swatch_warm'));
+          await tester.ensureVisible(warmSwatch);
+          await tester.pump();
+          await tester.tap(warmSwatch);
+          await tester.pump(const Duration(milliseconds: 180));
+          expect(tester.takeException(), isNull);
+          expect(
+            SettingsController.instance.settings.colorFilter,
+            CameraFilterPreset.warm,
+          );
+
+          // Tap middle filter button again -> closes filter bar cleanly
+          await tester.tap(filterBtn);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 240));
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const ValueKey('filter_picker_bar')), findsNothing);
+        }
+      },
+    );
   });
 }

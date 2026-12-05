@@ -143,6 +143,7 @@ class _CameraScreenState extends State<CameraScreen>
   double? _pendingExposureOffset;
 
   bool _isShutterPressed = false;
+  bool _isFilterBarOpen = false;
   bool _isCapturing = false;
   bool _isBurstRunning = false;
   bool _isIntervalRunning = false;
@@ -1058,10 +1059,34 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  void _closeFilterBar() {
+    if (_isFilterBarOpen && mounted) {
+      setState(() => _isFilterBarOpen = false);
+    }
+  }
+
   void _toggleQuickTools() {
     if (_isRecordingVideo) return;
     HapticFeedback.selectionClick();
-    setState(() => _isQuickToolsOpen = !_isQuickToolsOpen);
+    setState(() {
+      _isQuickToolsOpen = !_isQuickToolsOpen;
+      if (_isQuickToolsOpen) {
+        _isFilterBarOpen = false;
+        _isZoomDialExpanded = false;
+      }
+    });
+  }
+
+  void _toggleFilterBar() {
+    if (_isRecordingVideo) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _isFilterBarOpen = !_isFilterBarOpen;
+      if (_isFilterBarOpen) {
+        _isQuickToolsOpen = false;
+        _isZoomDialExpanded = false;
+      }
+    });
   }
 
   Future<void> _toggleFlash() async {
@@ -2470,6 +2495,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _toggleVideoRecording() async {
     _closeQuickTools();
+    _closeFilterBar();
     if (_isDemoMode) {
       HapticFeedback.mediumImpact();
       _showMicroToast('Quay video không khả dụng ở Demo');
@@ -2908,15 +2934,46 @@ class _CameraScreenState extends State<CameraScreen>
                       ),
                     ),
 
-                    // Layer 4: Quick-tools dismiss scrim & drawer
-                    if (_isQuickToolsOpen)
+                    // Layer 4: Quick-tools / Filter dismiss scrim & overlays
+                    if (_isQuickToolsOpen || _isFilterBarOpen)
                       Positioned.fill(
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
-                          onTap: _closeQuickTools,
+                          onTap: () {
+                            _closeQuickTools();
+                            _closeFilterBar();
+                          },
                           child: const SizedBox.expand(),
                         ),
                       ),
+                    Positioned(
+                      bottom: geo.isLandscape
+                          ? (geo.safeBottom + 48.0)
+                          : (geo.bottomDeckTotalH + 8.0),
+                      left: geo.isLandscape ? (geo.leftChromeEnd + 10.0) : 12.0,
+                      right:
+                          geo.isLandscape ? (geo.rightRailTotalW + 10.0) : 12.0,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 210),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) => FadeTransition(
+                          opacity: anim,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.14),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        ),
+                        child: (_isFilterBarOpen &&
+                                !_isRecordingVideo &&
+                                !_isQuickToolsOpen)
+                            ? _buildFilterPickerBar(settings)
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
                     Positioned(
                       top: geo.isLandscape ? geo.safeTop + 4 : geo.topChromeEnd,
                       left: geo.isLandscape ? geo.leftChromeEnd : 0,
@@ -2977,11 +3034,6 @@ class _CameraScreenState extends State<CameraScreen>
       Colors.white.withValues(alpha: 0.92),
       t,
     )!;
-    final mutedInk = Color.lerp(
-      colors.muted,
-      Colors.white.withValues(alpha: 0.58),
-      t,
-    )!;
     final activeInk = Color.lerp(colors.skyDeep, colors.sky, t)!;
 
     return [
@@ -3036,20 +3088,43 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       ),
       _buildTopIconSlot(
-        tooltip: settings.showWatermark
-            ? 'Tắt tem GPS (nhấn giữ: Studio)'
-            : 'Bật tem GPS (nhấn giữ: Studio)',
-        onTap: _isRecordingVideo ? null : _toggleWatermark,
-        onLongPress: _isRecordingVideo ? null : _openStampStudio,
+        tooltip: 'Bộ lọc màu',
+        onTap: _isRecordingVideo ? null : _toggleFilterBar,
         iconTurns: iconTurns,
         enabled: !_isRecordingVideo,
         slotSize: slotSize,
-        child: Icon(
-          settings.showWatermark
-              ? Icons.location_on_outlined
-              : Icons.location_off_outlined,
-          size: 21,
-          color: settings.showWatermark ? activeInk : mutedInk,
+        child: Stack(
+          key: const ValueKey('top_filter_btn'),
+          clipBehavior: Clip.none,
+          children: [
+            SizedBox(
+              width: 22,
+              height: 21,
+              child: CustomPaint(
+                painter: _FilterTriadIconPainter(
+                  color: (_isFilterBarOpen ||
+                          settings.colorFilter != CameraFilterPreset.none)
+                      ? activeInk
+                      : baseInk,
+                  active: _isFilterBarOpen ||
+                      settings.colorFilter != CameraFilterPreset.none,
+                ),
+              ),
+            ),
+            if (settings.colorFilter != CameraFilterPreset.none)
+              Positioned(
+                right: -3,
+                top: -2,
+                child: Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: activeInk,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
       _buildTopIconSlot(
@@ -3745,6 +3820,111 @@ class _CameraScreenState extends State<CameraScreen>
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildFilterPickerBar(SettingsModel settings) {
+    return Center(
+      child: Container(
+        key: const ValueKey('filter_picker_bar'),
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 7),
+        decoration: BoxDecoration(
+          color: const Color(0xD90B1120),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.16),
+            width: 0.9,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.42),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (int i = 0; i < CameraFilterPreset.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                _buildFilterSwatchItem(
+                  preset: CameraFilterPreset.values[i],
+                  selected:
+                      settings.colorFilter == CameraFilterPreset.values[i],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilterSwatchItem({
+    required CameraFilterPreset preset,
+    required bool selected,
+  }) {
+    final matrix = preset.colorMatrix;
+    Widget preview = const CustomPaint(
+      painter: _FilterSampleThumbPainter(),
+    );
+    if (matrix != null) {
+      preview = ColorFiltered(
+        colorFilter: ColorFilter.matrix(matrix),
+        child: preview,
+      );
+    }
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: 'Bộ lọc ${preset.displayName}',
+      child: GestureDetector(
+        key: ValueKey('filter_swatch_${preset.name}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _setColorFilter(preset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedContainer(
+              duration: _snapDur,
+              curve: _snapCurve,
+              width: selected ? 44 : 40,
+              height: selected ? 44 : 40,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: selected
+                      ? Colors.white
+                      : Colors.white.withValues(alpha: 0.22),
+                  width: selected ? 2.0 : 1.0,
+                ),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(9.5),
+                child: SizedBox.expand(child: preview),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              preset.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: selected
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.72),
+                fontSize: 10.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -4719,6 +4899,14 @@ class _CameraScreenState extends State<CameraScreen>
             0, 0, evGain, 0, 0,
             0, 0, 0, 1, 0,
           ]),
+          child: demoFeed,
+        );
+      }
+      final demoFilterMatrix =
+          SettingsController.instance.settings.colorFilter.colorMatrix;
+      if (demoFilterMatrix != null) {
+        demoFeed = ColorFiltered(
+          colorFilter: ColorFilter.matrix(demoFilterMatrix),
           child: demoFeed,
         );
       }
@@ -8536,4 +8724,95 @@ class _CompassDialPainter extends CustomPainter {
       old.unwrappedHeadingDeg != unwrappedHeadingDeg ||
       old.hasHeading != hasHeading ||
       old.compact != compact;
+}
+
+class _FilterTriadIconPainter extends CustomPainter {
+  final Color color;
+  final bool active;
+
+  const _FilterTriadIconPainter({
+    required this.color,
+    required this.active,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2.0;
+    final cy = size.height / 2.0;
+    final r = math.min(size.width, size.height) * 0.27;
+    final dx = r * 0.78;
+    final top = Offset(cx, cy - r * 0.56);
+    final left = Offset(cx - dx, cy + r * 0.52);
+    final right = Offset(cx + dx, cy + r * 0.52);
+
+    if (active) {
+      final fillPaint = Paint()..color = color.withValues(alpha: 0.24);
+      canvas.drawCircle(top, r, fillPaint);
+      canvas.drawCircle(left, r, fillPaint);
+      canvas.drawCircle(right, r, fillPaint);
+    }
+
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.55;
+    canvas.drawCircle(top, r, stroke);
+    canvas.drawCircle(left, r, stroke);
+    canvas.drawCircle(right, r, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _FilterTriadIconPainter old) =>
+      old.color != color || old.active != active;
+}
+
+class _FilterSampleThumbPainter extends CustomPainter {
+  const _FilterSampleThumbPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    // Rich multi-tone outdoor architectural scene so color matrices differentiate cleanly
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0xFF1D4ED8),
+            Color(0xFF38BDF8),
+            Color(0xFFFBBF24),
+          ],
+          stops: [0.0, 0.55, 1.0],
+        ).createShader(rect),
+    );
+
+    // Warm sun orb
+    canvas.drawCircle(
+      Offset(size.width * 0.72, size.height * 0.28),
+      size.width * 0.16,
+      Paint()..color = const Color(0xFFFDE047),
+    );
+
+    // Emerald foliage ridge
+    final ridge = Path()
+      ..moveTo(0, size.height * 0.72)
+      ..lineTo(size.width * 0.34, size.height * 0.44)
+      ..lineTo(size.width * 0.68, size.height * 0.62)
+      ..lineTo(size.width, size.height * 0.42)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(ridge, Paint()..color = const Color(0xFF15803D));
+
+    // Terracotta foreground slab
+    canvas.drawRect(
+      Rect.fromLTWH(0, size.height * 0.76, size.width, size.height * 0.24),
+      Paint()..color = const Color(0xFFB45309),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _FilterSampleThumbPainter old) => false;
 }
