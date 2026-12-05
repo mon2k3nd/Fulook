@@ -19,8 +19,10 @@ import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationManager
 import android.media.AudioManager
+import android.media.CamcorderProfile
 import android.media.MediaActionSound
 import android.media.MediaMetadataRetriever
+import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -314,10 +316,11 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 11. Back Camera Physical Focal Length Specs for 0.5x Ultra-Wide Detection
+        // 11. Back Camera Physical Focal Length Specs & Hardware Video Resolution Capabilities
         MethodChannel(messenger, CAMERA_LENS_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getBackCameraFocalSpecs" -> handleGetBackCameraFocalSpecs(result)
+                "getVideoQualityCapabilities" -> handleGetVideoQualityCapabilities(result)
                 else -> result.notImplemented()
             }
         }
@@ -2013,6 +2016,77 @@ class MainActivity : FlutterActivity() {
             result.success(map)
         } catch (_: Exception) {
             result.success(emptyMap<String, Double>())
+        }
+    }
+
+    private fun handleGetVideoQualityCapabilities(result: MethodChannel.Result) {
+        try {
+            val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            if (manager == null) {
+                result.success(emptyMap<String, List<String>>())
+                return
+            }
+            val map = HashMap<String, List<String>>()
+            for (id in manager.cameraIdList) {
+                try {
+                    val chars = manager.getCameraCharacteristics(id)
+                    val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    val recorderSizes = streamMap?.getOutputSizes(MediaRecorder::class.java)
+
+                    fun supportsSize(minLong: Int, minShort: Int): Boolean {
+                        val list = recorderSizes ?: return false
+                        return list.any { size ->
+                            maxOf(size.width, size.height) >= minLong &&
+                                minOf(size.width, size.height) >= minShort
+                        }
+                    }
+
+                    val idInt = id.toIntOrNull()
+                    val hasLegacyProfiles = idInt != null && (
+                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_720P) ||
+                            CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_1080P) ||
+                            CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_2160P)
+                        )
+
+                    val has720 = if (hasLegacyProfiles) {
+                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_720P) &&
+                            (recorderSizes == null || supportsSize(1280, 720))
+                    } else if (recorderSizes != null) {
+                        supportsSize(1280, 720)
+                    } else {
+                        true
+                    }
+
+                    val has1080 = if (hasLegacyProfiles) {
+                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_1080P) &&
+                            (recorderSizes == null || supportsSize(1920, 1080))
+                    } else if (recorderSizes != null) {
+                        supportsSize(1920, 1080)
+                    } else {
+                        false
+                    }
+
+                    val has4k = if (hasLegacyProfiles) {
+                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_2160P) &&
+                            (recorderSizes == null || supportsSize(3840, 2160))
+                    } else if (recorderSizes != null) {
+                        supportsSize(3840, 2160)
+                    } else {
+                        false
+                    }
+
+                    val caps = mutableListOf<String>()
+                    if (has720) caps.add("hd720")
+                    if (has1080) caps.add("fhd1080")
+                    if (has4k) caps.add("uhd4k")
+                    if (caps.isEmpty()) caps.add("hd720")
+                    map[id] = caps
+                } catch (_: Exception) {
+                }
+            }
+            result.success(map)
+        } catch (_: Exception) {
+            result.success(emptyMap<String, List<String>>())
         }
     }
 

@@ -218,6 +218,58 @@ void main() {
       expect(loaded.customAddress, '  Phòng máy B2, Tầng 3  ');
     });
 
+    test('SettingsController gates VideoQualityPreset by hardware lens capabilities', () async {
+      final ctrl = SettingsController.instance;
+      ctrl.debugResetForTest();
+
+      await ctrl.updateSettings(videoQuality: VideoQualityPreset.uhd4k);
+      expect(ctrl.settings.videoQuality, VideoQualityPreset.uhd4k);
+
+      // Front lens ('1') capped at 1080p; back main ('0') supports 4K.
+      await ctrl.setCameraVideoCapabilities(
+        {
+          '0': {
+            VideoQualityPreset.hd720,
+            VideoQualityPreset.fhd1080,
+            VideoQualityPreset.uhd4k,
+          },
+          '1': {
+            VideoQualityPreset.hd720,
+            VideoQualityPreset.fhd1080,
+          },
+        },
+        activeCameraId: '1',
+      );
+
+      expect(ctrl.hasVideoCapabilityProbe, isTrue);
+      expect(ctrl.isVideoQualitySupported(VideoQualityPreset.uhd4k), isFalse);
+      expect(ctrl.isVideoQualitySupported(VideoQualityPreset.fhd1080), isTrue);
+      expect(ctrl.maxSupportedVideoQuality, VideoQualityPreset.fhd1080);
+      expect(ctrl.settings.videoQuality, VideoQualityPreset.fhd1080);
+
+      // Switch to back lens ('0') -> 4K allowed
+      await ctrl.setActiveCameraId('0');
+      expect(ctrl.isVideoQualitySupported(VideoQualityPreset.uhd4k), isTrue);
+      await ctrl.updateSettings(videoQuality: VideoQualityPreset.uhd4k);
+      expect(ctrl.settings.videoQuality, VideoQualityPreset.uhd4k);
+
+      // Switch back to front lens ('1') -> clamps down automatically to 1080p
+      await ctrl.setActiveCameraId('1');
+      expect(ctrl.settings.videoQuality, VideoQualityPreset.fhd1080);
+
+      // Observed runtime ceiling (e.g. Web stream returning 720p for 1080p)
+      final clamped = await ctrl.recordObservedVideoCeiling(
+        cameraId: 'web0',
+        attemptedQuality: VideoQualityPreset.fhd1080,
+        actualShortPx: 720,
+      );
+      expect(clamped, VideoQualityPreset.hd720);
+      expect(ctrl.isVideoQualitySupported(VideoQualityPreset.fhd1080), isFalse);
+      expect(ctrl.settings.videoQuality, VideoQualityPreset.hd720);
+
+      ctrl.debugResetForTest();
+    });
+
     test('WatermarkPosition display names', () {
       expect(WatermarkPosition.bottomLeft.displayName, 'Góc trái dưới');
       expect(WatermarkPosition.bottomRight.displayName, 'Góc phải dưới');

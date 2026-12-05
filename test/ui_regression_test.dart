@@ -2703,5 +2703,106 @@ void main() {
         LocationService.instance.debugSetCompassHeading(null);
       },
     );
+
+    testWidgets(
+      'SettingsScreen and CameraScreen Quick-Tools enforce hardware video quality capabilities and reject unsupported 4K cleanly',
+      (tester) async {
+        // 1. SettingsScreen blocks tapping unsupported 4K and surfaces hardware ceiling
+        _setViewport(tester, const Size(396, 858));
+        await tester.runAsync(() async {
+          await SettingsController.instance.resetToDefaults();
+          SettingsController.instance.debugSetVideoQualityCapabilities(
+            {
+              '0': {
+                VideoQualityPreset.hd720,
+                VideoQualityPreset.fhd1080,
+              },
+            },
+            activeCameraId: '0',
+          );
+        });
+
+        await _pumpAndCheckNoOverflow(
+          tester,
+          const SettingsScreen(),
+        );
+
+        final scrollable = find.byType(Scrollable).first;
+        final rowTitle = find.text('Phần cứng hỗ trợ tối đa 1080p');
+        await tester.scrollUntilVisible(rowTitle, 200.0, scrollable: scrollable);
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(rowTitle, findsOneWidget);
+
+        await tester.tap(find.text('4K'));
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(tester.takeException(), isNull);
+        expect(
+          SettingsController.instance.settings.videoQuality,
+          VideoQualityPreset.fhd1080,
+        );
+        expect(
+          find.text('Camera hiện tại không hỗ trợ 4K (tối đa 1080p)'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('720p'));
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(
+          SettingsController.instance.settings.videoQuality,
+          VideoQualityPreset.hd720,
+        );
+
+        // 2. CameraScreen Quick-Tools dims unsupported 4K and allows only supported presets
+        for (final vp in const [Size(320, 568), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() async {
+            await SettingsController.instance.resetToDefaults();
+            SettingsController.instance.debugSetVideoQualityCapabilities(
+              {
+                '0': {
+                  VideoQualityPreset.hd720,
+                  VideoQualityPreset.fhd1080,
+                },
+              },
+              activeCameraId: '0',
+            );
+          });
+
+          await _pumpAndCheckNoOverflow(
+            tester,
+            CameraScreen(key: UniqueKey()),
+          );
+
+          await tester.tap(vp.width > vp.height ? find.text('VID') : find.text('VIDEO'));
+          await tester.pump(const Duration(milliseconds: 220));
+          await tester.tap(find.byIcon(Icons.tune_rounded));
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(tester.takeException(), isNull);
+
+          final chip4k = find.text('4K');
+          await tester.ensureVisible(chip4k);
+          await tester.pump();
+          await tester.tap(chip4k);
+          await tester.pump(const Duration(milliseconds: 160));
+          expect(tester.takeException(), isNull);
+          expect(
+            SettingsController.instance.settings.videoQuality,
+            VideoQualityPreset.fhd1080,
+          );
+
+          final chip720 = find.text('720p');
+          await tester.ensureVisible(chip720);
+          await tester.pump();
+          await tester.tap(chip720);
+          await tester.pump(const Duration(milliseconds: 160));
+          expect(
+            SettingsController.instance.settings.videoQuality,
+            VideoQualityPreset.hd720,
+          );
+        }
+
+        SettingsController.instance.debugSetVideoQualityCapabilities(const {});
+      },
+    );
   });
 }

@@ -59,6 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     });
 
     _loadStorageStats();
+    unawaited(_controller.probeHardwareVideoCapabilitiesIfNeeded());
   }
 
   @override
@@ -955,21 +956,39 @@ class _SettingsScreenState extends State<SettingsScreen>
       VideoQualityPreset.fhd1080,
       VideoQualityPreset.uhd4k,
     ];
+    final hasProbe = _controller.hasVideoCapabilityProbe;
+    final maxCap = _controller.maxSupportedVideoQuality;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              'Chất lượng Video',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.ink,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Chất lượng Video',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                if (hasProbe)
+                  Text(
+                    'Phần cứng hỗ trợ tối đa ${maxCap.displayName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.ink2,
+                      fontSize: 11.5,
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(width: 10),
@@ -987,10 +1006,27 @@ class _SettingsScreenState extends State<SettingsScreen>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: presets.map((preset) {
-                    final selected = settings.videoQuality == preset;
+                    final supported =
+                        _controller.isVideoQualitySupported(preset);
+                    final selected =
+                        settings.videoQuality == preset && supported;
                     return GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: () {
+                        if (!supported) {
+                          HapticFeedback.selectionClick();
+                          ScaffoldMessenger.of(context)
+                            ..clearSnackBars()
+                            ..showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Camera hiện tại không hỗ trợ ${preset.displayName} (tối đa ${maxCap.displayName})',
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          return;
+                        }
                         if (selected) return;
                         HapticFeedback.selectionClick();
                         _controller.updateSettings(videoQuality: preset);
@@ -1009,7 +1045,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                         child: Text(
                           preset.displayName,
                           style: TextStyle(
-                            color: selected ? c.ink : c.ink2,
+                            color: !supported
+                                ? c.ink2.withValues(alpha: 0.34)
+                                : (selected ? c.ink : c.ink2),
                             fontSize: 11.5,
                             fontWeight: selected
                                 ? FontWeight.w700

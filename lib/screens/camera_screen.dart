@@ -660,6 +660,7 @@ class _CameraScreenState extends State<CameraScreen>
       }
       _cameras = cameras;
       await _detectBackCameraLenses(cameras);
+      await SettingsController.instance.probeHardwareVideoCapabilitiesIfNeeded();
       final backIdx = _mainBackCameraIndex ??
           cameras.indexWhere((c) => c.lensDirection == CameraLensDirection.back);
       _selectedCameraIndex = backIdx != -1 ? backIdx : 0;
@@ -762,7 +763,9 @@ class _CameraScreenState extends State<CameraScreen>
     _lastLockedCaptureOrientation = null;
     _isAeAfLocked = false;
 
-    final targetQuality = SettingsController.instance.settings.videoQuality;
+    await SettingsController.instance.setActiveCameraId(desc.name);
+    final targetQuality = SettingsController.instance
+        .clampVideoQuality(SettingsController.instance.settings.videoQuality);
     _activeVideoQuality = targetQuality;
 
     try {
@@ -786,6 +789,7 @@ class _CameraScreenState extends State<CameraScreen>
       }
 
       CameraController? initialized;
+      ResolutionPreset? appliedPreset;
       Object? lastErr;
       final presets = _resolutionFallbacks(targetQuality);
       for (final preset in presets) {
@@ -794,6 +798,7 @@ class _CameraScreenState extends State<CameraScreen>
         try {
           await candidate.initialize();
           initialized = candidate;
+          appliedPreset = preset;
           break;
         } catch (e) {
           lastErr = e;
@@ -810,6 +815,7 @@ class _CameraScreenState extends State<CameraScreen>
         try {
           await fallback.initialize();
           initialized = fallback;
+          appliedPreset = ResolutionPreset.medium;
         } catch (e) {
           lastErr = e;
           await _quietly(() => fallback.dispose());
@@ -818,6 +824,35 @@ class _CameraScreenState extends State<CameraScreen>
 
       if (initialized == null) {
         throw lastErr ?? StateError('Camera initialization failed');
+      }
+
+      // Enforce actual hardware resolution ceiling if preset fell back or if
+      // Web stream reported a lower native camera resolution than requested.
+      final Size? pvSize = initialized.value.previewSize;
+      int? ceilingShortPx;
+      if (appliedPreset != null && appliedPreset != presets.first) {
+        ceilingShortPx = switch (appliedPreset) {
+          ResolutionPreset.veryHigh => 1080,
+          _ => 720,
+        };
+      } else if (kIsWeb && pvSize != null) {
+        ceilingShortPx = math.min(pvSize.width, pvSize.height).round();
+      }
+      if (ceilingShortPx != null && ceilingShortPx > 0) {
+        final clamped = await SettingsController.instance
+            .recordObservedVideoCeiling(
+          cameraId: desc.name,
+          attemptedQuality: targetQuality,
+          actualShortPx: ceilingShortPx,
+        );
+        if (clamped != null && clamped != targetQuality) {
+          _activeVideoQuality = clamped;
+          if (mounted) {
+            _showMicroToast(
+              'Camera chỉ hỗ trợ tối đa ${clamped.displayName}',
+            );
+          }
+        }
       }
 
       if (!mounted || _isAppPaused) {
@@ -1233,6 +1268,14 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _setVideoQuality(VideoQualityPreset preset) async {
     if (_isRecordingVideo) {
       _showMicroToast('Không thể đổi chất lượng khi đang quay');
+      return;
+    }
+    if (!SettingsController.instance.isVideoQualitySupported(preset)) {
+      HapticFeedback.selectionClick();
+      final best = SettingsController.instance.maxSupportedVideoQuality;
+      _showMicroToast(
+        'Camera này không hỗ trợ ${preset.displayName} (tối đa ${best.displayName})',
+      );
       return;
     }
     HapticFeedback.selectionClick();
@@ -3220,13 +3263,18 @@ class _CameraScreenState extends State<CameraScreen>
                                 runSpacing: 6,
                                 children: [
                                   for (final preset
-                                      in VideoQualityPreset.values)
+                                      in VideoQualityPreset.values) ...[
                                     _drawerChip(
                                       colors: colors,
                                       label: preset.displayName,
-                                      active: settings.videoQuality == preset,
+                                      active: settings.videoQuality == preset &&
+                                          SettingsController.instance
+                                              .isVideoQualitySupported(preset),
+                                      enabled: SettingsController.instance
+                                          .isVideoQualitySupported(preset),
                                       onTap: () => _setVideoQuality(preset),
                                     ),
+                                  ],
                                 ],
                               ),
                             ),
@@ -3729,38 +3777,43 @@ class _CameraScreenState extends State<CameraScreen>
     IconData? icon,
     required String label,
     required bool active,
+    bool enabled = true,
     required VoidCallback onTap,
   }) {
+    final bool isActive = active && enabled;
     return GestureDetector(
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: _snapDur,
-        curve: _snapCurve,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: active ? colors.skyDeep : colors.bgControl,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(
-                icon,
-                size: 14,
-                color: active ? colors.onAccent : colors.ink2,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.36,
+        child: AnimatedContainer(
+          duration: _snapDur,
+          curve: _snapCurve,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: isActive ? colors.skyDeep : colors.bgControl,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 14,
+                  color: isActive ? colors.onAccent : colors.ink2,
+                ),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  color: isActive ? colors.onAccent : colors.ink,
+                  fontSize: 11.5,
+                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                ),
               ),
-              const SizedBox(width: 5),
             ],
-            Text(
-              label,
-              style: TextStyle(
-                color: active ? colors.onAccent : colors.ink,
-                fontSize: 11.5,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

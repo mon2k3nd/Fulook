@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:camera/camera.dart' show ResolutionPreset;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../theme/fulook_theme.dart';
 
@@ -1187,9 +1188,186 @@ class SettingsController extends ChangeNotifier {
   SettingsModel _settings = const SettingsModel();
   bool _isLoaded = false;
   Future<void> _saveQueue = Future<void>.value();
+  static const MethodChannel _cameraLensChannel =
+      MethodChannel('com.fulook.fulook/camera_lens');
+  Map<String, Set<VideoQualityPreset>> _cameraVideoCapabilities = const {};
+  String? _activeCameraId;
+  bool _hasVideoCapabilityProbe = false;
 
   SettingsModel get settings => _settings;
   bool get isLoaded => _isLoaded;
+  bool get hasVideoCapabilityProbe => _hasVideoCapabilityProbe;
+
+  Set<VideoQualityPreset> get supportedVideoQualities {
+    if (!_hasVideoCapabilityProbe) {
+      return VideoQualityPreset.values.toSet();
+    }
+    if (_activeCameraId != null) {
+      final exact = _cameraVideoCapabilities[_activeCameraId!];
+      if (exact != null && exact.isNotEmpty) return exact;
+    }
+    if (_cameraVideoCapabilities.isEmpty) {
+      return VideoQualityPreset.values.toSet();
+    }
+    final union = <VideoQualityPreset>{};
+    for (final s in _cameraVideoCapabilities.values) {
+      union.addAll(s);
+    }
+    return union.isEmpty ? {VideoQualityPreset.hd720} : union;
+  }
+
+  VideoQualityPreset get maxSupportedVideoQuality {
+    final supported = supportedVideoQualities;
+    if (supported.contains(VideoQualityPreset.uhd4k)) {
+      return VideoQualityPreset.uhd4k;
+    }
+    if (supported.contains(VideoQualityPreset.fhd1080)) {
+      return VideoQualityPreset.fhd1080;
+    }
+    return VideoQualityPreset.hd720;
+  }
+
+  bool isVideoQualitySupported(VideoQualityPreset preset) =>
+      supportedVideoQualities.contains(preset);
+
+  VideoQualityPreset clampVideoQuality(VideoQualityPreset desired) {
+    final supported = supportedVideoQualities;
+    if (supported.contains(desired)) return desired;
+    final candidates = switch (desired) {
+      VideoQualityPreset.uhd4k => const [
+          VideoQualityPreset.uhd4k,
+          VideoQualityPreset.fhd1080,
+          VideoQualityPreset.hd720,
+        ],
+      VideoQualityPreset.fhd1080 => const [
+          VideoQualityPreset.fhd1080,
+          VideoQualityPreset.hd720,
+        ],
+      VideoQualityPreset.hd720 => const [
+          VideoQualityPreset.hd720,
+          VideoQualityPreset.fhd1080,
+        ],
+    };
+    for (final c in candidates) {
+      if (supported.contains(c)) return c;
+    }
+    return maxSupportedVideoQuality;
+  }
+
+  Future<void> setCameraVideoCapabilities(
+    Map<String, Set<VideoQualityPreset>> map, {
+    String? activeCameraId,
+  }) async {
+    _cameraVideoCapabilities = {
+      for (final e in map.entries)
+        e.key: Set<VideoQualityPreset>.unmodifiable(
+          e.value.isEmpty ? {VideoQualityPreset.hd720} : e.value,
+        ),
+    };
+    if (activeCameraId != null) {
+      _activeCameraId = activeCameraId;
+    }
+    _hasVideoCapabilityProbe = _cameraVideoCapabilities.isNotEmpty;
+    final clamped = clampVideoQuality(_settings.videoQuality);
+    if (clamped != _settings.videoQuality) {
+      await updateSettings(videoQuality: clamped);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Future<void> setActiveCameraId(String? cameraId) async {
+    if (_activeCameraId == cameraId) return;
+    _activeCameraId = cameraId;
+    if (_hasVideoCapabilityProbe) {
+      final clamped = clampVideoQuality(_settings.videoQuality);
+      if (clamped != _settings.videoQuality) {
+        await updateSettings(videoQuality: clamped);
+        return;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Learns the hardware resolution ceiling dynamically from the initialized
+  /// stream size (used on Web or fallback platforms without CameraManager).
+  Future<VideoQualityPreset?> recordObservedVideoCeiling({
+    required String cameraId,
+    required VideoQualityPreset attemptedQuality,
+    required int actualShortPx,
+  }) async {
+    Set<VideoQualityPreset>? inferred;
+    if (attemptedQuality == VideoQualityPreset.uhd4k && actualShortPx < 2000) {
+      inferred = actualShortPx >= 1000
+          ? const {VideoQualityPreset.hd720, VideoQualityPreset.fhd1080}
+          : const {VideoQualityPreset.hd720};
+    } else if (attemptedQuality == VideoQualityPreset.fhd1080 &&
+        actualShortPx < 1000) {
+      inferred = const {VideoQualityPreset.hd720};
+    }
+    if (inferred == null) return null;
+
+    final updatedMap =
+        Map<String, Set<VideoQualityPreset>>.from(_cameraVideoCapabilities);
+    updatedMap[cameraId] = inferred;
+    await setCameraVideoCapabilities(updatedMap, activeCameraId: cameraId);
+    return clampVideoQuality(attemptedQuality);
+  }
+
+  Future<void> probeHardwareVideoCapabilitiesIfNeeded() async {
+    if (_hasVideoCapabilityProbe ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    try {
+      final raw = await _cameraLensChannel
+          .invokeMapMethod<String, dynamic>('getVideoQualityCapabilities');
+      if (raw == null || raw.isEmpty) return;
+      final parsed = <String, Set<VideoQualityPreset>>{};
+      for (final entry in raw.entries) {
+        final rawList = entry.value;
+        if (rawList is! List) continue;
+        final set = <VideoQualityPreset>{};
+        for (final item in rawList) {
+          for (final preset in VideoQualityPreset.values) {
+            if (preset.name == item?.toString()) {
+              set.add(preset);
+              break;
+            }
+          }
+        }
+        if (set.isNotEmpty) {
+          parsed[entry.key] = set;
+        }
+      }
+      if (parsed.isNotEmpty) {
+        await setCameraVideoCapabilities(parsed, activeCameraId: _activeCameraId);
+      }
+    } catch (_) {}
+  }
+
+  @visibleForTesting
+  void debugSetVideoQualityCapabilities(
+    Map<String, Set<VideoQualityPreset>> map, {
+    String? activeCameraId,
+  }) {
+    _cameraVideoCapabilities = {
+      for (final e in map.entries)
+        e.key: Set<VideoQualityPreset>.unmodifiable(
+          e.value.isEmpty ? {VideoQualityPreset.hd720} : e.value,
+        ),
+    };
+    _activeCameraId = activeCameraId;
+    _hasVideoCapabilityProbe = map.isNotEmpty;
+    if (_hasVideoCapabilityProbe) {
+      final clamped = clampVideoQuality(_settings.videoQuality);
+      if (clamped != _settings.videoQuality) {
+        _settings = _settings.copyWith(videoQuality: clamped);
+      }
+    }
+    notifyListeners();
+  }
 
   /// Load persisted settings after waiting for any in-flight save to flush.
   Future<void> load() async {
@@ -1350,5 +1528,8 @@ class SettingsController extends ChangeNotifier {
     _settings = const SettingsModel();
     _isLoaded = false;
     _saveQueue = Future<void>.value();
+    _cameraVideoCapabilities = const {};
+    _activeCameraId = null;
+    _hasVideoCapabilityProbe = false;
   }
 }
