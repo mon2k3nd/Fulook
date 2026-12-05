@@ -541,7 +541,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
           backgroundColor: c.bgCard,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: c.hairline, width: 1),
           ),
           title: Text(
             'Xóa $count mục?',
@@ -1092,12 +1091,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: selected ? c.skyDeep : c.bgCard,
+          color: selected ? c.skyDeep : c.bgControl,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected ? c.skyDeep : c.hairline,
-            width: 1,
-          ),
         ),
         child: Text(
           label,
@@ -1279,7 +1274,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   color: isSelected
                       ? c.skyDeep
                       : Colors.black.withValues(alpha: 0.48),
-                  border: Border.all(color: Colors.white, width: 1.6),
                 ),
                 child: isSelected
                     ? const Icon(
@@ -1571,29 +1565,21 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 decoration: BoxDecoration(
                   color: c.bgCard.withValues(alpha: 0.94),
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: c.hairline, width: 1),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: geotagged.isNotEmpty ? c.emerald : c.muted,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${geotagged.length} điểm GPS',
-                      style: TextStyle(
-                        color: c.ink,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
                     ),
                   ],
+                ),
+                child: Text(
+                  '${geotagged.length} điểm GPS',
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -1607,7 +1593,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 decoration: BoxDecoration(
                   color: c.bgCard.withValues(alpha: 0.94),
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: c.hairline, width: 1),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1645,7 +1637,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       decoration: BoxDecoration(
                         color: c.bgCard.withValues(alpha: 0.95),
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: c.hairline, width: 1),
                       ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -1902,10 +1893,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 decoration: BoxDecoration(
                   color: isSelected ? c.skyDeep : c.bgCard,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: isSelected ? c.skyDeep : c.hairline,
-                    width: 0.9,
-                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.10),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: Text(
                   label,
@@ -2018,7 +2012,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
       decoration: BoxDecoration(
         color: c.bgCard,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -2254,7 +2254,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                     ),
                     const SizedBox(height: 14),
                     if (isFilteredEmpty)
-                      OutlinedButton(
+                      TextButton(
                         onPressed: () {
                           HapticFeedback.selectionClick();
                           setState(() {
@@ -2263,9 +2263,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             _searchQuery = '';
                           });
                         },
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: c.skyDeep,
-                          side: BorderSide(color: c.skyDeep),
+                        style: TextButton.styleFrom(
+                          backgroundColor: c.skyTint,
+                          foregroundColor: c.skyText,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 16,
                             vertical: 10,
@@ -2630,7 +2630,6 @@ class _VideoGridCardState extends State<_VideoGridCard> {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: Colors.black.withValues(alpha: 0.45),
-                border: Border.all(color: Colors.white54, width: 1.2),
               ),
               child: const Icon(
                 Icons.play_arrow_rounded,
@@ -2690,8 +2689,8 @@ class _VideoGridCardState extends State<_VideoGridCard> {
   }
 }
 
-/// Screen 4: Clean unobstructed Photo/Video viewer with Info drawer (including
-/// SHA-256 status), Note drawer, `"Đối chiếu"` Ghost handoff, and PDF export.
+/// Screen 4: Clean unobstructed Photo/Video viewer with Info drawer,
+/// Note drawer, `"Đối chiếu"` Ghost handoff, and PDF export.
 class FullScreenPhotoViewer extends StatefulWidget {
   final List<File> photos;
   final int initialIndex;
@@ -2729,8 +2728,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   final Map<String, MediaMetadata?> _metadataMap = {};
   final Map<String, DateTime> _fileDateMap = {};
   final Map<String, int> _fileSizeMap = {};
-  final Map<String, MediaIntegrityResult> _integrityMap = {};
-  final Set<String> _loadingIntegrity = {};
   final Map<String, ({Duration duration, Size size, MediaMetadata? metadata})>
   _videoInfoMap = {};
 
@@ -2792,23 +2789,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       }
     } else if (_photos.isNotEmpty && _photos[_currentIndex].path == path) {
       _syncNoteTextForCurrent();
-    }
-
-    if (!_integrityMap.containsKey(path) && _loadingIntegrity.add(path)) {
-      try {
-        final result = await StorageService.instance.verifyMediaIntegrity(file);
-        if (mounted) setState(() => _integrityMap[path] = result);
-      } catch (_) {
-        if (mounted) {
-          setState(() {
-            _integrityMap[path] = const MediaIntegrityResult(
-              state: IntegrityState.unverified,
-            );
-          });
-        }
-      } finally {
-        _loadingIntegrity.remove(path);
-      }
     }
   }
 
@@ -2941,7 +2921,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
         _photos[_currentIndex] = targetFile;
         _photoRevisionMap[targetFile.path] =
             (_photoRevisionMap[targetFile.path] ?? 0) + 1;
-        _integrityMap.remove(targetFile.path);
         _fileSizeMap.remove(targetFile.path);
         _hasMutated = true;
         _isRotating = false;
@@ -2987,7 +2966,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
           backgroundColor: c.bgCard,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: c.hairline, width: 1),
           ),
           title: Text(
             isVideo ? 'Xóa video?' : 'Xóa ảnh?',
@@ -3029,7 +3007,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     _VideoGridInfoCache.evict(currentFile.path);
     _videoInfoMap.remove(currentFile.path);
     _metadataMap.remove(currentFile.path);
-    _integrityMap.remove(currentFile.path);
     if (!isVideo) {
       try {
         await FileImage(currentFile).evict();
@@ -3095,7 +3072,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     final currentMeta =
         _metadataMap[currentFile.path] ??
         _videoInfoMap[currentFile.path]?.metadata;
-    final currentIntegrity = _integrityMap[currentFile.path];
     final effectiveTimestamp =
         currentMeta?.timestamp ?? _fileDateMap[currentFile.path];
     final headerTimeStr = effectiveTimestamp != null
@@ -3152,26 +3128,16 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                               ),
                             ),
                             if (_photos.length > 1) ...[
-                              const SizedBox(height: 2),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 1.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: c.bgControl,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  '${_currentIndex + 1} / ${_photos.length}',
-                                  style: TextStyle(
-                                    color: c.ink2,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
+                              const SizedBox(height: 1),
+                              Text(
+                                '${_currentIndex + 1} / ${_photos.length}',
+                                style: TextStyle(
+                                  color: c.ink2,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w500,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
                                 ),
                               ),
                             ],
@@ -3199,21 +3165,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                           ),
                         )
                       else
-                        Container(
-                          margin: const EdgeInsets.only(right: 4),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.skyTint,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
                           child: Text(
-                            'VIDEO',
+                            'Video',
                             style: TextStyle(
-                              color: c.skyText,
-                              fontSize: 10.5,
+                              color: c.skyDeep,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -3302,7 +3260,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                 file: currentFile,
                 isVideo: currentIsVideo,
                 meta: currentMeta,
-                integrity: currentIntegrity,
+                timestamp: effectiveTimestamp,
                 settings: settings,
                 isLandscape: isLandscape,
                 screenHeight: size.height,
@@ -3329,7 +3287,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     required File file,
     required bool isVideo,
     required MediaMetadata? meta,
-    required MediaIntegrityResult? integrity,
+    required DateTime? timestamp,
     required SettingsModel settings,
     required bool isLandscape,
     required double screenHeight,
@@ -3351,33 +3309,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
         : '4:3';
     final lensSummary = '${zoom.toStringAsFixed(1)}× (${focalMm}mm) • $ratio';
 
-    final fullHash = integrity?.storedHash ?? meta?.sha256Hash ?? '';
-    final String integrityLabel;
-    final Color integrityColor;
-    if (integrity == null) {
-      integrityLabel = 'Đang kiểm tra SHA-256...';
-      integrityColor = c.ink2;
-    } else {
-      switch (integrity.state) {
-        case IntegrityState.verified:
-          integrityLabel = 'SHA-256 hợp lệ';
-          integrityColor = c.emerald;
-          break;
-        case IntegrityState.tampered:
-          integrityLabel = 'Tệp đã thay đổi (SHA-256 không khớp)';
-          integrityColor = c.danger;
-          break;
-        case IntegrityState.unverified:
-          integrityLabel = 'Chưa có dấu SHA-256';
-          integrityColor = c.muted;
-          break;
-      }
-    }
-
     final locationText =
         (meta?.address != null && meta!.address!.trim().isNotEmpty)
         ? meta.address!.trim()
         : _extractFileName(file.path);
+    final timestampText = timestamp != null
+        ? DateFormat('HH:mm · dd/MM/yyyy').format(timestamp)
+        : null;
 
     final fileSizeBytes = _fileSizeMap[file.path] ?? 0;
     final videoInfo = _videoInfoMap[file.path];
@@ -3444,20 +3382,19 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                               height: 1.25,
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            fullHash.isNotEmpty
-                                ? '$integrityLabel • ${StorageService.shortSha256(fullHash)}'
-                                : integrityLabel,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: integrityColor,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              fontFamily: 'monospace',
+                          if (timestampText != null) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              timestampText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: c.ink2,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -3534,9 +3471,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                           vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          color: c.bgCard,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: c.hairline),
+                          color: c.bgControl,
+                          borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           label,
@@ -3579,9 +3515,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: c.hairline),
+        color: c.bgControl,
+        borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3646,7 +3581,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                     hintText: 'Nhập ghi chú...',
                     hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
                     filled: true,
-                    fillColor: c.bgCard,
+                    fillColor: c.bgControl,
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -3727,7 +3662,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                 _buildBottomAction(
                   icon: Icons.info_outline_rounded,
                   label: 'Thông số',
-                  tooltip: 'Thông số & SHA-256',
+                  tooltip: 'Thông số',
                   color: _showExifDrawer ? c.skyDeep : c.ink,
                   isActive: _showExifDrawer,
                   activeTint: c.skyTint,
@@ -4412,13 +4347,20 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                   runSpacing: 10,
                   alignment: WrapAlignment.center,
                   children: [
-                    OutlinedButton.icon(
+                    TextButton.icon(
                       onPressed: _loadMedia,
                       icon: const Icon(Icons.refresh_rounded, size: 17),
                       label: const Text('Thử lại'),
-                      style: OutlinedButton.styleFrom(
+                      style: TextButton.styleFrom(
+                        backgroundColor: c.bgControl,
                         foregroundColor: c.ink,
-                        side: BorderSide(color: c.hairline),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                       ),
                     ),
                     ElevatedButton.icon(
@@ -4510,9 +4452,8 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                         vertical: 7,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.72),
+                        color: Colors.black.withValues(alpha: 0.68),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.white24),
                       ),
                       child: Text(
                         _skipFeedbackLabel!,
@@ -4539,8 +4480,7 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                         height: isLandscape ? 52 : 60,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: Colors.black.withValues(alpha: 0.56),
-                          border: Border.all(color: Colors.white24, width: 1.5),
+                          color: Colors.black.withValues(alpha: 0.68),
                         ),
                         child: Icon(
                           isEnded
@@ -4574,9 +4514,8 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                           vertical: isLandscape ? 5 : 8,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.76),
+                          color: Colors.black.withValues(alpha: 0.68),
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white12, width: 0.8),
                         ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -4658,14 +4597,8 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                                     decoration: BoxDecoration(
                                       color: _playbackSpeed != 1.0
                                           ? c.skyDeep.withValues(alpha: 0.35)
-                                          : Colors.white12,
+                                          : Colors.white.withValues(alpha: 0.14),
                                       borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: _playbackSpeed != 1.0
-                                            ? c.sky
-                                            : Colors.white24,
-                                        width: 0.8,
-                                      ),
                                     ),
                                     child: Text(
                                       _formatSpeedLabel(_playbackSpeed),

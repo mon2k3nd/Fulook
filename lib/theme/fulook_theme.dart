@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Visual themes for FULOOK Offline Pro.
+/// Visual themes for FULOOK.
 /// Default is [FulookThemeMode.soft] ("Sáng dịu" Soft Daylight).
 enum FulookThemeMode {
   soft,
@@ -301,7 +301,6 @@ ThemeData buildFulookTheme(FulookThemeMode mode) {
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: c.hairline, width: 1),
       ),
     ),
     dividerTheme: DividerThemeData(
@@ -324,20 +323,20 @@ ThemeData buildFulookTheme(FulookThemeMode mode) {
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: c.bgElevated,
+      fillColor: c.bgControl,
       hintStyle: TextStyle(color: c.muted, fontSize: 13),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: c.hairline),
+        borderSide: BorderSide.none,
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: c.hairline),
+        borderSide: BorderSide.none,
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: c.skyDeep, width: 1.5),
+        borderSide: BorderSide(color: c.skyDeep, width: 1.4),
       ),
     ),
     bottomSheetTheme: BottomSheetThemeData(
@@ -353,7 +352,6 @@ ThemeData buildFulookTheme(FulookThemeMode mode) {
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: c.hairline),
       ),
       titleTextStyle: TextStyle(
         color: c.ink,
@@ -420,12 +418,6 @@ class FulookIosSwitch extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(height / 2),
               color: value ? c.skyDeep : c.bgControl,
-              border: value
-                  ? null
-                  : Border.all(
-                      color: c.hairline,
-                      width: 0.75,
-                    ),
             ),
             child: AnimatedAlign(
               duration: const Duration(milliseconds: 160),

@@ -254,23 +254,31 @@ class _SettingsScreenState extends State<SettingsScreen>
                   child: ListView(
                     padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
-                      _buildGpsStatusCard(c),
-                      const SizedBox(height: 16),
+                      _buildGpsStatusSection(c),
+                      const SizedBox(height: 10),
+                      _insetDivider(c),
+                      const SizedBox(height: 14),
                       _buildSectionLabel(c, 'TEM GPS'),
-                      const SizedBox(height: 8),
-                      _buildWatermarkCard(c, settings),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 4),
+                      _buildWatermarkSection(c, settings),
+                      const SizedBox(height: 10),
+                      _insetDivider(c),
+                      const SizedBox(height: 14),
                       _buildSectionLabel(c, 'GIAO DIỆN'),
-                      const SizedBox(height: 8),
-                      _buildThemeSelectorCard(c, settings),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 10),
+                      _buildThemeSelector(c, settings),
+                      const SizedBox(height: 14),
+                      _insetDivider(c),
+                      const SizedBox(height: 14),
                       _buildSectionLabel(c, 'MÁY ẢNH'),
-                      const SizedBox(height: 8),
-                      _buildCameraCard(c, settings),
-                      const SizedBox(height: 16),
-                      _buildSectionLabel(c, 'BÁO CÁO & LƯU TRỮ'),
-                      const SizedBox(height: 8),
-                      _buildStorageCard(c),
+                      const SizedBox(height: 4),
+                      _buildCameraSection(c, settings),
+                      const SizedBox(height: 10),
+                      _insetDivider(c),
+                      const SizedBox(height: 14),
+                      _buildSectionLabel(c, 'LƯU TRỮ'),
+                      const SizedBox(height: 4),
+                      _buildStorageSection(c),
                     ],
                   ),
                 ),
@@ -326,9 +334,19 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  Widget _insetDivider(FulookColors c) {
+    return Divider(
+      height: 1,
+      thickness: 0.8,
+      color: c.hairline,
+      indent: 14,
+      endIndent: 14,
+    );
+  }
+
   Widget _buildSectionLabel(FulookColors c, String title) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Text(
         title,
         style: TextStyle(
@@ -341,263 +359,209 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Widget _buildGpsStatusCard(FulookColors c) {
+  Widget _buildGpsStatusSection(FulookColors c) {
     final needsGpsAction =
         _gpsStatus == GpsStatus.disabled || _gpsStatus == GpsStatus.denied;
     final isLocked = _gpsStatus == GpsStatus.locked;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: _openOfflineHub,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: isLocked ? c.emeraldTint : c.skyTint,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        Icons.satellite_alt_rounded,
-                        color: isLocked ? c.emerald : c.skyDeep,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'GPS & Vệ tinh',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.ink,
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _gpsSubtitle(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: c.ink2, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: _isRefreshingGps ? null : _handleRefreshGps,
-                      behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.bgControl,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: _isRefreshingGps
-                            ? SizedBox(
-                                width: 13,
-                                height: 13,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  color: c.skyDeep,
-                                ),
-                              )
-                            : Text(
-                                'Làm mới',
-                                style: TextStyle(
-                                  color: c.skyText,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (needsGpsAction) ...[
-            Divider(height: 1, thickness: 1, color: c.hairline),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+    return Column(
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: _openOfflineHub,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
               child: Row(
                 children: [
                   Icon(
-                    _gpsStatus == GpsStatus.disabled
-                        ? Icons.location_disabled_rounded
-                        : Icons.location_off_rounded,
-                    size: 16,
-                    color: c.warning,
+                    Icons.satellite_alt_rounded,
+                    color: isLocked ? c.emerald : c.skyText,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'GPS & Vệ tinh',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _gpsSubtitle(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: c.ink2, fontSize: 12),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _gpsStatus == GpsStatus.disabled
-                          ? 'Bật GPS để ghi tọa độ vệ tinh'
-                          : 'Cấp quyền vị trí để dùng định vị',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.ink2, fontSize: 12),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
                   GestureDetector(
-                    onTap: _gpsStatus == GpsStatus.disabled
-                        ? _handleEnableGps
-                        : _handleGrantPermission,
+                    onTap: _isRefreshingGps ? null : _handleRefreshGps,
+                    behavior: HitTestBehavior.opaque,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
+                        horizontal: 10,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: c.skyTint,
-                        borderRadius: BorderRadius.circular(18),
+                        color: c.bgControl,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Text(
-                        _gpsStatus == GpsStatus.disabled
-                            ? 'Bật GPS'
-                            : (_isRequestingPermission
-                                  ? 'Đang mở...'
-                                  : 'Cấp quyền'),
-                        style: TextStyle(
-                          color: c.skyText,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                      child: _isRefreshingGps
+                          ? SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: c.skyDeep,
+                              ),
+                            )
+                          : Text(
+                              'Làm mới',
+                              style: TextStyle(
+                                color: c.skyText,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                     ),
                   ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
                 ],
               ),
             ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWatermarkCard(FulookColors c, SettingsModel settings) {
-    final styleName = StampStudioScreen.styleShortName(settings.watermarkStyle);
-    final cornerName = settings.watermarkPosition.displayName;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          _buildSwitchRow(
-            c,
-            title: 'Hiển thị tem GPS',
-            value: settings.showWatermark,
-            onChanged: (v) => _controller.updateSettings(showWatermark: v),
           ),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: _openStampStudio,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Tùy chỉnh tem',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.ink,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '$styleName • $cornerName',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: c.ink2, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: _isRefreshingGps ? null : _handleRefreshGps,
-                      behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.bgControl,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: _isRefreshingGps
-                            ? SizedBox(
-                                width: 13,
-                                height: 13,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  color: c.skyDeep,
-                                ),
-                              )
-                            : Text(
-                                'Làm mới',
-                                style: TextStyle(
-                                  color: c.skyText,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
-                  ],
+        ),
+        if (needsGpsAction) ...[
+          _insetDivider(c),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            child: Row(
+              children: [
+                Icon(
+                  _gpsStatus == GpsStatus.disabled
+                      ? Icons.location_disabled_rounded
+                      : Icons.location_off_rounded,
+                  size: 16,
+                  color: c.warning,
                 ),
-              ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _gpsStatus == GpsStatus.disabled
+                        ? 'Bật GPS để ghi tọa độ vệ tinh'
+                        : 'Cấp quyền vị trí để dùng định vị',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.ink2, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                GestureDetector(
+                  onTap: _gpsStatus == GpsStatus.disabled
+                      ? _handleEnableGps
+                      : _handleGrantPermission,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.bgControl,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      _gpsStatus == GpsStatus.disabled
+                          ? 'Bật GPS'
+                          : (_isRequestingPermission
+                                ? 'Đang mở...'
+                                : 'Cấp quyền'),
+                      style: TextStyle(
+                        color: c.skyText,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
-      ),
+      ],
     );
   }
 
-  Widget _buildThemeSelectorCard(FulookColors c, SettingsModel settings) {
+  Widget _buildWatermarkSection(FulookColors c, SettingsModel settings) {
+    final styleName = StampStudioScreen.styleShortName(settings.watermarkStyle);
+    final cornerName = settings.watermarkPosition.displayName;
+
+    return Column(
+      children: [
+        _buildSwitchRow(
+          c,
+          title: 'Hiển thị tem GPS',
+          value: settings.showWatermark,
+          onChanged: (v) => _controller.updateSettings(showWatermark: v),
+        ),
+        _insetDivider(c),
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: _openStampStudio,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Tùy chỉnh tem',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$styleName • $cornerName',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: c.ink2, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildThemeSelector(FulookColors c, SettingsModel settings) {
     const items = [
       (
         mode: FulookThemeMode.soft,
@@ -612,18 +576,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       (mode: FulookThemeMode.dark, label: 'Tối dịu', swatch: Color(0xFF0E141B)),
     ];
 
-    return Container(
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Container(
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
           color: c.bgControl,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           children: items.map((item) {
@@ -636,20 +595,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                   HapticFeedback.selectionClick();
                   _controller.updateSettings(themeMode: item.mode);
                 },
-                child: Container(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 4,
-                    vertical: 10,
+                    vertical: 9,
                   ),
                   decoration: BoxDecoration(
                     color: selected ? c.bgCard : Colors.transparent,
-                    borderRadius: BorderRadius.circular(9.5),
-                    border: selected
-                        ? Border.all(
-                            color: c.skyDeep.withValues(alpha: 0.55),
-                            width: 1.2,
-                          )
-                        : null,
+                    borderRadius: BorderRadius.circular(7.5),
                   ),
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
@@ -664,9 +619,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             shape: BoxShape.circle,
                             color: item.swatch,
                             border: Border.all(
-                              color: selected
-                                  ? c.skyDeep
-                                  : c.muted.withValues(alpha: 0.45),
+                              color: selected ? c.skyDeep : c.hairline,
                               width: selected ? 1.5 : 1.0,
                             ),
                           ),
@@ -695,7 +648,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Widget _buildCameraCard(FulookColors c, SettingsModel settings) {
+  Widget _buildCameraSection(FulookColors c, SettingsModel settings) {
     final coordSample = _currentPosition != null
         ? LocationService.formatCoordinatesWithFormat(
             _currentPosition!,
@@ -703,119 +656,112 @@ class _SettingsScreenState extends State<SettingsScreen>
           )
         : settings.coordinateFormat.displayName;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          _buildSwitchRow(
-            c,
-            title: 'Lưới 3×3',
-            value: settings.showGrid,
-            onChanged: (v) => _controller.updateSettings(showGrid: v),
-          ),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          _buildSwitchRow(
-            c,
-            title: 'Thước cân bằng',
-            value: settings.showLevel,
-            onChanged: (v) => _controller.updateSettings(showLevel: v),
-          ),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          _buildSwitchRow(
-            c,
-            title: 'Lưu ảnh gốc',
-            value: settings.saveOriginal,
-            onChanged: (v) => _controller.updateSettings(saveOriginal: v),
-          ),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          _buildSwitchRow(
-            c,
-            title: 'Âm thanh màn trập',
-            value: settings.shutterSound,
-            onChanged: (v) => _controller.updateSettings(shutterSound: v),
-          ),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          _buildSwitchRow(
-            c,
-            title: 'Chụp bằng nút Âm lượng',
-            value: settings.volumeKeyShutter,
-            onChanged: (v) => _controller.updateSettings(volumeKeyShutter: v),
-          ),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          _buildSwitchRow(
-            c,
-            title: 'Lật gương camera trước',
-            value: settings.mirrorFrontCamera,
-            onChanged: (v) => _controller.updateSettings(mirrorFrontCamera: v),
-          ),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          _buildVideoQualityRow(c, settings),
-          Divider(height: 1, thickness: 1, color: c.hairline),
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: _cycleCoordinateFormat,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Định dạng tọa độ',
-                            style: TextStyle(
-                              color: c.ink,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
+    return Column(
+      children: [
+        _buildSwitchRow(
+          c,
+          title: 'Lưới 3×3',
+          value: settings.showGrid,
+          onChanged: (v) => _controller.updateSettings(showGrid: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Thước cân bằng',
+          value: settings.showLevel,
+          onChanged: (v) => _controller.updateSettings(showLevel: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Lưu ảnh gốc',
+          value: settings.saveOriginal,
+          onChanged: (v) => _controller.updateSettings(saveOriginal: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Âm thanh màn trập',
+          value: settings.shutterSound,
+          onChanged: (v) => _controller.updateSettings(shutterSound: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Chụp bằng nút Âm lượng',
+          value: settings.volumeKeyShutter,
+          onChanged: (v) => _controller.updateSettings(volumeKeyShutter: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Lật gương camera trước',
+          value: settings.mirrorFrontCamera,
+          onChanged: (v) => _controller.updateSettings(mirrorFrontCamera: v),
+        ),
+        _insetDivider(c),
+        _buildVideoQualityRow(c, settings),
+        _insetDivider(c),
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: _cycleCoordinateFormat,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Định dạng tọa độ',
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            coordSample,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.ink2,
-                              fontSize: 11.5,
-                              fontFamily: 'monospace',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.skyTint,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        settings.coordinateFormat.tag,
-                        style: TextStyle(
-                          color: c.skyText,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
                         ),
+                        const SizedBox(height: 2),
+                        Text(
+                          coordSample,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.ink2,
+                            fontSize: 11.5,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.bgControl,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      settings.coordinateFormat.tag,
+                      style: TextStyle(
+                        color: c.skyText,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -875,12 +821,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                         decoration: BoxDecoration(
                           color: selected ? c.bgCard : Colors.transparent,
                           borderRadius: BorderRadius.circular(7.5),
-                          border: selected
-                              ? Border.all(
-                                  color: c.skyDeep.withValues(alpha: 0.45),
-                                  width: 1,
-                                )
-                              : null,
                         ),
                         child: Text(
                           preset.displayName,
@@ -904,49 +844,42 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Widget _buildStorageCard(FulookColors c) {
-    return Container(
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: _openOfflineHub,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
-            child: Row(
-              children: [
-                Icon(Icons.folder_outlined, color: c.skyText, size: 20),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Dung lượng lưu trữ cục bộ',
-                        style: TextStyle(
-                          color: c.ink,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                        ),
+  Widget _buildStorageSection(FulookColors c) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _openOfflineHub,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
+          child: Row(
+            children: [
+              Icon(Icons.folder_outlined, color: c.skyText, size: 20),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Dung lượng lưu trữ',
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _formatStorageSummary(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: c.ink2, fontSize: 12),
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatStorageSummary(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.ink2, fontSize: 12),
+                    ),
+                  ],
                 ),
-                Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
-              ],
-            ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
+            ],
           ),
         ),
       ),

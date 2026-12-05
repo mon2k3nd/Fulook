@@ -2301,15 +2301,14 @@ class _CameraScreenState extends State<CameraScreen>
             ? Padding(
                 padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
                 child: Material(
-                  color: colors.bgCard.withValues(alpha: 0.96),
-                  elevation: 6,
-                  shadowColor: Colors.black.withValues(alpha: 0.16),
+                  color: colors.bgChrome.withValues(alpha: 0.96),
+                  elevation: 4,
+                  shadowColor: Colors.black.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(18),
                   child: Container(
                     constraints: BoxConstraints(maxHeight: maxHeight),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: colors.hairline),
                     ),
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
@@ -2463,8 +2462,7 @@ class _CameraScreenState extends State<CameraScreen>
           height: 26,
           decoration: BoxDecoration(
             color: colors.bgControl,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: colors.hairline),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Icon(
             icon,
@@ -2605,9 +2603,6 @@ class _CameraScreenState extends State<CameraScreen>
         decoration: BoxDecoration(
           color: active ? colors.skyTint : colors.bgControl,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: active ? colors.skyDeep.withValues(alpha: 0.45) : colors.hairline,
-          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2724,8 +2719,6 @@ class _CameraScreenState extends State<CameraScreen>
                       child: GestureDetector(
                         onTap: _unlockAeAf,
                         child: _hudPill(
-                          borderColor:
-                              Colors.amberAccent.withValues(alpha: 0.65),
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -2773,7 +2766,6 @@ class _CameraScreenState extends State<CameraScreen>
                     right: safeSideRight + 6,
                     child: Center(
                       child: _hudPill(
-                        borderColor: colors.sky.withValues(alpha: 0.4),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -2884,14 +2876,11 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       );
 
-  Widget _hudPill({required Widget child, Color? borderColor}) => Container(
+  Widget _hudPill({required Widget child}) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
         decoration: BoxDecoration(
           color: const Color(0xCC0F172A),
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: borderColor ?? Colors.white.withValues(alpha: 0.14),
-          ),
         ),
         child: child,
       );
@@ -3068,7 +3057,6 @@ class _CameraScreenState extends State<CameraScreen>
         child: IgnorePointer(
           child: Center(
             child: _hudPill(
-              borderColor: colors.sky.withValues(alpha: 0.45),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -3101,7 +3089,6 @@ class _CameraScreenState extends State<CameraScreen>
       decoration: BoxDecoration(
         color: const Color(0xCC0F172A),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
       ),
       child: Row(
         children: [
@@ -3505,9 +3492,8 @@ class _CameraScreenState extends State<CameraScreen>
                             width: 22,
                             height: 22,
                             decoration: BoxDecoration(
-                              color: const Color(0xA60F172A),
+                              color: const Color(0xCC0F172A),
                               shape: BoxShape.circle,
-                              border: Border.all(color: reticleColor, width: 1.4),
                             ),
                             child: Icon(
                               Icons.wb_sunny_rounded,
@@ -3549,8 +3535,6 @@ class _CameraScreenState extends State<CameraScreen>
     final mins = (_recordingSeconds ~/ 60).toString().padLeft(2, '0');
     final secs = (_recordingSeconds % 60).toString().padLeft(2, '0');
     return _hudPill(
-      borderColor: (_isVideoPaused ? Colors.amberAccent : const Color(0xFFEF4444))
-          .withValues(alpha: 0.55),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -4055,9 +4039,6 @@ class _CameraScreenState extends State<CameraScreen>
             ? colors.sky.withValues(alpha: 0.28)
             : Colors.white.withValues(alpha: 0.16))
         : (active ? colors.skyTint : colors.bgControl);
-    final border = isOverlay
-        ? (active ? colors.sky : Colors.white.withValues(alpha: 0.26))
-        : (active ? colors.skyDeep : colors.hairline);
     final fg = isOverlay
         ? (active ? colors.sky : Colors.white)
         : (active ? colors.skyText : colors.ink);
@@ -4079,7 +4060,6 @@ class _CameraScreenState extends State<CameraScreen>
               decoration: BoxDecoration(
                 color: bg,
                 shape: BoxShape.circle,
-                border: Border.all(color: border),
               ),
               child: Icon(icon, size: iconSize, color: fg),
             ),
@@ -4164,11 +4144,6 @@ class _CameraScreenState extends State<CameraScreen>
                           ? Colors.white.withValues(alpha: 0.16)
                           : colors.bgControl,
                       borderRadius: BorderRadius.circular(13),
-                      border: Border.all(
-                        color: isOverlay
-                            ? Colors.white.withValues(alpha: 0.36)
-                            : colors.hairline,
-                      ),
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: _hasValidThumbnail &&
@@ -4643,9 +4618,8 @@ class _CameraScreenState extends State<CameraScreen>
                               width: 72,
                               height: 72,
                               decoration: BoxDecoration(
-                                color: colors.bgCard,
+                                color: colors.bgControl,
                                 borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: colors.hairline),
                               ),
                               child: Icon(
                                 Icons.camera_alt_outlined,
@@ -4729,11 +4703,11 @@ class _CameraScreenState extends State<CameraScreen>
                               const SizedBox(height: 10),
                               SizedBox(
                                 width: double.infinity,
-                                child: OutlinedButton(
+                                child: TextButton(
                                   onPressed: openAppSettings,
-                                  style: OutlinedButton.styleFrom(
+                                  style: TextButton.styleFrom(
+                                    backgroundColor: colors.bgControl,
                                     foregroundColor: colors.ink2,
-                                    side: BorderSide(color: colors.hairline),
                                     padding: const EdgeInsets.symmetric(
                                         vertical: 14),
                                     shape: RoundedRectangleBorder(

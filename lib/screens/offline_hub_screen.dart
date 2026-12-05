@@ -137,13 +137,19 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   child: ListView(
                     padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
-                      _buildGnssSkyplotCard(c),
-                      const SizedBox(height: 14),
-                      _buildOfflineSupportNote(c),
+                      _buildGnssSection(c),
                       const SizedBox(height: 18),
-                      _buildSectionLabel(c, 'LƯU TRỮ CỤC BỘ'),
+                      Divider(
+                        height: 1,
+                        thickness: 0.8,
+                        color: c.hairline,
+                        indent: 14,
+                        endIndent: 14,
+                      ),
+                      const SizedBox(height: 16),
+                      _buildSectionLabel(c, 'LƯU TRỮ'),
                       const SizedBox(height: 8),
-                      _buildLocalStorageCard(c),
+                      _buildLocalStorageSection(c),
                     ],
                   ),
                 ),
@@ -201,7 +207,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
 
   Widget _buildSectionLabel(FulookColors c, String title) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Text(
         title,
         style: TextStyle(
@@ -214,7 +220,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     );
   }
 
-  Widget _buildGnssSkyplotCard(FulookColors c) {
+  Widget _buildGnssSection(FulookColors c) {
     int gpsCount = 0;
     int glonassCount = 0;
     int galileoCount = 0;
@@ -242,22 +248,22 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         ? ' • ±${_position!.accuracy.round()}m'
         : '';
 
-    final String statusPillText;
+    final String statusText;
     final bool isActiveLock;
     if (hasRawSatellites) {
-      statusPillText = '${_gnss.usedCount}/${_gnss.totalCount} Khóa$accPart';
+      statusText = '${_gnss.usedCount}/${_gnss.totalCount} Khóa$accPart';
       isActiveLock = _gnss.usedCount > 0;
     } else if (_gpsStatus == GpsStatus.locked && _position != null) {
-      statusPillText = 'Đã khóa GPS$accPart';
+      statusText = 'Đã khóa GPS$accPart';
       isActiveLock = true;
     } else if (_gpsStatus == GpsStatus.disabled) {
-      statusPillText = 'GPS đang tắt';
+      statusText = 'GPS đang tắt';
       isActiveLock = false;
     } else if (_gpsStatus == GpsStatus.denied) {
-      statusPillText = 'Chưa cấp quyền';
+      statusText = 'Chưa cấp quyền';
       isActiveLock = false;
     } else {
-      statusPillText = 'Đang tìm vệ tinh';
+      statusText = 'Đang tìm vệ tinh';
       isActiveLock = false;
     }
 
@@ -272,13 +278,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         : '--';
     final altText = LocationService.formatAltitude(_position);
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 15, 16, 16),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: Column(
         children: [
           SizedBox(
@@ -297,24 +298,14 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isActiveLock ? c.emeraldTint : c.skyTint,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    statusPillText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: isActiveLock ? c.emerald : c.skyText,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
+                Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isActiveLock ? c.emerald : c.skyText,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
@@ -336,19 +327,19 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               ),
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
-                child: _telemetryPill(c, label: 'Sai số', value: accText),
+                child: _telemetryTile(c, label: 'Sai số', value: accText),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _telemetryPill(c, label: 'Cao độ MSL', value: altText),
+                child: _telemetryTile(c, label: 'Cao độ MSL', value: altText),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           Center(
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -372,14 +363,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           ),
           if (!hasRawSatellites) ...[
             const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-              decoration: BoxDecoration(
-                color: c.bgElevated,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: c.hairline, width: 1),
-              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Text(
                 _gpsStatus == GpsStatus.disabled
                     ? 'Bật Dịch vụ vị trí (GPS) để thu tín hiệu vệ tinh.'
@@ -419,15 +404,14 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
-            child: OutlinedButton.icon(
+            child: TextButton.icon(
               onPressed: _isRefreshingLocation ? null : _refreshLocation,
-              style: OutlinedButton.styleFrom(
+              style: TextButton.styleFrom(
                 foregroundColor: c.skyText,
-                side: BorderSide(color: c.hairline, width: 1),
-                backgroundColor: c.bgElevated,
-                padding: const EdgeInsets.symmetric(vertical: 10),
+                backgroundColor: c.bgControl,
+                padding: const EdgeInsets.symmetric(vertical: 11),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(10),
                 ),
               ),
               icon: _isRefreshingLocation
@@ -457,17 +441,16 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     );
   }
 
-  Widget _telemetryPill(
+  Widget _telemetryTile(
     FulookColors c, {
     required String label,
     required String value,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: c.bgElevated,
+        color: c.bgControl,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: c.hairline, width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -522,31 +505,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     );
   }
 
-  Widget _buildOfflineSupportNote(FulookColors c) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.offline_pin_outlined, color: c.skyText, size: 18),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Hỗ trợ tra cứu 63 tỉnh thành Việt Nam, chuẩn hóa cao độ EGM96, ký số SHA-256 và xuất PDF hoàn toàn ngoại tuyến.',
-              style: TextStyle(color: c.ink2, fontSize: 12, height: 1.4),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLocalStorageCard(FulookColors c) {
+  Widget _buildLocalStorageSection(FulookColors c) {
     final stats = _storageStats;
     final totalBytes = stats?.totalBytes ?? 0;
     final photos = stats?.photoCount ?? 0;
@@ -556,7 +515,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         ? 'Đang tính...'
         : _formatStorageSize(totalBytes);
     final countText = _loadingStorage
-        ? 'Đang kiểm tra tệp cục bộ...'
+        ? 'Đang kiểm tra bộ nhớ...'
         : '$photos ảnh • $videos video đã lưu trên máy';
 
     const double softCapBytes = 512 * 1024 * 1024;
@@ -564,13 +523,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         ? 0.0
         : (totalBytes / softCapBytes).clamp(0.04, 1.0);
 
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

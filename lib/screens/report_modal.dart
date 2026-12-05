@@ -193,9 +193,6 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     final padding = MediaQuery.paddingOf(context);
     final isCompactBar = MediaQuery.sizeOf(context).height < 460;
     final videoCount = _resolvedItems.where((e) => e.isVideo).length;
-    final verifiedCount = _resolvedItems
-        .where((e) => (e.metadata?.sha256Hash?.isNotEmpty ?? false))
-        .length;
 
     return PopScope(
       canPop: false,
@@ -243,9 +240,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                         _buildSummaryCard(
                           c: c,
                           videoCount: videoCount,
-                          verifiedCount: verifiedCount,
                         ),
-                        const SizedBox(height: 16),
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          indent: 0,
+                          color: c.hairline,
+                        ),
+                        const SizedBox(height: 14),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 2),
                           child: Row(
@@ -286,7 +288,12 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                               coordFormat: settings.coordinateFormat,
                             ),
                             if (i < _resolvedItems.length - 1)
-                              const SizedBox(height: 10),
+                              Divider(
+                                height: 1,
+                                thickness: 1,
+                                indent: 0,
+                                color: c.hairline,
+                              ),
                           ],
                       ],
                     ),
@@ -338,7 +345,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               ),
               Expanded(
                 child: Text(
-                  'Báo cáo Hiện trường Offline',
+                  'Báo cáo Hiện trường',
                   textAlign: TextAlign.center,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -393,7 +400,6 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       decoration: BoxDecoration(
         color: c.emeraldTint,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.emerald.withValues(alpha: 0.45), width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -451,7 +457,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   ),
                 ),
               ),
-              OutlinedButton.icon(
+              TextButton.icon(
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: pdfFile.path));
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -470,8 +476,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                     fontWeight: FontWeight.w500,
                   ),
                 ),
-                style: OutlinedButton.styleFrom(
-                  side: BorderSide(color: c.hairline),
+                style: TextButton.styleFrom(
+                  backgroundColor: c.bgControl,
+                  foregroundColor: c.ink2,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 8,
@@ -494,7 +501,6 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       decoration: BoxDecoration(
         color: c.dangerTint,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.danger.withValues(alpha: 0.45)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -515,7 +521,6 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   Widget _buildSummaryCard({
     required FulookColors c,
     required int videoCount,
-    required int verifiedCount,
   }) {
     final photoCount = _resolvedItems.length - videoCount;
     final String evidenceBreakdown;
@@ -527,13 +532,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       evidenceBreakdown = '$photoCount ảnh';
     }
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 6, 2, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -567,12 +567,6 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               ),
               if (_effectiveInspectorName.isNotEmpty)
                 _metaPill(c, Icons.badge_outlined, _effectiveInspectorName),
-              if (verifiedCount > 0)
-                _metaPill(
-                  c,
-                  Icons.fingerprint_rounded,
-                  '$verifiedCount/${_resolvedItems.length} SHA-256',
-                ),
             ],
           ),
         ],
@@ -584,9 +578,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: c.bgElevated,
+        color: c.bgControl,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: c.hairline),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -611,13 +604,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   }
 
   Widget _buildEmptyCard(FulookColors c) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28),
       child: Column(
         children: [
           Icon(Icons.description_outlined, color: c.muted, size: 30),
@@ -663,15 +651,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         : null;
 
     final note = meta?.customNote.trim() ?? '';
-    final hash = meta?.sha256Hash?.trim() ?? '';
 
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -762,19 +744,6 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                       color: c.ink2,
                       fontSize: 11.5,
                       fontStyle: FontStyle.italic,
-                    ),
-                  ),
-                ],
-                if (hash.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    StorageService.shortSha256(hash),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: c.muted,
-                      fontSize: 10.5,
-                      fontFamily: 'monospace',
                     ),
                   ),
                 ],

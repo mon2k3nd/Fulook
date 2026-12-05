@@ -50,7 +50,7 @@ const List<_StampStyleMeta> _kStampStyles = [
     index: 3,
     title: '4. Nghiệm thu',
     shortName: 'Nghiệm thu',
-    subtitle: 'Thẻ dự án, người chụp và mã SHA-256',
+    subtitle: 'Thẻ dự án, người chụp & ghi chú',
   ),
   _StampStyleMeta(
     index: 4,
@@ -350,34 +350,35 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   }
 
   Widget _buildMasterToggleBar(FulookColors c, SettingsModel settings) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              'Hiển thị tem trên ảnh & video',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.ink,
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Hiển thị tem trên ảnh & video',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 10),
+              FulookIosSwitch(
+                value: settings.showWatermark,
+                onChanged: (v) => _controller.updateSettings(showWatermark: v),
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          FulookIosSwitch(
-            value: settings.showWatermark,
-            onChanged: (v) => _controller.updateSettings(showWatermark: v),
-          ),
-        ],
-      ),
+        ),
+        Divider(height: 1, thickness: 1, color: c.hairline),
+      ],
     );
   }
 
@@ -579,14 +580,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       ),
     );
 
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(13),
-        child: LayoutBuilder(
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: LayoutBuilder(
           builder: (context, constraints) {
             final maxStampWidth = math.max(1.0, constraints.maxWidth - 24.0);
             final maxStampHeight = math.max(1.0, constraints.maxHeight - 20.0);
@@ -642,7 +638,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                       decoration: BoxDecoration(
                         color: const Color(0x880F172A),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.white24),
                       ),
                       child: const Text(
                         'Đã tắt tem GPS',
@@ -692,7 +687,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               ],
             );
           },
-        ),
       ),
     );
   }
@@ -787,7 +781,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     return [
       for (int i = 0; i < _kStampStyles.length; i++) ...[
         _buildStyleCard(c, _kStampStyles[i], settings.watermarkStyle == i),
-        if (i < _kStampStyles.length - 1) const SizedBox(height: 8),
+        if (i < _kStampStyles.length - 1)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              indent: 58,
+              endIndent: 4,
+              color: c.hairline,
+            ),
+          ),
       ],
     ];
   }
@@ -805,14 +809,10 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
         decoration: BoxDecoration(
-          color: c.bgCard,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isSelected ? c.skyDeep : c.hairline,
-            width: isSelected ? 2.0 : 1.0,
-          ),
+          color: isSelected ? c.skyTint : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
           children: [
@@ -847,26 +847,14 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              curve: Curves.easeOutCubic,
+            SizedBox(
               width: 22,
               height: 22,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: isSelected ? c.skyDeep : Colors.transparent,
-                border: Border.all(
-                  color: isSelected
-                      ? c.skyDeep
-                      : c.muted.withValues(alpha: 0.45),
-                  width: 1.6,
-                ),
-              ),
               child: isSelected
-                  ? const Icon(
+                  ? Icon(
                       Icons.check_rounded,
-                      size: 14,
-                      color: Colors.white,
+                      size: 20,
+                      color: c.skyDeep,
                     )
                   : null,
             ),
@@ -919,9 +907,15 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               onChanged: (v) => _controller.updateSettings(showDateTime: v),
             ),
             if (settings.showDateTime) ...[
-              Divider(height: 1, thickness: 1, color: c.hairline),
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 4,
+                endIndent: 4,
+                color: c.hairline,
+              ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
+                padding: const EdgeInsets.fromLTRB(4, 9, 4, 9),
                 child: Row(
                   children: [
                     Expanded(
@@ -938,7 +932,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                   ],
                 ),
               ),
-              Divider(height: 1, thickness: 1, color: c.hairline),
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 4,
+                endIndent: 4,
+                color: c.hairline,
+              ),
               _buildSwitchRow(
                 c,
                 title: 'Hiển thị giây (:ss)',
@@ -946,7 +946,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 compact: true,
                 onChanged: (v) => _controller.updateSettings(showSeconds: v),
               ),
-              Divider(height: 1, thickness: 1, color: c.hairline),
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 4,
+                endIndent: 4,
+                color: c.hairline,
+              ),
               _buildSwitchRow(
                 c,
                 title: 'Hiển thị Thứ',
@@ -955,11 +961,23 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 onChanged: (v) => _controller.updateSettings(showWeekday: v),
               ),
             ],
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildAddressBlock(c, settings, liveAddress),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+              padding: const EdgeInsets.fromLTRB(4, 11, 4, 11),
               child: Row(
                 children: [
                   Expanded(
@@ -1025,7 +1043,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               value: settings.showAltitude,
               onChanged: (v) => _controller.updateSettings(showAltitude: v),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildSwitchRow(
               c,
               title: 'Sai số GPS',
@@ -1033,7 +1057,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               value: settings.showAccuracy,
               onChanged: (v) => _controller.updateSettings(showAccuracy: v),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildSwitchRow(
               c,
               title: 'Hướng la bàn',
@@ -1041,21 +1071,39 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               value: settings.showHeading,
               onChanged: (v) => _controller.updateSettings(showHeading: v),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildSwitchRow(
               c,
               title: 'Logo & Tên app',
               value: settings.showAppName,
               onChanged: (v) => _controller.updateSettings(showAppName: v),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildSwitchRow(
               c,
               title: 'Mã SHA-256',
               value: settings.showHash,
               onChanged: (v) => _controller.updateSettings(showHash: v),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildSwitchRow(
               c,
               title: 'Áp suất / Nhiệt độ',
@@ -1083,7 +1131,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               hintText: 'VD: Công trình A1',
               onChanged: (val) => _controller.updateSettings(projectName: val),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildEditableFieldBlock(
               c,
               title: 'Người chụp',
@@ -1095,7 +1149,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               onChanged: (val) =>
                   _controller.updateSettings(inspectorName: val),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             _buildEditableFieldBlock(
               c,
               title: 'Ghi chú',
@@ -1125,7 +1185,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         : liveAddress;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+      padding: const EdgeInsets.fromLTRB(4, 11, 4, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1316,11 +1376,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                           ? c.skyTint
                                           : c.bgControl,
                                       borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color: _addressSavedFlash
-                                            ? c.skyDeep.withValues(alpha: 0.5)
-                                            : c.hairline,
-                                      ),
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
@@ -1459,7 +1514,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     bool compact = false,
   }) {
     return Padding(
-      padding: EdgeInsets.fromLTRB(14, compact ? 9 : 11, 14, compact ? 9 : 11),
+      padding: EdgeInsets.fromLTRB(4, compact ? 9 : 11, 4, compact ? 9 : 11),
       child: Row(
         children: [
           Expanded(
@@ -1508,7 +1563,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     required ValueChanged<String> onChanged,
   }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+      padding: const EdgeInsets.fromLTRB(4, 11, 4, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1598,7 +1653,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       _buildCardContainer(
         c,
         Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1666,13 +1721,19 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           ),
         ),
       ),
-      const SizedBox(height: 12),
+      Divider(
+        height: 1,
+        thickness: 1,
+        indent: 4,
+        endIndent: 4,
+        color: c.hairline,
+      ),
       _buildCardContainer(
         c,
         Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 13, 14, 10),
+              padding: const EdgeInsets.fromLTRB(4, 14, 4, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1726,9 +1787,15 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 ],
               ),
             ),
-            Divider(height: 1, thickness: 1, color: c.hairline),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 13, 14, 6),
+              padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
               child: Column(
                 children: [
                   Row(
@@ -1772,11 +1839,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           ],
         ),
       ),
-      const SizedBox(height: 12),
+      Divider(
+        height: 1,
+        thickness: 1,
+        indent: 4,
+        endIndent: 4,
+        color: c.hairline,
+      ),
       _buildCardContainer(
         c,
         Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.fromLTRB(4, 14, 4, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1840,11 +1913,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           ),
         ),
       ),
-      const SizedBox(height: 12),
+      Divider(
+        height: 1,
+        thickness: 1,
+        indent: 4,
+        endIndent: 4,
+        color: c.hairline,
+      ),
       _buildCardContainer(
         c,
         Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.fromLTRB(4, 14, 4, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2037,15 +2116,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   }
 
   Widget _buildCardContainer(FulookColors c, Widget child) {
-    return Container(
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.hairline, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: child,
-    );
+    return ColoredBox(color: Colors.transparent, child: child);
   }
 }
 
@@ -2203,7 +2274,6 @@ class _StyleThumbnailIcon extends StatelessWidget {
               decoration: BoxDecoration(
                 color: accent.withValues(alpha: 0.25),
                 borderRadius: BorderRadius.circular(3),
-                border: Border.all(color: accent, width: 1),
               ),
               child: Center(
                 child: Container(

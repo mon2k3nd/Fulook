@@ -202,6 +202,9 @@ void main() {
             expect(find.text('Sai số'), findsOneWidget);
             expect(find.text('Cao độ MSL'), findsOneWidget);
             expect(find.text('Làm mới định vị'), findsOneWidget);
+            expect(find.textContaining('Hỗ trợ tra cứu 63 tỉnh thành'), findsNothing);
+            expect(find.textContaining('100% Cục bộ'), findsNothing);
+            expect(find.textContaining('Offline Pro'), findsNothing);
           },
         );
 
@@ -218,6 +221,9 @@ void main() {
               themeMode: themeMode,
             );
             expect(find.text('Cài đặt'), findsOneWidget);
+            expect(find.text('Làm mới').evaluate().length, lessThanOrEqualTo(1));
+            expect(find.textContaining('100% Cục bộ'), findsNothing);
+            expect(find.textContaining('Offline Pro'), findsNothing);
           },
         );
 
@@ -268,7 +274,9 @@ void main() {
               ),
               themeMode: themeMode,
             );
-            expect(find.text('Báo cáo Hiện trường Offline'), findsOneWidget);
+            expect(find.text('Báo cáo Hiện trường'), findsOneWidget);
+            expect(find.text('Báo cáo Hiện trường Offline'), findsNothing);
+            expect(find.textContaining('SHA-256'), findsNothing);
           },
         );
       }
@@ -1050,6 +1058,89 @@ void main() {
           await tester.tap(preset75);
           await tester.pump(const Duration(milliseconds: 200));
           expect(SettingsController.instance.settings.fontScalePercent, 75.0);
+        }
+      },
+    );
+
+    testWidgets(
+      'FullScreenPhotoViewer & EXIF drawer render cleanly across themes & viewports with zero SHA-256 AI badges',
+      (tester) async {
+        final tempDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('fulook_viewer_ui_'),
+        );
+        final files = <File>[];
+        await tester.runAsync(() async {
+          final imgData = img.Image(width: 64, height: 48);
+          img.fill(imgData, color: img.ColorRgba8(50, 130, 210, 255));
+          final jpgBytes = Uint8List.fromList(img.encodeJpg(imgData));
+          for (int i = 0; i < 2; i++) {
+            final f = File('${tempDir!.path}/viewer_$i.jpg');
+            await f.writeAsBytes(jpgBytes);
+            files.add(f);
+          }
+        });
+        addTearDown(() async {
+          try {
+            if (tempDir != null && tempDir.existsSync()) {
+              tempDir.deleteSync(recursive: true);
+            }
+          } catch (_) {}
+        });
+
+        final meta = MediaMetadata(
+          timestamp: DateTime(2026, 12, 5, 9, 30, 0),
+          latitude: 21.0361,
+          longitude: 105.7908,
+          altitude: 12.5,
+          accuracy: 5.2,
+          heading: 90.0,
+          address: 'Hoàn Kiếm, Hà Nội, Việt Nam',
+          projectName: 'DA-01',
+          inspectorName: 'KS. Minh',
+          sha256Hash:
+              'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD',
+          burnedIn: true,
+        );
+        final initialMetadata = <String, MediaMetadata?>{
+          for (final f in files) f.path: meta,
+        };
+
+        const viewerViewports = <Size>[
+          Size(320, 568),
+          Size(396, 858),
+          Size(858, 396),
+        ];
+
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in viewerViewports) {
+            await tester.runAsync(() => SettingsController.instance.updateSettings(
+                  themeMode: themeMode,
+                ));
+            _setViewport(tester, vp);
+            await _pumpAndCheckNoOverflow(
+              tester,
+              FullScreenPhotoViewer(
+                key: UniqueKey(),
+                photos: files,
+                initialIndex: 0,
+                initialMetadata: initialMetadata,
+              ),
+              themeMode: themeMode,
+            );
+
+            expect(find.text('1 / 2'), findsOneWidget);
+            expect(find.byTooltip('Thông số'), findsOneWidget);
+
+            await tester.tap(find.byIcon(Icons.info_outline_rounded));
+            await tester.pump(const Duration(milliseconds: 250));
+
+            expect(find.text('Sao chép GPS'), findsOneWidget);
+            expect(find.text('Hoàn Kiếm, Hà Nội, Việt Nam'), findsOneWidget);
+            expect(find.textContaining('SHA-256 hợp lệ'), findsNothing);
+            expect(find.textContaining('Tệp đã thay đổi'), findsNothing);
+            expect(find.textContaining('Chưa có dấu SHA-256'), findsNothing);
+            expect(find.textContaining('SHA256:'), findsNothing);
+          }
         }
       },
     );
