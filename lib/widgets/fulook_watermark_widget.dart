@@ -56,7 +56,7 @@ class FulookWatermarkFormatter {
   }
 
   /// Resolves the address line when [SettingsModel.showAddress] is active:
-  /// custom/GPS address -> formatted GPS fallback -> live searching state.
+  /// custom/GPS address -> offline place/region lookup -> live searching state.
   static ({String text, bool isPending}) resolveDisplayAddress({
     required SettingsModel settings,
     required Position? position,
@@ -71,11 +71,13 @@ class FulookWatermarkFormatter {
       return (text: cleanAddress, isPending: false);
     }
     if (_isValidPosition(position)) {
-      final coordStr = LocationService.formatCoordinatesWithFormat(
-        position!,
-        settings.coordinateFormat,
+      final placeLabel = LocationService.lookupOfflineAddressLabel(
+        position!.latitude,
+        position.longitude,
       );
-      return (text: 'Vị trí GPS: $coordStr', isPending: false);
+      if (placeLabel != null && placeLabel.isNotEmpty) {
+        return (text: placeLabel, isPending: false);
+      }
     }
     if (includePendingPlaceholder) {
       return (text: 'Đang định vị GPS...', isPending: true);

@@ -220,6 +220,20 @@ class _VietnamDistrictEntry {
   const _VietnamDistrictEntry(this.name, this.province, this.lat, this.lng);
 }
 
+class _OfflineGlobalPlaceEntry {
+  final String address;
+  final double lat;
+  final double lng;
+  final double radiusKm;
+
+  const _OfflineGlobalPlaceEntry(
+    this.address,
+    this.lat,
+    this.lng, {
+    this.radiusKm = 55.0,
+  });
+}
+
 class _ResolvedAddressCandidate {
   final String? houseNumber;
   final String? road;
@@ -646,6 +660,44 @@ class LocationService {
     _VietnamDistrictEntry('TP. Sóc Trăng', 'Sóc Trăng', 9.6037, 105.9800),
     _VietnamDistrictEntry('TP. Bạc Liêu', 'Bạc Liêu', 9.2941, 105.7278),
     _VietnamDistrictEntry('TP. Cà Mau', 'Cà Mau', 9.1768, 105.1524),
+  ];
+
+  // Offline international hub/landmark fallback so non-VN positions & emulators
+  // still display a human-readable location name without network access.
+  static const List<_OfflineGlobalPlaceEntry> _globalPlaces = [
+    _OfflineGlobalPlaceEntry('Amphitheatre Pkwy, Mountain View, California', 37.4220, -122.0840, radiusKm: 2.0),
+    _OfflineGlobalPlaceEntry('Mountain View, California, Hoa Kỳ', 37.3861, -122.0839, radiusKm: 40.0),
+    _OfflineGlobalPlaceEntry('San Jose, California, Hoa Kỳ', 37.3382, -121.8863, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('San Francisco, California, Hoa Kỳ', 37.7749, -122.4194, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Los Angeles, California, Hoa Kỳ', 34.0522, -118.2437, radiusKm: 75.0),
+    _OfflineGlobalPlaceEntry('Seattle, Washington, Hoa Kỳ', 47.6062, -122.3321, radiusKm: 60.0),
+    _OfflineGlobalPlaceEntry('New York, Hoa Kỳ', 40.7128, -74.0060, radiusKm: 75.0),
+    _OfflineGlobalPlaceEntry('Toronto, Canada', 43.6532, -79.3832, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Tokyo, Nhật Bản', 35.6762, 139.6503, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Osaka, Nhật Bản', 34.6937, 135.5023, radiusKm: 60.0),
+    _OfflineGlobalPlaceEntry('Seoul, Hàn Quốc', 37.5665, 126.9780, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Busan, Hàn Quốc', 35.1796, 129.0756, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Đài Bắc, Đài Loan', 25.0330, 121.5654, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Hồng Kông', 22.3193, 114.1694, radiusKm: 45.0),
+    _OfflineGlobalPlaceEntry('Thâm Quyến, Quảng Đông, Trung Quốc', 22.5431, 114.0579, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Quảng Châu, Quảng Đông, Trung Quốc', 23.1291, 113.2644, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Thượng Hải, Trung Quốc', 31.2304, 121.4737, radiusKm: 75.0),
+    _OfflineGlobalPlaceEntry('Bắc Kinh, Trung Quốc', 39.9042, 116.4074, radiusKm: 75.0),
+    _OfflineGlobalPlaceEntry('Singapore', 1.3521, 103.8198, radiusKm: 45.0),
+    _OfflineGlobalPlaceEntry('Kuala Lumpur, Malaysia', 3.1390, 101.6869, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Bangkok, Thái Lan', 13.7563, 100.5018, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Chiang Mai, Thái Lan', 18.7883, 98.9853, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Phnom Penh, Campuchia', 11.5564, 104.9282, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Siem Reap, Campuchia', 13.3633, 103.8564, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Viêng Chăn, Lào', 17.9757, 102.6331, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('Jakarta, Indonesia', -6.2088, 106.8456, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Manila, Philippines', 14.5995, 120.9842, radiusKm: 55.0),
+    _OfflineGlobalPlaceEntry('London, Vương quốc Anh', 51.5072, -0.1276, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Paris, Pháp', 48.8566, 2.3522, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Berlin, Đức', 52.5200, 13.4050, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Dubai, UAE', 25.2048, 55.2708, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Sydney, Úc', -33.8688, 151.2093, radiusKm: 65.0),
+    _OfflineGlobalPlaceEntry('Melbourne, Úc', -37.8136, 144.9631, radiusKm: 65.0),
   ];
 
   static const String _keyCachedLat = 'fulook_cached_lat';
@@ -1597,12 +1649,9 @@ class LocationService {
     }
 
     if (lat.isFinite && lng.isFinite && (lat != 0.0 || lng != 0.0)) {
-      final coordStr = formatCoordinatesFromLatLngWithFormat(
-        lat,
-        lng,
-        SettingsController.instance.settings.coordinateFormat,
-      );
-      _setAddressAndNotify('Vị trí GPS: $coordStr', lat, lng);
+      final offlinePlace =
+          lookupOfflineGlobalPlace(lat, lng) ?? lookupOfflineRegionName(lat, lng);
+      _setAddressAndNotify(offlinePlace, lat, lng);
       return true;
     }
 
@@ -2618,6 +2667,102 @@ class LocationService {
       return '${nearest.name}, Việt Nam';
     }
     return null;
+  }
+
+  /// Offline global landmark/city lookup when outside Vietnam's 63 provinces.
+  static String? lookupOfflineGlobalPlace(
+    double latitude,
+    double longitude,
+  ) {
+    if (!latitude.isFinite || !longitude.isFinite) return null;
+    if (latitude == 0.0 && longitude == 0.0) return null;
+
+    _OfflineGlobalPlaceEntry? bestEntry;
+    double bestRatio = double.infinity;
+    for (final entry in _globalPlaces) {
+      final distKm = _haversineKm(latitude, longitude, entry.lat, entry.lng);
+      if (distKm <= entry.radiusKm) {
+        final ratio = distKm / entry.radiusKm;
+        if (ratio < bestRatio) {
+          bestRatio = ratio;
+          bestEntry = entry;
+        }
+      }
+    }
+    return bestEntry?.address;
+  }
+
+  /// Coarse geographic region fallback so offline address labels remain readable
+  /// everywhere without leaking raw lat/lng numbers into the address slot.
+  static String lookupOfflineRegionName(double latitude, double longitude) {
+    if (latitude >= -11.0 &&
+        latitude <= 28.5 &&
+        longitude >= 92.0 &&
+        longitude <= 141.0) {
+      return 'Khu vực Đông Nam Á';
+    }
+    if (latitude > 18.0 &&
+        latitude <= 54.0 &&
+        longitude >= 73.0 &&
+        longitude <= 148.0) {
+      return 'Khu vực Đông Á';
+    }
+    if (latitude >= 5.0 &&
+        latitude <= 38.0 &&
+        longitude >= 60.0 &&
+        longitude < 92.0) {
+      return 'Khu vực Nam Á';
+    }
+    if (latitude >= 12.0 &&
+        latitude <= 42.0 &&
+        longitude >= 34.0 &&
+        longitude < 60.0) {
+      return 'Khu vực Trung Đông';
+    }
+    if (latitude >= 35.0 &&
+        latitude <= 71.0 &&
+        longitude >= -11.0 &&
+        longitude <= 45.0) {
+      return 'Khu vực Châu Âu';
+    }
+    if (latitude >= 14.0 &&
+        latitude <= 72.0 &&
+        longitude >= -168.0 &&
+        longitude <= -52.0) {
+      return 'Khu vực Bắc Mỹ';
+    }
+    if (latitude >= -56.0 &&
+        latitude < 14.0 &&
+        longitude >= -82.0 &&
+        longitude <= -34.0) {
+      return 'Khu vực Nam Mỹ';
+    }
+    if (latitude >= -35.0 &&
+        latitude < 35.0 &&
+        longitude >= -18.0 &&
+        longitude <= 52.0) {
+      return 'Khu vực Châu Phi';
+    }
+    if (latitude >= -48.0 &&
+        latitude < -10.0 &&
+        longitude >= 110.0 &&
+        longitude <= 179.0) {
+      return 'Khu vực Châu Đại Dương';
+    }
+    return 'Khu vực Quốc tế';
+  }
+
+  /// Unified offline place name lookup (VN district -> VN province -> global city -> region).
+  static String? lookupOfflineAddressLabel(
+    double latitude,
+    double longitude,
+  ) {
+    if (!latitude.isFinite || !longitude.isFinite) return null;
+    if (latitude == 0.0 && longitude == 0.0) return null;
+    return lookupOfflineVietnamDistrict(latitude, longitude) ??
+        lookupOfflineVietnamProvince(latitude, longitude) ??
+        lookupOfflineGlobalPlace(latitude, longitude) ??
+        lookupOfflineRegionName(latitude, longitude);
   }
 
   static String formatCoordinates(Position? position) {

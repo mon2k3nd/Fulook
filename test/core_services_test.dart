@@ -1772,9 +1772,10 @@ void main() {
           final resolvedDistrict = await svc.resolveAddress(10.7769, 106.7009);
           expect(resolvedDistrict, 'Quận 1, TP. Hồ Chí Minh');
 
-          // Outside Vietnam (e.g. Android Emulator Mountain View) falls back to GPS coords in offlineMode
+          // Outside Vietnam (e.g. Android Emulator Mountain View) resolves offline place name
           final resolvedOutsideVn = await svc.resolveAddress(37.422, -122.084);
-          expect(resolvedOutsideVn, 'Vị trí GPS: 37.4220° N, 122.0840° W');
+          expect(resolvedOutsideVn, 'Amphitheatre Pkwy, Mountain View, California');
+          expect(await svc.resolveAddress(48.8566, 2.3522), 'Paris, Pháp');
         },
         createHttpClient: (_) =>
             throw StateError('HTTP socket forbidden in offlineMode'),

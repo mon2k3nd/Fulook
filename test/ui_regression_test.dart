@@ -713,7 +713,11 @@ void main() {
           ),
         ),
       );
-      expect(find.text('Vị trí GPS: 37.4220° N, 122.0840° W'), findsOneWidget);
+      expect(
+        find.text('Amphitheatre Pkwy, Mountain View, California'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('37.4220'), findsNothing);
       expect(
         FulookWatermarkFormatter.resolveDisplayAddress(
           settings: kTech,
