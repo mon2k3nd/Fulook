@@ -11,6 +11,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.location.Address
 import android.location.Geocoder
 import android.location.GnssStatus
@@ -81,6 +83,7 @@ class MainActivity : FlutterActivity() {
         private const val GEOCODER_CHANNEL = "com.fulook.fulook/geocoder"
         private const val VOLUME_SHUTTER_CHANNEL = "com.fulook.fulook/volume_shutter"
         private const val VOLUME_SHUTTER_CTRL_CHANNEL = "com.fulook.fulook/volume_shutter_ctrl"
+        private const val CAMERA_LENS_CHANNEL = "com.fulook.fulook/camera_lens"
 
         // Orientation hysteresis: switch only when within <= 30 deg of the new cardinal angle
         // (deadband +/- 15 deg around 45 / 135 / 225 / 315 deg).
@@ -307,6 +310,14 @@ class MainActivity : FlutterActivity() {
                     volumeShutterEnabled = call.argument<Boolean>("enabled") ?: false
                     result.success(null)
                 }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 11. Back Camera Physical Focal Length Specs for 0.5x Ultra-Wide Detection
+        MethodChannel(messenger, CAMERA_LENS_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getBackCameraFocalSpecs" -> handleGetBackCameraFocalSpecs(result)
                 else -> result.notImplemented()
             }
         }
@@ -1969,6 +1980,39 @@ class MainActivity : FlutterActivity() {
             )
         } catch (_: Exception) {
             result.success(null)
+        }
+    }
+
+    private fun handleGetBackCameraFocalSpecs(result: MethodChannel.Result) {
+        try {
+            val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            if (manager == null) {
+                result.success(emptyMap<String, Double>())
+                return
+            }
+            val map = HashMap<String, Double>()
+            for (id in manager.cameraIdList) {
+                try {
+                    val chars = manager.getCameraCharacteristics(id)
+                    val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                    if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
+                    val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    val sensor = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                    val minFocal = focals?.filter { it > 0f }?.minOrNull() ?: continue
+                    val eq35mm = if (sensor != null && sensor.width > 0f) {
+                        (36.0 * minFocal) / sensor.width
+                    } else {
+                        minFocal * 6.0
+                    }
+                    if (eq35mm.isFinite() && eq35mm > 0.0) {
+                        map[id] = eq35mm
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            result.success(map)
+        } catch (_: Exception) {
+            result.success(emptyMap<String, Double>())
         }
     }
 

@@ -2379,11 +2379,18 @@ void main() {
           );
           expect(active2, findsOneWidget);
 
-          // Tap active '2×' preset -> expands modern Vernier precision dial
+          // Tap active '2×' preset -> expands rotating circular Arc Zoom Ring
           await tester.tap(active2);
           await tester.pump(const Duration(milliseconds: 260));
           expect(tester.takeException(), isNull);
           expect(find.byKey(const ValueKey('expanded_vernier')), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('expanded_vernier')),
+              matching: find.byType(CustomPaint),
+            ),
+            findsWidgets,
+          );
 
           // Drag horizontally on Vernier dial -> zoom updates smoothly without overflow
           await tester.drag(
