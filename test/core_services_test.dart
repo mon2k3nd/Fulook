@@ -87,7 +87,7 @@ void main() {
       expect(settings.inspectorName, '');
       expect(settings.fontScalePercent, 100.0);
       expect(settings.stampBgOpacity, 0.28);
-      expect(settings.accentBarColorValue, 0xFF38BDF8);
+      expect(settings.accentBarColorValue, 0xFFFFFFFF);
       expect(settings.shadowStyle, WatermarkShadowStyle.soft);
       expect(settings.showLevel, isTrue);
       expect(settings.saveOriginal, isTrue);
@@ -338,6 +338,8 @@ void main() {
 
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('fulook_clean_stamp_v2_migrated'), isTrue);
+      expect(prefs.getBool('fulook_white_accent_v3_migrated'), isTrue);
+      expect(migrated.accentBarColorValue, 0xFFFFFFFF);
 
       // Re-enabling flags manually after v2 migration MUST persist across reloads
       await migrated
@@ -351,6 +353,7 @@ void main() {
             projectName: 'DA-99 • Cầu Nhật Tân',
             fontScalePercent: 160.0,
             stampBgOpacity: 0.42,
+            accentBarColorValue: 0xFF38BDF8,
           )
           .save();
 
@@ -363,6 +366,7 @@ void main() {
       expect(reloaded.showProject, isTrue);
       expect(reloaded.projectName, 'DA-99 • Cầu Nhật Tân');
       expect(reloaded.fontScalePercent, 160.0);
+      expect(reloaded.accentBarColorValue, 0xFF38BDF8);
       expect(reloaded.stampBgOpacity, 0.42);
 
       // Custom non-zero opacity from before v2 migration is preserved
@@ -1767,6 +1771,10 @@ void main() {
           // Urban district offline fallback outside 65m (Ho Chi Minh City District 1)
           final resolvedDistrict = await svc.resolveAddress(10.7769, 106.7009);
           expect(resolvedDistrict, 'Quận 1, TP. Hồ Chí Minh');
+
+          // Outside Vietnam (e.g. Android Emulator Mountain View) falls back to GPS coords in offlineMode
+          final resolvedOutsideVn = await svc.resolveAddress(37.422, -122.084);
+          expect(resolvedOutsideVn, 'Vị trí GPS: 37.4220° N, 122.0840° W');
         },
         createHttpClient: (_) =>
             throw StateError('HTTP socket forbidden in offlineMode'),

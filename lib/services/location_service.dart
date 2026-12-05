@@ -1596,6 +1596,16 @@ class LocationService {
       return true;
     }
 
+    if (lat.isFinite && lng.isFinite && (lat != 0.0 || lng != 0.0)) {
+      final coordStr = formatCoordinatesFromLatLngWithFormat(
+        lat,
+        lng,
+        SettingsController.instance.settings.coordinateFormat,
+      );
+      _setAddressAndNotify('Vị trí GPS: $coordStr', lat, lng);
+      return true;
+    }
+
     _setAddressAndNotify(null, null, null);
     return false;
   }

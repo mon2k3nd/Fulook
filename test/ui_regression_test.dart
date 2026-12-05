@@ -665,6 +665,64 @@ void main() {
           ),
         ),
       );
+      expect(tester.getSize(find.byType(FulookWatermarkWidget)), Size.zero);
+
+      // Live preview when showAddress == true: shows pending GPS label if position == null,
+      // and GPS coordinate address fallback if valid non-VN position has null street address.
+      const kTech = SettingsModel(
+        watermarkStyle: 2,
+        showAddress: true,
+        showCoordinates: false,
+      );
+      await _pumpAndCheckNoOverflow(
+        tester,
+        Scaffold(
+          body: Center(
+            child: FulookWatermarkWidget(
+              settings: kTech,
+              timestamp: DateTime(2026, 12, 5, 22, 45, 0),
+              maxWidth: 260.0,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Đang định vị GPS...'), findsOneWidget);
+
+      final outsideVnPos = Position(
+        longitude: -122.084,
+        latitude: 37.422,
+        timestamp: DateTime(2026, 12, 5, 22, 45, 0),
+        accuracy: 5.0,
+        altitude: 10.0,
+        altitudeAccuracy: 1.0,
+        heading: 0.0,
+        headingAccuracy: 1.0,
+        speed: 0.0,
+        speedAccuracy: 0.0,
+      );
+      await _pumpAndCheckNoOverflow(
+        tester,
+        Scaffold(
+          body: Center(
+            child: FulookWatermarkWidget(
+              settings: kTech,
+              timestamp: DateTime(2026, 12, 5, 22, 45, 0),
+              position: outsideVnPos,
+              maxWidth: 260.0,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Vị trí GPS: 37.4220° N, 122.0840° W'), findsOneWidget);
+      expect(
+        FulookWatermarkFormatter.resolveDisplayAddress(
+          settings: kTech,
+          position: null,
+          address: null,
+          includePendingPlaceholder: false,
+        ).text,
+        isEmpty,
+      );
     });
 
     testWidgets('GalleryScreen Offline Map handles co-located pins (span == 0) & long project filter without overflow',

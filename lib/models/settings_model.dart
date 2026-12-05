@@ -246,9 +246,9 @@ class SettingsModel {
   ];
 
   static const List<int> accentPaletteValues = [
-    0xFF38BDF8,
-    0xFFFBBF24,
     0xFFFFFFFF,
+    0xFFFBBF24,
+    0xFF38BDF8,
     0xFF10B981,
     0xFFF43F5E,
   ];
@@ -339,7 +339,7 @@ class SettingsModel {
     this.inspectorName = '',
     this.fontScalePercent = 100.0,
     this.stampBgOpacity = 0.28,
-    this.accentBarColorValue = 0xFF38BDF8,
+    this.accentBarColorValue = 0xFFFFFFFF,
     this.shadowStyle = WatermarkShadowStyle.soft,
     this.showLevel = true,
     this.saveOriginal = true,
@@ -371,6 +371,7 @@ class SettingsModel {
 
   static const String _legacyDemoProjectTag = 'NT-CG26 • Nghiệm thu Cầu Giấy';
   static const String _keyCleanStampV2Migrated = 'fulook_clean_stamp_v2_migrated';
+  static const String _keyWhiteAccentV3Migrated = 'fulook_white_accent_v3_migrated';
 
   static const String _keyShowWatermark = 'fulook_show_watermark';
   static const String _keyShowAppName = 'fulook_show_app_name';
@@ -705,7 +706,7 @@ class SettingsModel {
           readDouble('fontScalePercent', 100.0, min: 60.0, max: 180.0),
       stampBgOpacity:
           readDouble('stampBgOpacity', 0.28, min: 0.0, max: 0.65),
-      accentBarColorValue: readInt('accentBarColorValue', 0xFF38BDF8),
+      accentBarColorValue: readInt('accentBarColorValue', 0xFFFFFFFF),
       shadowStyle: WatermarkShadowStyle.values.firstWhere(
         (e) => e.name == map['shadowStyle'],
         orElse: () => WatermarkShadowStyle.soft,
@@ -856,6 +857,25 @@ class SettingsModel {
         }
       }
 
+      final isWhiteAccentV3Migrated = readBool(_keyWhiteAccentV3Migrated, false);
+      final rawAccentBarColorValue = readInt(_keyAccentBarColorValue, 0xFFFFFFFF);
+      final int migratedAccentBarColorValue;
+      if (!isWhiteAccentV3Migrated) {
+        migratedAccentBarColorValue = rawAccentBarColorValue == 0xFF38BDF8
+            ? 0xFFFFFFFF
+            : rawAccentBarColorValue;
+        try {
+          await Future.wait([
+            prefs.setInt(_keyAccentBarColorValue, migratedAccentBarColorValue),
+            prefs.setBool(_keyWhiteAccentV3Migrated, true),
+          ]);
+        } catch (e) {
+          debugPrint('SettingsModel.load white-accent-v3 migration error: $e');
+        }
+      } else {
+        migratedAccentBarColorValue = rawAccentBarColorValue;
+      }
+
       final rawGridTypeName = readString(_keyGridType, '');
       final GridOverlayType loadedGridType;
       if (rawGridTypeName.isNotEmpty &&
@@ -925,7 +945,7 @@ class SettingsModel {
         fontScalePercent:
             readDouble(_keyFontScalePercent, 100.0, min: 60.0, max: 180.0),
         stampBgOpacity: migratedStampBgOpacity,
-        accentBarColorValue: readInt(_keyAccentBarColorValue, 0xFF38BDF8),
+        accentBarColorValue: migratedAccentBarColorValue,
         shadowStyle: readEnum(
           _keyShadowStyle,
           WatermarkShadowStyle.values,

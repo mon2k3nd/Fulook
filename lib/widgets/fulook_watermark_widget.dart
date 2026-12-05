@@ -48,6 +48,41 @@ class FulookWatermarkFormatter {
     return '$dd$sep$mm$sep${dt.year}';
   }
 
+  static bool _isValidPosition(Position? position) {
+    if (position == null) return false;
+    return position.latitude.isFinite &&
+        position.longitude.isFinite &&
+        (position.latitude != 0.0 || position.longitude != 0.0);
+  }
+
+  /// Resolves the address line when [SettingsModel.showAddress] is active:
+  /// custom/GPS address -> formatted GPS fallback -> live searching state.
+  static ({String text, bool isPending}) resolveDisplayAddress({
+    required SettingsModel settings,
+    required Position? position,
+    required String? address,
+    bool includePendingPlaceholder = false,
+  }) {
+    if (!settings.showAddress) {
+      return (text: '', isPending: false);
+    }
+    final cleanAddress = settings.effectiveAddress(address).trim();
+    if (cleanAddress.isNotEmpty) {
+      return (text: cleanAddress, isPending: false);
+    }
+    if (_isValidPosition(position)) {
+      final coordStr = LocationService.formatCoordinatesWithFormat(
+        position!,
+        settings.coordinateFormat,
+      );
+      return (text: 'Vị trí GPS: $coordStr', isPending: false);
+    }
+    if (includePendingPlaceholder) {
+      return (text: 'Đang định vị GPS...', isPending: true);
+    }
+    return (text: '', isPending: false);
+  }
+
   static List<String> buildTelemetryItems({
     required SettingsModel settings,
     Position? position,
@@ -196,7 +231,13 @@ class FulookWatermarkWidget extends StatelessWidget {
       photoNumber: photoNumber,
     );
     final cleanBrand = settings.appName.trim().toUpperCase();
-    final cleanAddress = settings.effectiveAddress(address).trim();
+    final resolvedAddress = FulookWatermarkFormatter.resolveDisplayAddress(
+      settings: settings,
+      position: position,
+      address: address,
+      includePendingPlaceholder: true,
+    );
+    final cleanAddress = resolvedAddress.text;
     final cleanProject = settings.projectName.trim();
     final cleanInspector = settings.inspectorName.trim();
     final cleanNote = settings.customNote.trim();
@@ -234,6 +275,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       telemetryItems: telemetryItems,
       cleanBrand: cleanBrand,
       cleanAddress: cleanAddress,
+      isPendingAddress: resolvedAddress.isPending,
       cleanProject: cleanProject,
       cleanInspector: cleanInspector,
       cleanNote: cleanNote,
@@ -350,6 +392,7 @@ class FulookWatermarkWidget extends StatelessWidget {
     required List<String> telemetryItems,
     required String cleanBrand,
     required String cleanAddress,
+    bool isPendingAddress = false,
     required String cleanProject,
     required String cleanInspector,
     required String cleanNote,
@@ -373,12 +416,14 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: Colors.white,
+                color: isPendingAddress
+                    ? Colors.white.withValues(alpha: 0.78)
+                    : Colors.white,
                 fontSize: (styleIndex == 0
                         ? 13.0
                         : (styleIndex == 4 ? 12.0 : (isTelemetryStyle ? 12.2 : 12.5))) *
                     fs,
-                fontWeight: FontWeight.w700,
+                fontWeight: isPendingAddress ? FontWeight.w600 : FontWeight.w700,
                 height: 1.3,
                 shadows: shadows,
               ),

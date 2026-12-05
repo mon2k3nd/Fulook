@@ -61,9 +61,9 @@ const List<_StampStyleMeta> _kStampStyles = [
 ];
 
 const List<int> _kAccentSwatches = [
-  0xFF38BDF8,
-  0xFFFBBF24,
   0xFFFFFFFF,
+  0xFFFBBF24,
+  0xFF38BDF8,
   0xFF10B981,
   0xFFF43F5E,
 ];

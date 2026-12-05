@@ -627,7 +627,12 @@ class WatermarkService {
     final cleanBrand = settings.appName.trim().toUpperCase();
     final cleanProject = settings.projectName.trim();
     final cleanInspector = settings.inspectorName.trim();
-    final cleanAddress = settings.effectiveAddress(address).trim();
+    final cleanAddress = FulookWatermarkFormatter.resolveDisplayAddress(
+      settings: settings,
+      position: position,
+      address: address,
+      includePendingPlaceholder: false,
+    ).text;
     final cleanNote = settings.customNote.trim();
 
     final showBrand = settings.showAppName && cleanBrand.isNotEmpty;
