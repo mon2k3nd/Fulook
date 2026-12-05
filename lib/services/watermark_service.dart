@@ -200,7 +200,7 @@ class WatermarkService {
     }
   }
 
-  /// Apply watermark (and optional aspect-ratio crop) to image file at [imagePath].
+  /// Apply watermark (and optional aspect-ratio crop / horizontal mirror) to image file at [imagePath].
   Future<File> applyWatermark({
     required String imagePath,
     required SettingsModel settings,
@@ -211,6 +211,7 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    bool mirrorPhoto = false,
   }) async {
     if (kIsWeb) {
       throw UnsupportedError(
@@ -219,8 +220,9 @@ class WatermarkService {
     }
     final rawFile = File(imagePath);
 
-    // 0ms fast-path when watermark is OFF and full aspect ratio is already JPEG
+    // 0ms fast-path when watermark is OFF, no mirror, and full aspect ratio is already JPEG
     if (!settings.showWatermark &&
+        !mirrorPhoto &&
         settings.aspectRatio == CameraAspectRatio.ratioFull) {
       final lower = imagePath.toLowerCase();
       if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
@@ -239,6 +241,7 @@ class WatermarkService {
       gnss: gnss,
       env: env,
       shortHash: shortHash,
+      mirrorPhoto: mirrorPhoto,
     );
 
     if (rendered.skippedNoOp) {
@@ -334,9 +337,11 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    bool mirrorPhoto = false,
   }) async {
-    // 0ms fast-path when watermark is OFF, ratioFull is selected, and input is JPEG
+    // 0ms fast-path when watermark is OFF, no mirror, ratioFull is selected, and input is JPEG
     if (!settings.showWatermark &&
+        !mirrorPhoto &&
         settings.aspectRatio == CameraAspectRatio.ratioFull &&
         _isJpegBytes(imageBytes)) {
       return imageBytes;
@@ -352,6 +357,7 @@ class WatermarkService {
       gnss: gnss,
       env: env,
       shortHash: shortHash,
+      mirrorPhoto: mirrorPhoto,
     );
 
     if (rendered.skippedNoOp) {
@@ -409,6 +415,7 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    bool mirrorPhoto = false,
   }) async {
     ui.Codec? codec;
     ui.Image? photo;
@@ -457,8 +464,11 @@ class WatermarkService {
         }
       }
 
-      // Fast-path: watermark OFF, no aspect-ratio crop needed, already JPEG
-      if (!settings.showWatermark && !needsCrop && _isJpegBytes(imageBytes)) {
+      // Fast-path: watermark OFF, no aspect-ratio crop needed, no mirror, already JPEG
+      if (!settings.showWatermark &&
+          !needsCrop &&
+          !mirrorPhoto &&
+          _isJpegBytes(imageBytes)) {
         return const _CanvasRenderResult(skippedNoOp: true);
       }
 
@@ -469,12 +479,25 @@ class WatermarkService {
       final canvas = Canvas(recorder);
       final dstRect = Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble());
       canvas.drawRect(dstRect, Paint()..color = Colors.black);
-      canvas.drawImageRect(
-        photo,
-        srcRect,
-        dstRect,
-        Paint()..filterQuality = FilterQuality.high,
-      );
+      if (mirrorPhoto) {
+        canvas.save();
+        canvas.translate(outW.toDouble(), 0);
+        canvas.scale(-1.0, 1.0);
+        canvas.drawImageRect(
+          photo,
+          srcRect,
+          dstRect,
+          Paint()..filterQuality = FilterQuality.high,
+        );
+        canvas.restore();
+      } else {
+        canvas.drawImageRect(
+          photo,
+          srcRect,
+          dstRect,
+          Paint()..filterQuality = FilterQuality.high,
+        );
+      }
 
       if (settings.showWatermark) {
         final minDim = math.min(outW.toDouble(), outH.toDouble());
@@ -587,7 +610,7 @@ class WatermarkService {
     final cleanBrand = settings.appName.trim().toUpperCase();
     final cleanProject = settings.projectName.trim();
     final cleanInspector = settings.inspectorName.trim();
-    final cleanAddress = address?.trim() ?? '';
+    final cleanAddress = settings.effectiveAddress(address).trim();
     final cleanNote = settings.customNote.trim();
 
     final showBrand = settings.showAppName && cleanBrand.isNotEmpty;

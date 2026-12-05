@@ -10,6 +10,8 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await SharedPreferences.getInstance();
+    SettingsController.instance.debugResetForTest();
     await SettingsController.instance.resetToDefaults();
   });
 
@@ -35,17 +37,17 @@ void main() {
     expect(softColors.isDark, isFalse);
 
     // Live switch to Crisp White (#FFFFFF)
-    await SettingsController.instance.updateSettings(
-      themeMode: FulookThemeMode.white,
-    );
+    await tester.runAsync(() => SettingsController.instance.updateSettings(
+          themeMode: FulookThemeMode.white,
+        ));
     await tester.pump(const Duration(milliseconds: 100));
     final whiteApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(whiteApp.theme?.extension<FulookColors>()?.bgChrome, const Color(0xFFFFFFFF));
 
     // Live switch to Soft Dark (#0E141B)
-    await SettingsController.instance.updateSettings(
-      themeMode: FulookThemeMode.dark,
-    );
+    await tester.runAsync(() => SettingsController.instance.updateSettings(
+          themeMode: FulookThemeMode.dark,
+        ));
     await tester.pump(const Duration(milliseconds: 100));
     final darkApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(darkApp.theme?.extension<FulookColors>()?.bgChrome, const Color(0xFF0E141B));

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -22,6 +23,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.SoundEffectConstants
 import androidx.annotation.OptIn
@@ -72,6 +74,8 @@ class MainActivity : FlutterActivity() {
         private const val AUDIO_CHANNEL = "com.fulook.fulook/audio"
         private const val IMAGE_ENCODE_CHANNEL = "com.fulook.fulook/image_encode"
         private const val NETWORK_CHANNEL = "com.fulook.fulook/network"
+        private const val VOLUME_SHUTTER_CHANNEL = "com.fulook.fulook/volume_shutter"
+        private const val VOLUME_SHUTTER_CTRL_CHANNEL = "com.fulook.fulook/volume_shutter_ctrl"
 
         // Orientation hysteresis: switch only when within <= 30 deg of the new cardinal angle
         // (deadband +/- 15 deg around 45 / 135 / 225 / 315 deg).
@@ -130,6 +134,10 @@ class MainActivity : FlutterActivity() {
     // Active environmental sensor listener state
     private var envListener: SensorEventListener? = null
     private var envSink: EventChannel.EventSink? = null
+
+    // Hardware volume key shutter state
+    private var volumeShutterEnabled = false
+    private var volumeShutterSink: EventChannel.EventSink? = null
 
     // Cached native audio resources
     private var mediaActionSound: MediaActionSound? = null
@@ -258,6 +266,30 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 10. Hardware Volume Key Shutter EventChannel & Control MethodChannel
+        EventChannel(messenger, VOLUME_SHUTTER_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    volumeShutterSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    volumeShutterSink = null
+                    volumeShutterEnabled = false
+                }
+            }
+        )
+
+        MethodChannel(messenger, VOLUME_SHUTTER_CTRL_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setEnabled" -> {
+                    volumeShutterEnabled = call.argument<Boolean>("enabled") ?: false
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onStart() {
@@ -302,6 +334,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         isActivityDestroyed = true
+        volumeShutterEnabled = false
+        volumeShutterSink = null
         stopOrientationListener()
         stopCompassListener()
         stopGnssListener()
@@ -313,6 +347,33 @@ class MainActivity : FlutterActivity() {
         imageEncodeExecutor.shutdownNow()
         connectivityManager = null
         super.onDestroy()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val targetSink = volumeShutterSink
+        if (volumeShutterEnabled && targetSink != null &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            if ((event?.repeatCount ?: 0) == 0) {
+                val keyName = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) "volume_up" else "volume_down"
+                mainHandler.post {
+                    if (volumeShutterSink === targetSink) {
+                        volumeShutterSink?.success(keyName)
+                    }
+                }
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (volumeShutterEnabled && volumeShutterSink != null &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun getOrCreateSensorManager(): SensorManager? {
@@ -1380,6 +1441,7 @@ class MainActivity : FlutterActivity() {
         val height = call.argument<Number>("height")?.toInt() ?: 0
         val quality = (call.argument<Number>("quality")?.toInt() ?: 92).coerceIn(50, 100)
         val outputPath = call.argument<String>("outputPath")
+        val mirrorHorizontal = call.argument<Boolean>("mirrorHorizontal") ?: false
 
         if (rgbaBytes == null || width <= 0 || height <= 0) {
             result.error(
@@ -1431,10 +1493,31 @@ class MainActivity : FlutterActivity() {
                 var bitmap: Bitmap? = null
                 var tempFile: File? = null
                 try {
-                    bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                    val rawBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
                         copyPixelsFromBuffer(ByteBuffer.wrap(rgbaBytes))
                         setHasAlpha(false)
                     }
+                    val targetBitmap = if (mirrorHorizontal) {
+                        val matrix = Matrix().apply {
+                            postScale(-1f, 1f, width / 2f, height / 2f)
+                        }
+                        try {
+                            Bitmap.createBitmap(rawBitmap, 0, 0, width, height, matrix, false).also { mirrored ->
+                                mirrored.setHasAlpha(false)
+                                if (mirrored !== rawBitmap && !rawBitmap.isRecycled) {
+                                    rawBitmap.recycle()
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            if (!rawBitmap.isRecycled) {
+                                rawBitmap.recycle()
+                            }
+                            throw t
+                        }
+                    } else {
+                        rawBitmap
+                    }
+                    bitmap = targetBitmap
 
                     if (outputPath != null) {
                         val finalFile = File(outputPath).absoluteFile
@@ -1446,7 +1529,7 @@ class MainActivity : FlutterActivity() {
                         tempFile = workTempFile
 
                         BufferedOutputStream(FileOutputStream(workTempFile), 65536).use { out ->
-                            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                            if (!targetBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
                                 throw IllegalStateException("Bitmap.compress returned false for JPEG encoding.")
                             }
                             out.flush()
@@ -1467,7 +1550,7 @@ class MainActivity : FlutterActivity() {
                             .coerceIn(65536L, 2L * 1024L * 1024L)
                             .toInt()
                         val outStream = ByteArrayOutputStream(estimatedCapacity)
-                        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, outStream)) {
+                        if (!targetBitmap.compress(Bitmap.CompressFormat.JPEG, quality, outStream)) {
                             throw IllegalStateException("Bitmap.compress returned false for JPEG encoding.")
                         }
                         replySuccessOnMain(outStream.toByteArray())

@@ -95,10 +95,12 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   late final TextEditingController _projectController;
   late final TextEditingController _inspectorController;
   late final TextEditingController _noteController;
+  late final TextEditingController _customAddressController;
 
   final FocusNode _projectFocus = FocusNode();
   final FocusNode _inspectorFocus = FocusNode();
   final FocusNode _noteFocus = FocusNode();
+  final FocusNode _customAddressFocus = FocusNode();
 
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
@@ -123,6 +125,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _projectController = TextEditingController(text: initial.projectName);
     _inspectorController = TextEditingController(text: initial.inspectorName);
     _noteController = TextEditingController(text: initial.customNote);
+    _customAddressController =
+        TextEditingController(text: initial.customAddress);
 
     _controller.addListener(_onSettingsChanged);
 
@@ -190,9 +194,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _projectController.dispose();
     _inspectorController.dispose();
     _noteController.dispose();
+    _customAddressController.dispose();
     _projectFocus.dispose();
     _inspectorFocus.dispose();
     _noteFocus.dispose();
+    _customAddressFocus.dispose();
     super.dispose();
   }
 
@@ -218,6 +224,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       s.inspectorName,
     );
     _syncControllerIfUnfocused(_noteController, _noteFocus, s.customNote);
+    _syncControllerIfUnfocused(
+      _customAddressController,
+      _customAddressFocus,
+      s.customAddress,
+    );
     if (mounted) setState(() {});
   }
 
@@ -235,6 +246,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       projectName: _projectController.text,
       inspectorName: _inspectorController.text,
       customNote: _noteController.text,
+      customAddress: _customAddressController.text,
     );
     Navigator.of(context).pop(true);
   }
@@ -511,10 +523,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         break;
     }
 
+    final resolvedAddress = settings.effectiveAddress(_currentAddress);
     final previewAddress =
-        (_currentAddress != null && _currentAddress!.trim().isNotEmpty)
-            ? _currentAddress!.trim()
-            : 'Chưa có địa chỉ GPS';
+        resolvedAddress.isNotEmpty ? resolvedAddress : 'Chưa có địa chỉ GPS';
 
     final photoFile = !kIsWeb
         ? (widget.previewPhotoFile ?? _fallbackPhotoFile)
@@ -730,81 +741,81 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _StampStyleMeta meta,
     bool isSelected,
   ) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _controller.updateSettings(watermarkStyle: meta.index);
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: c.bgCard,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: isSelected ? c.skyDeep : c.hairline,
-              width: isSelected ? 2.0 : 1.0,
+    return _TactilePressScale(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _controller.updateSettings(watermarkStyle: meta.index);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: c.bgCard,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isSelected ? c.skyDeep : c.hairline,
+            width: isSelected ? 2.0 : 1.0,
+          ),
+        ),
+        child: Row(
+          children: [
+            _StyleThumbnailIcon(
+              styleIndex: meta.index,
+              selected: isSelected,
+              colors: c,
             ),
-          ),
-          child: Row(
-            children: [
-              _StyleThumbnailIcon(
-                styleIndex: meta.index,
-                selected: isSelected,
-                colors: c,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      meta.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.ink,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    meta.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.ink,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      meta.subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.ink2,
-                        fontSize: 12,
-                        height: 1.3,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                width: 22,
-                height: 22,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isSelected ? c.skyDeep : Colors.transparent,
-                  border: Border.all(
-                    color: isSelected
-                        ? c.skyDeep
-                        : c.muted.withValues(alpha: 0.45),
-                    width: 1.6,
                   ),
-                ),
-                child: isSelected
-                    ? const Icon(Icons.check_rounded,
-                        size: 14, color: Colors.white)
-                    : null,
+                  const SizedBox(height: 2),
+                  Text(
+                    meta.subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.ink2,
+                      fontSize: 12,
+                      height: 1.3,
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 10),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: isSelected ? c.skyDeep : Colors.transparent,
+                border: Border.all(
+                  color: isSelected
+                      ? c.skyDeep
+                      : c.muted.withValues(alpha: 0.45),
+                  width: 1.6,
+                ),
+              ),
+              child: isSelected
+                  ? const Icon(Icons.check_rounded,
+                      size: 14, color: Colors.white)
+                  : null,
+            ),
+          ],
         ),
       ),
     );
@@ -889,13 +900,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               ),
             ],
             Divider(height: 1, thickness: 1, color: c.hairline),
-            _buildSwitchRow(
-              c,
-              title: 'Địa chỉ',
-              subtitle: liveAddress,
-              value: settings.showAddress,
-              onChanged: (v) => _controller.updateSettings(showAddress: v),
-            ),
+            _buildAddressBlock(c, settings, liveAddress),
             Divider(height: 1, thickness: 1, color: c.hairline),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
@@ -1049,6 +1054,237 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ),
       ),
     ];
+  }
+
+  Widget _buildAddressBlock(
+    FulookColors c,
+    SettingsModel settings,
+    String liveAddress,
+  ) {
+    final useCustom = settings.useCustomAddress;
+    final subtitleText = useCustom
+        ? (settings.customAddress.trim().isNotEmpty
+            ? settings.customAddress.trim()
+            : 'Nhập tên phòng, tầng, hoặc công trường')
+        : liveAddress;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Địa chỉ',
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleText,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.ink2,
+                        fontSize: 11.5,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              FulookIosSwitch(
+                value: settings.showAddress,
+                onChanged: (v) => _controller.updateSettings(showAddress: v),
+              ),
+            ],
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: !settings.showAddress
+                ? const SizedBox.shrink()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(2.5),
+                        decoration: BoxDecoration(
+                          color: c.bgControl,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  if (!useCustom) return;
+                                  HapticFeedback.selectionClick();
+                                  _customAddressFocus.unfocus();
+                                  _controller.updateSettings(
+                                    useCustomAddress: false,
+                                  );
+                                },
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 150),
+                                  curve: Curves.easeOutCubic,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 6.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: !useCustom
+                                        ? c.bgCard
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(7.5),
+                                  ),
+                                  child: Center(
+                                    child: Text(
+                                      'Tự động GPS',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: !useCustom ? c.ink : c.ink2,
+                                        fontSize: 12,
+                                        fontWeight: !useCustom
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  if (useCustom) return;
+                                  HapticFeedback.selectionClick();
+                                  _controller.updateSettings(
+                                    useCustomAddress: true,
+                                  );
+                                },
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 150),
+                                  curve: Curves.easeOutCubic,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 6.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: useCustom
+                                        ? c.bgCard
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(7.5),
+                                  ),
+                                  child: Center(
+                                    child: Text(
+                                      'Tự nhập địa chỉ',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: useCustom ? c.ink : c.ink2,
+                                        fontSize: 12,
+                                        fontWeight: useCustom
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (useCustom) ...[
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _customAddressController,
+                          focusNode: _customAddressFocus,
+                          onChanged: (val) =>
+                              _controller.updateSettings(customAddress: val),
+                          textInputAction: TextInputAction.done,
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: 'VD: Tầng 3, Phòng máy B2',
+                            hintStyle: TextStyle(color: c.muted, fontSize: 13),
+                            filled: true,
+                            fillColor: c.bgElevated,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              _customAddressFocus.unfocus();
+                              _controller.updateSettings(
+                                useCustomAddress: false,
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.skyTint,
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.my_location_rounded,
+                                    size: 13,
+                                    color: c.skyText,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'Lấy từ GPS',
+                                    style: TextStyle(
+                                      color: c.skyText,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildMini24hToggle(FulookColors c, bool use24h) {
@@ -1408,12 +1644,14 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                   final selected = settings.accentBarColorValue == hex;
                   final swatchColor = Color(hex);
                   final isWhite = hex == 0xFFFFFFFF;
-                  return GestureDetector(
+                  return _TactilePressScale(
                     onTap: () {
                       HapticFeedback.selectionClick();
                       _controller.updateSettings(accentBarColorValue: hex);
                     },
-                    child: Container(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      curve: Curves.easeOutCubic,
                       width: 34,
                       height: 34,
                       padding: const EdgeInsets.all(2.5),
@@ -1519,42 +1757,40 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     required WatermarkPosition position,
     required bool active,
   }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(11),
-        onTap: () {
-          HapticFeedback.selectionClick();
-          _controller.updateSettings(watermarkPosition: position);
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          decoration: BoxDecoration(
-            color: active ? c.skyDeep : c.bgControl,
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _CornerIndicatorGlyph(
-                position: position,
-                color: active ? Colors.white : c.ink2,
-              ),
-              const SizedBox(width: 7),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: active ? Colors.white : c.ink,
-                    fontSize: 13,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  ),
+    return _TactilePressScale(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _controller.updateSettings(watermarkPosition: position);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        decoration: BoxDecoration(
+          color: active ? c.skyDeep : c.bgControl,
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _CornerIndicatorGlyph(
+              position: position,
+              color: active ? Colors.white : c.ink2,
+            ),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? Colors.white : c.ink,
+                  fontSize: 13,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1627,6 +1863,40 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       ),
       clipBehavior: Clip.antiAlias,
       child: child,
+    );
+  }
+}
+
+class _TactilePressScale extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+
+  const _TactilePressScale({
+    required this.child,
+    required this.onTap,
+  });
+
+  @override
+  State<_TactilePressScale> createState() => _TactilePressScaleState();
+}
+
+class _TactilePressScaleState extends State<_TactilePressScale> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) => setState(() => _pressed = false),
+      onTapCancel: () => setState(() => _pressed = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _pressed ? 0.96 : 1.0,
+        duration: Duration(milliseconds: _pressed ? 80 : 160),
+        curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
+        child: widget.child,
+      ),
     );
   }
 }

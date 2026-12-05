@@ -780,7 +780,11 @@ class LocationService {
     }
   }
 
-  void _applyPosition(Position position, {required bool isLive}) {
+  void _applyPosition(
+    Position position, {
+    required bool isLive,
+    bool resolveOnlineAddress = true,
+  }) {
     if (!position.latitude.isFinite || !position.longitude.isFinite) return;
     if (position.latitude == 0.0 && position.longitude == 0.0) return;
 
@@ -809,7 +813,9 @@ class LocationService {
 
     // Populate 0ms offline street/province synchronously before async geocoding
     _applyInstantOfflineAddress(position.latitude, position.longitude);
-    resolveAddress(position.latitude, position.longitude);
+    if (resolveOnlineAddress) {
+      resolveAddress(position.latitude, position.longitude);
+    }
   }
 
   void _startPositionStream() {
@@ -907,7 +913,11 @@ class LocationService {
   /// 0ms offline-first address resolution (20-entry LRU cache + 63 Vietnam
   /// provinces), enriching online via Geocoding ONLY when native network is
   /// validated online and capped at a 2s timeout.
-  Future<String?> resolveAddress(double latitude, double longitude) async {
+  Future<String?> resolveAddress(
+    double latitude,
+    double longitude, {
+    bool force = false,
+  }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
 
     // 0ms immediate local/province resolution
@@ -930,7 +940,7 @@ class LocationService {
             ) >
             25;
 
-    if (!elapsed8s && !movedOver25m) {
+    if (!force && !elapsed8s && !movedOver25m) {
       return _currentAddress;
     }
 
@@ -1042,6 +1052,82 @@ class LocationService {
     } catch (e) {
       debugPrint('LocationService getCurrentPosition error: $e');
       return _currentPosition;
+    }
+  }
+
+  /// Force an immediate GPS fix (4s timeout, Web/permission guarded) and
+  /// refresh the resolved address (cached / 63-province fallback / online).
+  Future<void> refreshLocationNow() async {
+    try {
+      _ensureCompassStarted();
+
+      final hasService = await Geolocator.isLocationServiceEnabled();
+      if (!hasService) {
+        _updateStatus(GpsStatus.disabled);
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        _updateStatus(GpsStatus.searching);
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        _updateStatus(GpsStatus.denied);
+        return;
+      }
+
+      if (_positionSubscription == null) {
+        _startPositionStream();
+      }
+
+      bool gotLiveFix = true;
+      Position? position;
+      try {
+        position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+          ),
+        ).then<Position?>((p) => p).timeout(
+          const Duration(seconds: 4),
+          onTimeout: () async {
+            gotLiveFix = false;
+            if (kIsWeb) return null;
+            try {
+              return await Geolocator.getLastKnownPosition();
+            } catch (_) {
+              return null;
+            }
+          },
+        );
+      } catch (e) {
+        debugPrint('LocationService refreshLocationNow getCurrentPosition: $e');
+      }
+
+      if (position != null &&
+          position.latitude.isFinite &&
+          position.longitude.isFinite &&
+          (position.latitude != 0.0 || position.longitude != 0.0)) {
+        _applyPosition(
+          position,
+          isLive: gotLiveFix,
+          resolveOnlineAddress: false,
+        );
+        await resolveAddress(position.latitude, position.longitude, force: true);
+      } else if (_currentPosition != null) {
+        _applyInstantOfflineAddress(
+          _currentPosition!.latitude,
+          _currentPosition!.longitude,
+        );
+        await resolveAddress(
+          _currentPosition!.latitude,
+          _currentPosition!.longitude,
+          force: true,
+        );
+      }
+    } catch (e) {
+      debugPrint('LocationService refreshLocationNow error: $e');
     }
   }
 

@@ -37,17 +37,18 @@ Future<void> _pumpAndCheckNoOverflow(
   FlutterError.onError = (details) {
     errors.add(details);
   };
-  addTearDown(() {
-    FlutterError.onError = prevHandler;
-  });
 
-  await tester.pumpWidget(
-    MaterialApp(
-      theme: buildFulookTheme(themeMode),
-      home: child,
-    ),
-  );
-  await tester.pump(const Duration(milliseconds: 250));
+  try {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildFulookTheme(themeMode),
+        home: child,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+  } finally {
+    FlutterError.onError = prevHandler;
+  }
 
   expect(
     errors,
@@ -76,12 +77,34 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await SharedPreferences.getInstance();
+    for (final ch in [
+      'com.fulook.fulook/compass',
+      'com.fulook.fulook/gnss',
+      'com.fulook.fulook/env',
+      'com.fulook.fulook/environment',
+      'com.fulook.fulook/orientation',
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
+    }
     LocationService.instance.debugSetCompassHeading(null);
+    SettingsController.instance.debugResetForTest();
     await SettingsController.instance.resetToDefaults();
   });
 
   tearDown(() {
     LocationService.instance.debugSetCompassHeading(null);
+    for (final ch in [
+      'com.fulook.fulook/compass',
+      'com.fulook.fulook/gnss',
+      'com.fulook.fulook/env',
+      'com.fulook.fulook/environment',
+      'com.fulook.fulook/orientation',
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(MethodChannel(ch), null);
+    }
   });
 
   group('FulookWatermarkWidget 5-Style & Theme Regression Tests', () {
@@ -149,9 +172,9 @@ void main() {
         testWidgets(
           'StampStudioScreen zero overflow [${themeMode.name} @ ${vp.key}]',
           (tester) async {
-            await SettingsController.instance.updateSettings(
-              themeMode: themeMode,
-            );
+            await tester.runAsync(() => SettingsController.instance.updateSettings(
+                  themeMode: themeMode,
+                ));
             _setViewport(tester, vp.value);
             await _pumpAndCheckNoOverflow(
               tester,
@@ -165,9 +188,9 @@ void main() {
         testWidgets(
           'OfflineHubScreen zero overflow [${themeMode.name} @ ${vp.key}]',
           (tester) async {
-            await SettingsController.instance.updateSettings(
-              themeMode: themeMode,
-            );
+            await tester.runAsync(() => SettingsController.instance.updateSettings(
+                  themeMode: themeMode,
+                ));
             _setViewport(tester, vp.value);
             await _pumpAndCheckNoOverflow(
               tester,
@@ -175,15 +198,18 @@ void main() {
               themeMode: themeMode,
             );
             expect(find.text('Trung tâm Offline & Vệ tinh GNSS'), findsOneWidget);
+            expect(find.text('Sai số'), findsOneWidget);
+            expect(find.text('Cao độ MSL'), findsOneWidget);
+            expect(find.text('Làm mới định vị'), findsOneWidget);
           },
         );
 
         testWidgets(
           'SettingsScreen zero overflow [${themeMode.name} @ ${vp.key}]',
           (tester) async {
-            await SettingsController.instance.updateSettings(
-              themeMode: themeMode,
-            );
+            await tester.runAsync(() => SettingsController.instance.updateSettings(
+                  themeMode: themeMode,
+                ));
             _setViewport(tester, vp.value);
             await _pumpAndCheckNoOverflow(
               tester,
@@ -197,9 +223,9 @@ void main() {
         testWidgets(
           'GalleryScreen zero overflow [${themeMode.name} @ ${vp.key}]',
           (tester) async {
-            await SettingsController.instance.updateSettings(
-              themeMode: themeMode,
-            );
+            await tester.runAsync(() => SettingsController.instance.updateSettings(
+                  themeMode: themeMode,
+                ));
             _setViewport(tester, vp.value);
             await _pumpAndCheckNoOverflow(
               tester,
@@ -213,9 +239,9 @@ void main() {
         testWidgets(
           'OfflineReportModal zero overflow [${themeMode.name} @ ${vp.key}]',
           (tester) async {
-            await SettingsController.instance.updateSettings(
-              themeMode: themeMode,
-            );
+            await tester.runAsync(() => SettingsController.instance.updateSettings(
+                  themeMode: themeMode,
+                ));
             _setViewport(tester, vp.value);
             final sampleMeta = MediaMetadata(
               timestamp: DateTime(2026, 12, 3, 21, 15, 0),
@@ -249,25 +275,6 @@ void main() {
   });
 
   group('Interactive Screen Behavior Regression Tests', () {
-    testWidgets('SettingsScreen switches theme mode and cycles coordinate format',
-        (tester) async {
-      _setViewport(tester, const Size(396, 858));
-      await _pumpAndCheckNoOverflow(tester, const SettingsScreen());
-
-      await tester.tap(find.text('Tối dịu'));
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(SettingsController.instance.settings.themeMode, FulookThemeMode.dark);
-
-      final coordRow = find.text('Định dạng tọa độ');
-      await tester.ensureVisible(coordRow);
-      await tester.tap(coordRow);
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(
-        SettingsController.instance.settings.coordinateFormat,
-        CoordinateFormat.dms,
-      );
-    });
-
     testWidgets('StampStudioScreen toggles master watermark, switches tabs, toggles DateTime/Address freely, and updates corner position',
         (tester) async {
       _setViewport(tester, const Size(396, 858));
@@ -317,6 +324,36 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(SettingsController.instance.settings.showAddress, isFalse);
 
+      // Re-enable Address and verify Tự động GPS <-> Tự nhập địa chỉ flow
+      await tester.tap(addressSwitch);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.showAddress, isTrue);
+
+      final manualAddrBtn = find.text('Tự nhập địa chỉ');
+      await tester.ensureVisible(manualAddrBtn);
+      await tester.tap(manualAddrBtn);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.useCustomAddress, isTrue);
+
+      final customAddrField = find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.hintText == 'VD: Tầng 3, Phòng máy B2',
+      );
+      expect(customAddrField, findsOneWidget);
+      await tester.enterText(customAddrField, 'Trạm 110kV Cầu Giấy');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(
+        SettingsController.instance.settings.customAddress,
+        'Trạm 110kV Cầu Giấy',
+      );
+
+      final resetGpsPill = find.text('Lấy từ GPS');
+      await tester.ensureVisible(resetGpsPill);
+      await tester.tap(resetGpsPill);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.useCustomAddress, isFalse);
+
       await tester.tap(find.text('Giao diện'));
       await tester.pump(const Duration(milliseconds: 250));
       final topRight = find.text('Phải trên');
@@ -328,16 +365,115 @@ void main() {
         SettingsController.instance.settings.watermarkPosition,
         WatermarkPosition.topRight,
       );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    });
+
+    testWidgets('SettingsScreen switches theme mode and cycles coordinate format',
+        (tester) async {
+      _setViewport(tester, const Size(396, 858));
+      await _pumpAndCheckNoOverflow(tester, const SettingsScreen());
+
+      await tester.tap(find.text('Tối dịu'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(SettingsController.instance.settings.themeMode, FulookThemeMode.dark);
+
+      final scrollable = find.byType(Scrollable).first;
+      final coordRow = find.text('Định dạng tọa độ');
+      await tester.scrollUntilVisible(coordRow, 200.0, scrollable: scrollable);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(coordRow);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        SettingsController.instance.settings.coordinateFormat,
+        CoordinateFormat.dms,
+      );
+
+      // Volume key shutter & front camera mirror toggles
+      final volRow = find.text('Chụp bằng nút Âm lượng');
+      await tester.scrollUntilVisible(volRow, 200.0, scrollable: scrollable);
+      await tester.pump(const Duration(milliseconds: 100));
+      final volSwitch = find.descendant(
+        of: find.ancestor(of: volRow, matching: find.byType(Row)).first,
+        matching: find.byType(FulookIosSwitch),
+      );
+      await tester.tap(volSwitch);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.volumeKeyShutter, isFalse);
+
+      final mirrorRow = find.text('Lật gương camera trước');
+      await tester.scrollUntilVisible(mirrorRow, 200.0, scrollable: scrollable);
+      await tester.pump(const Duration(milliseconds: 100));
+      final mirrorSwitch = find.descendant(
+        of: find.ancestor(of: mirrorRow, matching: find.byType(Row)).first,
+        matching: find.byType(FulookIosSwitch),
+      );
+      await tester.tap(mirrorSwitch);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.mirrorFrontCamera, isFalse);
+
+      // Video quality segmented selector (720p | 1080p | 4K)
+      final q4k = find.text('4K');
+      await tester.scrollUntilVisible(q4k, 200.0, scrollable: scrollable);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(q4k);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        SettingsController.instance.settings.videoQuality,
+        VideoQualityPreset.uhd4k,
+      );
+      await tester.tap(find.text('720p'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        SettingsController.instance.settings.videoQuality,
+        VideoQualityPreset.hd720,
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     });
 
     testWidgets('GalleryScreen switches between Ảnh and Bản đồ Offline and filters',
         (tester) async {
+      final tempDir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('fulook_empty_gal_'),
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (MethodCall methodCall) async {
+          if (methodCall.method == 'getApplicationDocumentsDirectory') {
+            return tempDir!.path;
+          }
+          return null;
+        },
+      );
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        try {
+          if (tempDir != null && tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
+      });
+
       _setViewport(tester, const Size(396, 858));
       await _pumpAndCheckNoOverflow(tester, const GalleryScreen());
+      for (int i = 0;
+          i < 20 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+          i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(CircularProgressIndicator), findsNothing);
 
       expect(find.text('Thư viện & Dự án'), findsOneWidget);
       expect(find.text('Tất cả'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Video'));
+      await tester.pump(const Duration(milliseconds: 100));
       await tester.tap(find.text('Video'));
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Chưa có video nào'), findsOneWidget);
@@ -345,6 +481,89 @@ void main() {
       await tester.tap(find.text('Bản đồ Offline'));
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Chưa có điểm GPS trên bản đồ'), findsOneWidget);
+    });
+
+    testWidgets('GalleryScreen instant search bar toggles and filters media live',
+        (tester) async {
+      final tempDir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('fulook_search_ui_'),
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (MethodCall methodCall) async {
+          if (methodCall.method == 'getApplicationDocumentsDirectory') {
+            return tempDir!.path;
+          }
+          return null;
+        },
+      );
+      addTearDown(() async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        try {
+          if (tempDir != null && tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
+      });
+
+      await tester.runAsync(() async {
+        final imgData = img.Image(width: 48, height: 36);
+        img.fill(imgData, color: img.ColorRgba8(40, 140, 210, 255));
+        final jpgBytes = Uint8List.fromList(img.encodeJpg(imgData));
+        final rawFile = File('${tempDir!.path}/search_item.jpg');
+        await rawFile.writeAsBytes(jpgBytes);
+        await StorageService.instance.savePhoto(
+          rawFile,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 4, 14, 0, 0),
+            latitude: 21.0361,
+            longitude: 105.7908,
+            address: 'Cầu Giấy, Hà Nội',
+            customNote: 'Cột điện số 18',
+            showCustomNote: true,
+            burnedIn: true,
+          ),
+        );
+      });
+
+      _setViewport(tester, const Size(396, 858));
+      await _pumpAndCheckNoOverflow(tester, const GalleryScreen());
+      for (int i = 0;
+          i < 20 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+          i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(GridView), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.search_rounded));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final searchField = find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.hintText == 'Tìm địa chỉ, ghi chú, dự án, ngày...',
+      );
+      expect(searchField, findsOneWidget);
+
+      await tester.enterText(searchField, 'Cầu Giấy');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Không tìm thấy kết quả phù hợp'), findsNothing);
+
+      await tester.enterText(searchField, 'KhôngTồnTạiXYZ');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Không tìm thấy kết quả phù hợp'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Không tìm thấy kết quả phù hợp'), findsNothing);
     });
 
     testWidgets('FulookWatermarkWidget handles tight 220px maxWidth with 115% scale, 12h+seconds, and all-off empty state',
@@ -420,13 +639,15 @@ void main() {
 
     testWidgets('GalleryScreen Offline Map handles co-located pins (span == 0) & long project filter without overflow',
         (tester) async {
-      final tempDir = await Directory.systemTemp.createTemp('fulook_map_ui_');
+      final tempDir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('fulook_map_ui_'),
+      );
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
         const MethodChannel('plugins.flutter.io/path_provider'),
         (MethodCall methodCall) async {
           if (methodCall.method == 'getApplicationDocumentsDirectory') {
-            return tempDir.path;
+            return tempDir!.path;
           }
           return null;
         },
@@ -437,40 +658,51 @@ void main() {
           const MethodChannel('plugins.flutter.io/path_provider'),
           null,
         );
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        try {
+          if (tempDir != null && tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
       });
 
       const longProject = 'DuAnNghiemThuTramBienAp2026LongName';
-      await SettingsController.instance.updateSettings(
-        projectName: longProject,
-      );
-
-      final imgData = img.Image(width: 64, height: 48);
-      img.fill(imgData, color: img.ColorRgba8(30, 120, 200, 255));
-      final jpgBytes = Uint8List.fromList(img.encodeJpg(imgData));
-
-      // Save 3 photos at the EXACT same coordinate (latSpan == 0, lngSpan == 0)
-      for (int i = 0; i < 3; i++) {
-        final rawFile = File('${tempDir.path}/pin_$i.jpg');
-        await rawFile.writeAsBytes(jpgBytes);
-        await StorageService.instance.savePhoto(
-          rawFile,
-          metadata: MediaMetadata(
-            timestamp: DateTime(2026, 12, 4, 10, i, 0),
-            latitude: 21.0361,
-            longitude: 105.7908,
-            address: 'Hoàn Kiếm, Hà Nội',
+      await tester.runAsync(() => SettingsController.instance.updateSettings(
             projectName: longProject,
-            burnedIn: true,
-          ),
-        );
-      }
+          ));
+
+      await tester.runAsync(() async {
+        final imgData = img.Image(width: 64, height: 48);
+        img.fill(imgData, color: img.ColorRgba8(30, 120, 200, 255));
+        final jpgBytes = Uint8List.fromList(img.encodeJpg(imgData));
+
+        // Save 3 photos at the EXACT same coordinate (latSpan == 0, lngSpan == 0)
+        for (int i = 0; i < 3; i++) {
+          final rawFile = File('${tempDir!.path}/pin_$i.jpg');
+          await rawFile.writeAsBytes(jpgBytes);
+          await StorageService.instance.savePhoto(
+            rawFile,
+            metadata: MediaMetadata(
+              timestamp: DateTime(2026, 12, 4, 10, i, 0),
+              latitude: 21.0361,
+              longitude: 105.7908,
+              address: 'Hoàn Kiếm, Hà Nội',
+              projectName: longProject,
+              burnedIn: true,
+            ),
+          );
+        }
+      });
 
       for (final vp in [const Size(320, 568), const Size(858, 396)]) {
         _setViewport(tester, vp);
-        await _pumpAndCheckNoOverflow(tester, const GalleryScreen());
+        await _pumpAndCheckNoOverflow(tester, GalleryScreen(key: UniqueKey()));
+        for (int i = 0;
+            i < 20 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+            i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
         await tester.tap(find.text('Bản đồ Offline'));
         await tester.pump(const Duration(milliseconds: 250));
         expect(find.text('Chưa có điểm GPS trên bản đồ'), findsNothing);
@@ -478,7 +710,16 @@ void main() {
 
       // Switch back to Ảnh and verify long project filter (>18 chars) still matches all 3 photos
       _setViewport(tester, const Size(396, 858));
-      await _pumpAndCheckNoOverflow(tester, const GalleryScreen());
+      await _pumpAndCheckNoOverflow(tester, GalleryScreen(key: UniqueKey()));
+      for (int i = 0;
+          i < 20 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+          i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(GridView), findsOneWidget);
       final projectChip = find.textContaining('DuAnNghiemThuTra');
       expect(projectChip, findsOneWidget);
       await tester.tap(projectChip);

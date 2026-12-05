@@ -223,14 +223,24 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                         padding.bottom + 24,
                       ),
                       children: [
-                        if (_savedPdfFile != null) ...[
-                          _buildSuccessBanner(c),
-                          const SizedBox(height: 12),
-                        ],
-                        if (_errorMessage != null) ...[
-                          _buildErrorBanner(c),
-                          const SizedBox(height: 12),
-                        ],
+                        AnimatedSize(
+                          duration: const Duration(milliseconds: 160),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_savedPdfFile != null) ...[
+                                _buildSuccessBanner(c),
+                                const SizedBox(height: 12),
+                              ],
+                              if (_errorMessage != null) ...[
+                                _buildErrorBanner(c),
+                                const SizedBox(height: 12),
+                              ],
+                            ],
+                          ),
+                        ),
                         _buildSummaryCard(
                           c: c,
                           videoCount: videoCount,

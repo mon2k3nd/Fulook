@@ -35,6 +35,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   GnssSnapshot _currentGnss = const GnssSnapshot();
   StorageStats? _storageStats;
   bool _isRequestingPermission = false;
+  bool _isRefreshingGps = false;
 
   @override
   void initState() {
@@ -90,6 +91,25 @@ class _SettingsScreenState extends State<SettingsScreen>
         _gpsStatus = _locationService.gpsStatus;
         _currentPosition = _locationService.currentPosition;
       });
+    }
+  }
+
+  Future<void> _handleRefreshGps() async {
+    if (_isRefreshingGps) return;
+    HapticFeedback.selectionClick();
+    setState(() => _isRefreshingGps = true);
+    try {
+      await _locationService.refreshLocationNow();
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() {
+          _gpsStatus = _locationService.gpsStatus;
+          _currentPosition = _locationService.currentPosition;
+          _currentGnss = _locationService.currentGnss;
+          _isRefreshingGps = false;
+        });
+      }
     }
   }
 
@@ -386,6 +406,39 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: _isRefreshingGps ? null : _handleRefreshGps,
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.bgControl,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: _isRefreshingGps
+                            ? SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.8,
+                                  color: c.skyDeep,
+                                ),
+                              )
+                            : Text(
+                                'Làm mới',
+                                style: TextStyle(
+                                  color: c.skyText,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
                     Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
                   ],
                 ),
@@ -503,6 +556,39 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: _isRefreshingGps ? null : _handleRefreshGps,
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.bgControl,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: _isRefreshingGps
+                            ? SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.8,
+                                  color: c.skyDeep,
+                                ),
+                              )
+                            : Text(
+                                'Làm mới',
+                                style: TextStyle(
+                                  color: c.skyText,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
                     Icon(Icons.chevron_right_rounded, color: c.muted, size: 22),
                   ],
                 ),
@@ -645,6 +731,22 @@ class _SettingsScreenState extends State<SettingsScreen>
             onChanged: (v) => _controller.updateSettings(shutterSound: v),
           ),
           Divider(height: 1, thickness: 1, color: c.hairline),
+          _buildSwitchRow(
+            c,
+            title: 'Chụp bằng nút Âm lượng',
+            value: settings.volumeKeyShutter,
+            onChanged: (v) => _controller.updateSettings(volumeKeyShutter: v),
+          ),
+          Divider(height: 1, thickness: 1, color: c.hairline),
+          _buildSwitchRow(
+            c,
+            title: 'Lật gương camera trước',
+            value: settings.mirrorFrontCamera,
+            onChanged: (v) => _controller.updateSettings(mirrorFrontCamera: v),
+          ),
+          Divider(height: 1, thickness: 1, color: c.hairline),
+          _buildVideoQualityRow(c, settings),
+          Divider(height: 1, thickness: 1, color: c.hairline),
           Material(
             color: Colors.transparent,
             child: InkWell(
@@ -701,6 +803,83 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ],
                 ),
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVideoQualityRow(FulookColors c, SettingsModel settings) {
+    const presets = [
+      VideoQualityPreset.hd720,
+      VideoQualityPreset.fhd1080,
+      VideoQualityPreset.uhd4k,
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Chất lượng Video',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.ink,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Container(
+            padding: const EdgeInsets.all(2.5),
+            decoration: BoxDecoration(
+              color: c.bgControl,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: presets.map((preset) {
+                final selected = settings.videoQuality == preset;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (selected) return;
+                    HapticFeedback.selectionClick();
+                    _controller.updateSettings(videoQuality: preset);
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected ? c.bgCard : Colors.transparent,
+                      borderRadius: BorderRadius.circular(7.5),
+                      border: selected
+                          ? Border.all(
+                              color: c.skyDeep.withValues(alpha: 0.45),
+                              width: 1,
+                            )
+                          : null,
+                    ),
+                    child: Text(
+                      preset.displayName,
+                      style: TextStyle(
+                        color: selected ? c.ink : c.ink2,
+                        fontSize: 11.5,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
             ),
           ),
         ],

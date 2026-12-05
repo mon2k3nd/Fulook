@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:gal/gal.dart';
+import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/settings_model.dart';
@@ -455,6 +456,23 @@ class _Sha256Engine {
 }
 
 String _computeSha256Isolate(Uint8List bytes) => _Sha256Engine.digestHex(bytes);
+
+class _RotatePhotoRequest {
+  final Uint8List bytes;
+  final bool isPng;
+  const _RotatePhotoRequest(this.bytes, {required this.isPng});
+}
+
+Uint8List? _rotatePhoto90Isolate(_RotatePhotoRequest req) {
+  final decoded = img.decodeImage(req.bytes);
+  if (decoded == null) return null;
+  final baked = img.bakeOrientation(decoded);
+  final rotated = img.copyRotate(baked, angle: 90);
+  if (req.isPng) {
+    return Uint8List.fromList(img.encodePng(rotated));
+  }
+  return Uint8List.fromList(img.encodeJpg(rotated, quality: 92));
+}
 
 /// Service responsible for local device storage, cryptographic SHA-256 seals,
 /// sidecar metadata, and photo gallery synchronization. 100% offline.
@@ -971,6 +989,64 @@ class StorageService {
       return photos.first.path;
     }
     return null;
+  }
+
+  /// Rotate a saved photo 90° clockwise off-thread, persist atomically, and
+  /// update `.meta.json` `sha256Hash` if a sidecar exists.
+  Future<File?> rotatePhoto90(File file) async {
+    if (kIsWeb) return null;
+    try {
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) return null;
+
+      final isPng = (bytes.length >= 4 &&
+              bytes[0] == 0x89 &&
+              bytes[1] == 0x50 &&
+              bytes[2] == 0x4E &&
+              bytes[3] == 0x47) ||
+          file.path.toLowerCase().endsWith('.png');
+
+      final rotatedBytes = await compute(
+        _rotatePhoto90Isolate,
+        _RotatePhotoRequest(bytes, isPng: isPng),
+      );
+      if (rotatedBytes == null || rotatedBytes.isEmpty) return null;
+
+      final tmpFile = File('${file.path}.tmp');
+      try {
+        await tmpFile.writeAsBytes(rotatedBytes, flush: true);
+        await tmpFile.rename(file.path);
+      } catch (e) {
+        try {
+          if (await tmpFile.exists()) {
+            await tmpFile.delete();
+          }
+        } catch (_) {}
+        rethrow;
+      }
+
+      final metaFile = File(metadataPathFor(file.path));
+      if (await metaFile.exists()) {
+        final existing = await loadMediaMetadata(file);
+        if (existing != null) {
+          final newHash = rotatedBytes.length <= _fullHashMaxBytes
+              ? (rotatedBytes.length > 256 * 1024
+                  ? await compute(_computeSha256Isolate, rotatedBytes)
+                  : computeSha256Hex(rotatedBytes))
+              : await computeFileSha256Hex(file);
+          await _writeMetadataAtomically(
+            metaFile,
+            existing.copyWith(sha256Hash: newHash),
+          );
+        }
+      }
+
+      return file;
+    } catch (e) {
+      debugPrint('StorageService rotatePhoto90 error: $e');
+      return null;
+    }
   }
 
   /// Delete a photo or video from local app storage, along with its `.meta.json`

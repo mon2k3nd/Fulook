@@ -268,11 +268,19 @@ class _GalleryScreenState extends State<GalleryScreen> {
   final Map<String, MediaMetadata?> _metadataCache = {};
 
   bool _isLoading = true;
+  bool _isSearchOpen = false;
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  int _gridImageRevision = 0;
+
   GalleryViewMode _viewMode = GalleryViewMode.photos;
   GalleryFilter _activeFilter = GalleryFilter.all;
   bool _isSelectionMode = false;
   final Set<String> _selectedPaths = {};
   String? _selectedMapPinPath;
+  int _selectedClusterIndex = 0;
+  bool _isRefreshingMap = false;
   final TransformationController _mapTransformController =
       TransformationController();
 
@@ -285,6 +293,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   @override
   void dispose() {
     _VideoGridInfoCache.cancelPending();
+    _searchController.dispose();
+    _searchFocusNode.dispose();
     _mapTransformController.dispose();
     super.dispose();
   }
@@ -365,32 +375,82 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   List<File> _computeFilteredPhotos(SettingsModel settings) {
     final now = DateTime.now();
+    final List<File> byChip;
     switch (_activeFilter) {
       case GalleryFilter.all:
-        return _photos;
+        byChip = _photos;
+        break;
       case GalleryFilter.project:
         final needle = _extractProjectFilterNeedle(settings.projectName);
-        return _photos.where((f) {
+        byChip = _photos.where((f) {
           final proj = _metadataCache[f.path]?.projectName.trim() ?? '';
           if (needle.isEmpty) return proj.isNotEmpty;
           return proj.toLowerCase().contains(needle);
         }).toList();
+        break;
       case GalleryFilter.today:
-        return _photos.where((f) {
+        byChip = _photos.where((f) {
           final d = _photoDateCache[f.path];
           return d != null &&
               d.year == now.year &&
               d.month == now.month &&
               d.day == now.day;
         }).toList();
+        break;
       case GalleryFilter.noted:
-        return _photos.where((f) {
+        byChip = _photos.where((f) {
           final note = _metadataCache[f.path]?.customNote.trim() ?? '';
           return note.isNotEmpty;
         }).toList();
+        break;
       case GalleryFilter.videos:
-        return _photos.where(StorageService.isVideoFile).toList();
+        byChip = _photos.where(StorageService.isVideoFile).toList();
+        break;
     }
+
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return byChip;
+
+    return byChip.where((f) {
+      final meta = _metadataCache[f.path];
+      final addr = meta?.address?.toLowerCase() ?? '';
+      if (addr.contains(q)) return true;
+      final note = meta?.customNote.toLowerCase() ?? '';
+      if (note.contains(q)) return true;
+      final proj = meta?.projectName.toLowerCase() ?? '';
+      if (proj.contains(q)) return true;
+      final inspector = meta?.inspectorName.toLowerCase() ?? '';
+      if (inspector.contains(q)) return true;
+
+      final dt = meta?.timestamp ?? _photoDateCache[f.path];
+      if (dt != null) {
+        final dateStr = DateFormat('dd/MM/yyyy HH:mm yyyy-MM-dd').format(dt);
+        if (dateStr.contains(q)) return true;
+      }
+      return _extractFileName(f.path).toLowerCase().contains(q);
+    }).toList();
+  }
+
+  void _toggleSearch() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _isSearchOpen = !_isSearchOpen;
+      if (_isSearchOpen) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _isSearchOpen) _searchFocusNode.requestFocus();
+        });
+      } else {
+        _searchFocusNode.unfocus();
+        _searchController.clear();
+        _searchQuery = '';
+      }
+    });
+  }
+
+  void _clearSearch() {
+    HapticFeedback.selectionClick();
+    _searchController.clear();
+    setState(() => _searchQuery = '');
   }
 
   void _enterSelectionMode([String? initialPath]) {
@@ -569,6 +629,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
       return;
     }
     if (result == true) {
+      for (final f in _photos) {
+        if (!StorageService.isVideoFile(f)) {
+          try {
+            await FileImage(f).evict();
+          } catch (_) {}
+        }
+      }
+      if (!mounted) return;
+      setState(() => _gridImageRevision++);
       await _loadPhotos(showSpinner: false);
     }
   }
@@ -607,6 +676,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       _buildHeader(c, padding, filtered.isNotEmpty),
+                      _buildSearchDrawer(c, padding),
                       _buildSegmentedControl(c, padding),
                       _buildFilterChips(c, padding, settings),
                     ],
@@ -696,6 +766,23 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 ),
               ),
             ),
+            if (!_isSelectionMode)
+              SizedBox(
+                width: 38,
+                height: 38,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: _toggleSearch,
+                  tooltip: _isSearchOpen ? 'Đóng tìm kiếm' : 'Tìm kiếm',
+                  icon: Icon(
+                    _isSearchOpen ? Icons.close_rounded : Icons.search_rounded,
+                    color: _isSearchOpen || _searchQuery.isNotEmpty
+                        ? c.skyDeep
+                        : c.ink,
+                    size: 20,
+                  ),
+                ),
+              ),
             TextButton(
               onPressed: _isSelectionMode
                   ? _exitSelectionMode
@@ -703,8 +790,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
               style: TextButton.styleFrom(
                 foregroundColor: c.skyDeep,
                 disabledForegroundColor: c.muted,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                minimumSize: const Size(52, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(44, 40),
               ),
               child: Text(
                 _isSelectionMode ? 'Hủy' : 'Chọn',
@@ -720,6 +807,76 @@ class _GalleryScreenState extends State<GalleryScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSearchDrawer(FulookColors c, EdgeInsets padding) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: !_isSearchOpen
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: EdgeInsets.fromLTRB(
+                padding.left + 16,
+                2,
+                padding.right + 16,
+                8,
+              ),
+              child: TextField(
+                controller: _searchController,
+                focusNode: _searchFocusNode,
+                onChanged: (val) {
+                  setState(() {
+                    _searchQuery = val;
+                    _selectedMapPinPath = null;
+                    _selectedClusterIndex = 0;
+                  });
+                },
+                textInputAction: TextInputAction.search,
+                style: TextStyle(
+                  color: c.ink,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Tìm địa chỉ, ghi chú, dự án, ngày...',
+                  hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                  filled: true,
+                  fillColor: c.bgElevated,
+                  isDense: true,
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    color: c.muted,
+                    size: 18,
+                  ),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          onPressed: _clearSearch,
+                          padding: EdgeInsets.zero,
+                          icon: Icon(
+                            Icons.cancel_rounded,
+                            color: c.muted,
+                            size: 17,
+                          ),
+                        )
+                      : null,
+                  suffixIconConstraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
+                ),
+              ),
+            ),
     );
   }
 
@@ -916,7 +1073,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
           });
         }
       },
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: selected ? c.skyDeep : c.bgCard,
@@ -1013,6 +1172,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
           else ...[
             Image.file(
               file,
+              key: ValueKey('grid_${file.path}_$_gridImageRevision'),
               fit: BoxFit.cover,
               cacheWidth: 320,
               errorBuilder: (_, _, _) => Container(
@@ -1267,11 +1427,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
       }
     }
 
-    _GeotaggedMediaItem? selectedPin;
+    final clusters = _clusterGeotaggedItems(geotagged);
+    _MapCluster? selectedCluster;
     if (_selectedMapPinPath != null) {
-      for (final item in geotagged) {
-        if (item.file.path == _selectedMapPinPath) {
-          selectedPin = item;
+      for (final cluster in clusters) {
+        if (cluster.items.any((it) => it.file.path == _selectedMapPinPath)) {
+          selectedCluster = cluster;
           break;
         }
       }
@@ -1283,14 +1444,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
         final mapHeight = math.max(1.0, constraints.maxHeight);
         final bounds = _MapGeoBounds.fromItems(geotagged);
         final projected =
-            _projectPins(geotagged, bounds, Size(mapWidth, mapHeight));
+            _projectClusters(clusters, bounds, Size(mapWidth, mapHeight));
 
-        final sortedPins = List<_ProjectedPin>.from(projected);
-        if (selectedPin != null) {
-          final selPath = selectedPin.file.path;
+        final sortedPins = List<_ProjectedClusterPin>.from(projected);
+        if (selectedCluster != null) {
+          final selId = selectedCluster.id;
           sortedPins.sort((a, b) {
-            final aSel = a.item.file.path == selPath ? 1 : 0;
-            final bSel = b.item.file.path == selPath ? 1 : 0;
+            final aSel = a.cluster.id == selId ? 1 : 0;
+            final bSel = b.cluster.id == selId ? 1 : 0;
             return aSel.compareTo(bSel);
           });
         }
@@ -1301,7 +1462,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
             GestureDetector(
               onTap: () {
                 if (_selectedMapPinPath != null) {
-                  setState(() => _selectedMapPinPath = null);
+                  setState(() {
+                    _selectedMapPinPath = null;
+                    _selectedClusterIndex = 0;
+                  });
                 }
               },
               child: InteractiveViewer(
@@ -1335,8 +1499,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                               c: c,
                               projected: p,
                               invScale: pinInvScale,
-                              isSelected:
-                                  selectedPin?.file.path == p.item.file.path,
+                              isSelected: selectedCluster?.id == p.cluster.id,
                             ),
                         ],
                       );
@@ -1377,6 +1540,46 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                       ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // Top-right Fit-all & GPS refresh controls
+            Positioned(
+              top: 12,
+              right: padding.right + 12,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: c.bgCard.withValues(alpha: 0.94),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: c.hairline, width: 1),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _mapActionIconBtn(
+                      c: c,
+                      icon: Icons.fit_screen_rounded,
+                      tooltip: 'Thu gọn toàn bộ điểm',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _mapTransformController.value = Matrix4.identity();
+                      },
+                    ),
+                    Container(
+                      width: 1,
+                      height: 16,
+                      color: c.hairline,
+                    ),
+                    _mapActionIconBtn(
+                      c: c,
+                      icon: Icons.my_location_rounded,
+                      tooltip: 'Làm mới GPS',
+                      isLoading: _isRefreshingMap,
+                      onTap: _refreshMapGps,
                     ),
                   ],
                 ),
@@ -1424,14 +1627,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 ),
               ),
 
-            if (selectedPin != null)
+            if (selectedCluster != null)
               Positioned(
                 left: padding.left + 12,
                 right: padding.right + 12,
                 bottom: padding.bottom + 12,
                 child: _buildMapCalloutCard(
                   c: c,
-                  item: selectedPin,
+                  cluster: selectedCluster,
                   filtered: filtered,
                   coordFormat: settings.coordinateFormat,
                 ),
@@ -1442,12 +1645,101 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
   }
 
-  List<_ProjectedPin> _projectPins(
-    List<_GeotaggedMediaItem> items,
+  Widget _mapActionIconBtn({
+    required FulookColors c,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    bool isLoading = false,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: isLoading ? null : onTap,
+        child: SizedBox(
+          width: 30,
+          height: 28,
+          child: Center(
+            child: isLoading
+                ? SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: c.skyDeep,
+                    ),
+                  )
+                : Icon(icon, size: 16, color: c.ink),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _refreshMapGps() async {
+    if (_isRefreshingMap) return;
+    HapticFeedback.selectionClick();
+    setState(() => _isRefreshingMap = true);
+    try {
+      await Future.wait([
+        LocationService.instance.refreshLocationNow(),
+        _loadPhotos(showSpinner: false),
+      ]);
+      if (mounted) {
+        _mapTransformController.value = Matrix4.identity();
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isRefreshingMap = false);
+    }
+  }
+
+  List<_MapCluster> _clusterGeotaggedItems(List<_GeotaggedMediaItem> items) {
+    if (items.isEmpty) return const [];
+    final clusters = <List<_GeotaggedMediaItem>>[];
+    const double clusterThresholdMeters = 25.0;
+
+    for (final item in items) {
+      final lat = item.metadata.latitude!;
+      final lng = item.metadata.longitude!;
+      bool merged = false;
+      for (final group in clusters) {
+        final anchor = group.first.metadata;
+        final dist = Geolocator.distanceBetween(
+          anchor.latitude!,
+          anchor.longitude!,
+          lat,
+          lng,
+        );
+        if (dist <= clusterThresholdMeters) {
+          group.add(item);
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) {
+        clusters.add([item]);
+      }
+    }
+
+    return [
+      for (final group in clusters)
+        _MapCluster(
+          id: group.first.file.path,
+          latitude: group.first.metadata.latitude!,
+          longitude: group.first.metadata.longitude!,
+          items: List<_GeotaggedMediaItem>.unmodifiable(group),
+        ),
+    ];
+  }
+
+  List<_ProjectedClusterPin> _projectClusters(
+    List<_MapCluster> clusters,
     _MapGeoBounds bounds,
     Size canvasSize,
   ) {
-    if (items.isEmpty) return const [];
+    if (clusters.isEmpty) return const [];
     final padLeft = math.min(48.0, canvasSize.width * 0.14);
     final padRight = math.min(48.0, canvasSize.width * 0.14);
     final padTop = math.min(72.0, canvasSize.height * 0.22);
@@ -1462,11 +1754,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
     final maxClampY = math.max(minClampY, canvasSize.height - padBottom * 0.5);
     const double minPinDistSq = 28.0 * 28.0;
 
-    final result = <_ProjectedPin>[];
-    for (int i = 0; i < items.length; i++) {
-      final item = items[i];
-      final lat = item.metadata.latitude!;
-      final lng = item.metadata.longitude!;
+    final result = <_ProjectedClusterPin>[];
+    for (final cluster in clusters) {
+      final lat = cluster.latitude;
+      final lng = cluster.longitude;
 
       final normX = ((lng - bounds.minLng) / bounds.lngSpan).clamp(0.0, 1.0);
       final normY =
@@ -1496,23 +1787,26 @@ class _GalleryScreenState extends State<GalleryScreen> {
         }
       }
 
-      result.add(_ProjectedPin(item: item, position: Offset(px, py)));
+      result.add(_ProjectedClusterPin(cluster: cluster, position: Offset(px, py)));
     }
     return result;
   }
 
   Widget _buildMapPin({
     required FulookColors c,
-    required _ProjectedPin projected,
+    required _ProjectedClusterPin projected,
     required double invScale,
     required bool isSelected,
   }) {
-    final item = projected.item;
-    final label = _shortLocationLabel(item.metadata, item.metadata.timestamp);
+    final cluster = projected.cluster;
+    final item = cluster.items.first;
+    final count = cluster.items.length;
+    final baseLabel = _shortLocationLabel(item.metadata, item.metadata.timestamp);
+    final label = count > 1 ? '$baseLabel ($count)' : baseLabel;
     final pinHalo = isSelected ? 34.0 : 28.0;
-    const double anchorW = 108.0;
-    const double anchorH = 60.0;
-    const double dotCenterY = 43.0;
+    const double anchorW = 122.0;
+    const double anchorH = 62.0;
+    const double dotCenterY = 44.0;
 
     return Positioned(
       left: projected.position.dx - (anchorW / 2),
@@ -1530,10 +1824,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
               behavior: HitTestBehavior.opaque,
               onTap: () {
                 HapticFeedback.selectionClick();
-                setState(() => _selectedMapPinPath = item.file.path);
+                setState(() {
+                  _selectedMapPinPath = item.file.path;
+                  _selectedClusterIndex = 0;
+                });
               },
               child: Container(
-                constraints: const BoxConstraints(maxWidth: 106),
+                constraints: const BoxConstraints(maxWidth: 120),
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
                   color: isSelected ? c.skyDeep : c.bgCard,
@@ -1560,10 +1857,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
               behavior: HitTestBehavior.opaque,
               onTap: () {
                 HapticFeedback.selectionClick();
-                setState(() => _selectedMapPinPath = item.file.path);
+                setState(() {
+                  _selectedMapPinPath = item.file.path;
+                  _selectedClusterIndex = 0;
+                });
               },
               child: SizedBox(
-                width: 34,
+                width: 36,
                 height: 34,
                 child: Center(
                   child: Container(
@@ -1574,15 +1874,43 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       color: c.sky.withValues(alpha: isSelected ? 0.32 : 0.22),
                     ),
                     child: Center(
-                      child: Container(
-                        width: isSelected ? 16 : 13,
-                        height: isSelected ? 16 : 13,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: c.skyDeep,
-                          border: Border.all(color: Colors.white, width: 2.2),
-                        ),
-                      ),
+                      child: count > 1
+                          ? Container(
+                              constraints: const BoxConstraints(
+                                minWidth: 20,
+                                minHeight: 20,
+                              ),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 5),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                color: c.skyDeep,
+                                border:
+                                    Border.all(color: Colors.white, width: 2),
+                              ),
+                              child: Center(
+                                widthFactor: 1,
+                                heightFactor: 1,
+                                child: Text(
+                                  '$count',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Container(
+                              width: isSelected ? 16 : 13,
+                              height: isSelected ? 16 : 13,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: c.skyDeep,
+                                border: Border.all(
+                                    color: Colors.white, width: 2.2),
+                              ),
+                            ),
                     ),
                   ),
                 ),
@@ -1596,10 +1924,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   Widget _buildMapCalloutCard({
     required FulookColors c,
-    required _GeotaggedMediaItem item,
+    required _MapCluster cluster,
     required List<File> filtered,
     required CoordinateFormat coordFormat,
   }) {
+    final safeIdx = _selectedClusterIndex.clamp(0, cluster.items.length - 1);
+    final item = cluster.items[safeIdx];
     final meta = item.metadata;
     final addr = (meta.address != null && meta.address!.trim().isNotEmpty)
         ? meta.address!.trim()
@@ -1618,91 +1948,161 @@ class _GalleryScreenState extends State<GalleryScreen> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: c.hairline, width: 1),
       ),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: SizedBox(
-              width: 52,
-              height: 52,
-              child: item.isVideo
-                  ? Container(
-                      color: const Color(0xFF0F172A),
-                      child: const Icon(
-                        Icons.play_circle_filled_rounded,
-                        color: Color(0xFF38BDF8),
-                        size: 26,
-                      ),
-                    )
-                  : Image.file(
-                      item.file,
-                      width: 52,
-                      height: 52,
-                      fit: BoxFit.cover,
-                      cacheWidth: 160,
-                      errorBuilder: (_, _, _) => Container(
-                        color: c.bgControl,
-                        child: Icon(Icons.broken_image_outlined,
-                            color: c.muted, size: 20),
+          if (cluster.items.length > 1) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: c.skyTint,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      'Nhóm ${cluster.items.length} mục',
+                      style: TextStyle(
+                        color: c.skyText,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  addr,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: c.ink,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  tsStr,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.ink2, fontSize: 11.5),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  coordStr,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: c.skyText,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: 'monospace',
+                  const Spacer(),
+                  GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _selectedClusterIndex =
+                            (safeIdx - 1 + cluster.items.length) %
+                                cluster.items.length;
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.chevron_left_rounded,
+                          size: 18, color: c.ink),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          ElevatedButton(
-            onPressed: () => _openViewer(filtered, item.filteredIndex),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: c.skyDeep,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-              minimumSize: const Size(50, 36),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+                  Text(
+                    '${safeIdx + 1}/${cluster.items.length}',
+                    style: TextStyle(
+                      color: c.ink2,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _selectedClusterIndex =
+                            (safeIdx + 1) % cluster.items.length;
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.chevron_right_rounded,
+                          size: 18, color: c.ink),
+                    ),
+                  ),
+                ],
               ),
             ),
-            child: const Text(
-              'Xem',
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-            ),
+          ],
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  width: 52,
+                  height: 52,
+                  child: item.isVideo
+                      ? Container(
+                          color: const Color(0xFF0F172A),
+                          child: const Icon(
+                            Icons.play_circle_filled_rounded,
+                            color: Color(0xFF38BDF8),
+                            size: 26,
+                          ),
+                        )
+                      : Image.file(
+                          item.file,
+                          width: 52,
+                          height: 52,
+                          fit: BoxFit.cover,
+                          cacheWidth: 160,
+                          errorBuilder: (_, _, _) => Container(
+                            color: c.bgControl,
+                            child: Icon(Icons.broken_image_outlined,
+                                color: c.muted, size: 20),
+                          ),
+                        ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      addr,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      tsStr,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.ink2, fontSize: 11.5),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      coordStr,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.skyText,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton(
+                onPressed: () => _openViewer(filtered, item.filteredIndex),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: c.skyDeep,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  minimumSize: const Size(50, 36),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                child: const Text(
+                  'Xem',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1710,26 +2110,31 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   Widget _buildEmptyState(FulookColors c, bool isLandscape) {
+    final hasSearch = _searchQuery.trim().isNotEmpty;
     final String emptyTitle;
     final bool isFilteredEmpty =
-        _photos.isNotEmpty && _activeFilter != GalleryFilter.all;
+        _photos.isNotEmpty && (_activeFilter != GalleryFilter.all || hasSearch);
 
-    switch (_activeFilter) {
-      case GalleryFilter.all:
-        emptyTitle = 'Chưa có ảnh hay video nào';
-        break;
-      case GalleryFilter.project:
-        emptyTitle = 'Chưa có ảnh thuộc dự án này';
-        break;
-      case GalleryFilter.today:
-        emptyTitle = 'Chưa có ảnh chụp hôm nay';
-        break;
-      case GalleryFilter.noted:
-        emptyTitle = 'Chưa có ảnh kèm ghi chú';
-        break;
-      case GalleryFilter.videos:
-        emptyTitle = 'Chưa có video nào';
-        break;
+    if (hasSearch) {
+      emptyTitle = 'Không tìm thấy kết quả phù hợp';
+    } else {
+      switch (_activeFilter) {
+        case GalleryFilter.all:
+          emptyTitle = 'Chưa có ảnh hay video nào';
+          break;
+        case GalleryFilter.project:
+          emptyTitle = 'Chưa có ảnh thuộc dự án này';
+          break;
+        case GalleryFilter.today:
+          emptyTitle = 'Chưa có ảnh chụp hôm nay';
+          break;
+        case GalleryFilter.noted:
+          emptyTitle = 'Chưa có ảnh kèm ghi chú';
+          break;
+        case GalleryFilter.videos:
+          emptyTitle = 'Chưa có video nào';
+          break;
+      }
     }
 
     return LayoutBuilder(
@@ -1767,7 +2172,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       OutlinedButton(
                         onPressed: () {
                           HapticFeedback.selectionClick();
-                          setState(() => _activeFilter = GalleryFilter.all);
+                          setState(() {
+                            _activeFilter = GalleryFilter.all;
+                            _searchController.clear();
+                            _searchQuery = '';
+                          });
                         },
                         style: OutlinedButton.styleFrom(
                           foregroundColor: c.skyDeep,
@@ -1780,9 +2189,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        child: const Text(
-                          'Xem tất cả',
-                          style: TextStyle(
+                        child: Text(
+                          hasSearch ? 'Xóa tìm kiếm' : 'Xem tất cả',
+                          style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1837,11 +2246,25 @@ class _GeotaggedMediaItem {
   });
 }
 
-class _ProjectedPin {
-  final _GeotaggedMediaItem item;
+class _MapCluster {
+  final String id;
+  final double latitude;
+  final double longitude;
+  final List<_GeotaggedMediaItem> items;
+
+  const _MapCluster({
+    required this.id,
+    required this.latitude,
+    required this.longitude,
+    required this.items,
+  });
+}
+
+class _ProjectedClusterPin {
+  final _MapCluster cluster;
   final Offset position;
 
-  const _ProjectedPin({required this.item, required this.position});
+  const _ProjectedClusterPin({required this.cluster, required this.position});
 }
 
 class _MapGeoBounds {
@@ -2011,7 +2434,7 @@ class _CoordinateGridMapPainter extends CustomPainter {
 
     final barRight = w - 12.0;
     final barLeft = barRight - barPx;
-    final barY = 24.0;
+    final barY = 58.0;
     final scalePaint = Paint()
       ..color = isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)
       ..strokeWidth = 1.4;
@@ -2196,11 +2619,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   late List<File> _photos;
 
   bool _hasMutated = false;
+  bool _isRotating = false;
   bool _isPhotoZoomed = false;
   bool _showExifDrawer = false;
   bool _showNoteDrawer = false;
   bool _isSavingNote = false;
   bool _videoControlsVisible = true;
+  final Map<String, int> _photoRevisionMap = {};
 
   final ValueNotifier<int> _pauseSignal = ValueNotifier<int>(0);
   final TextEditingController _noteController = TextEditingController();
@@ -2395,6 +2820,44 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     );
   }
 
+  Future<void> _rotateCurrentPhoto() async {
+    if (_photos.isEmpty || _isRotating) return;
+    final currentFile = _photos[_currentIndex];
+    if (StorageService.isVideoFile(currentFile) || kIsWeb) return;
+
+    HapticFeedback.mediumImpact();
+    setState(() => _isRotating = true);
+    try {
+      final rotated = await StorageService.instance.rotatePhoto90(currentFile);
+      final targetFile = rotated ?? currentFile;
+      try {
+        await FileImage(currentFile).evict();
+      } catch (_) {}
+      if (targetFile.path != currentFile.path) {
+        try {
+          await FileImage(targetFile).evict();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _photos[_currentIndex] = targetFile;
+        _photoRevisionMap[targetFile.path] =
+            (_photoRevisionMap[targetFile.path] ?? 0) + 1;
+        _integrityMap.remove(targetFile.path);
+        _fileSizeMap.remove(targetFile.path);
+        _hasMutated = true;
+        _isRotating = false;
+      });
+      await _loadPageDetails(targetFile);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isRotating = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể xoay ảnh: $e')),
+      );
+    }
+  }
+
   Future<void> _shareCurrentMedia() async {
     HapticFeedback.lightImpact();
     if (_photos.isEmpty) return;
@@ -2586,15 +3049,30 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            if (_photos.length > 1)
-                              Text(
-                                '${_currentIndex + 1} / ${_photos.length}',
-                                style: TextStyle(
-                                  color: c.muted,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w500,
+                            if (_photos.length > 1) ...[
+                              const SizedBox(height: 2),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.bgControl,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  '${_currentIndex + 1} / ${_photos.length}',
+                                  style: TextStyle(
+                                    color: c.ink2,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
                                 ),
                               ),
+                            ],
                           ],
                         ),
                       ),
@@ -2698,6 +3176,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                     return _ZoomablePhotoPage(
                       key: ValueKey('photo_${mediaFile.path}'),
                       photoFile: mediaFile,
+                      revision: _photoRevisionMap[mediaFile.path] ?? 0,
                       isActive: index == _currentIndex,
                       onTap: () {
                         if (_showNoteDrawer) {
@@ -2737,6 +3216,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
             if (mediaQuery.viewInsets.bottom <= 80)
               _buildBottomActionBar(
                 c: c,
+                isVideo: currentIsVideo,
                 isLandscape: isLandscape,
                 padding: padding,
               ),
@@ -3106,6 +3586,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
 
   Widget _buildBottomActionBar({
     required FulookColors c,
+    required bool isVideo,
     required bool isLandscape,
     required EdgeInsets padding,
   }) {
@@ -3113,8 +3594,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     return Container(
       padding: EdgeInsets.only(
         bottom: padding.bottom,
-        left: padding.left + 6,
-        right: padding.right + 6,
+        left: padding.left + 4,
+        right: padding.right + 4,
       ),
       decoration: BoxDecoration(
         color: c.bgChrome,
@@ -3152,6 +3633,15 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
               compact: isLandscape,
               onTap: _toggleNoteDrawer,
             ),
+            if (!isVideo)
+              _buildBottomAction(
+                icon: Icons.rotate_90_degrees_cw_rounded,
+                label: 'Xoay 90°',
+                tooltip: 'Xoay ảnh 90°',
+                color: _isRotating ? c.muted : c.ink,
+                compact: isLandscape,
+                onTap: _rotateCurrentPhoto,
+              ),
             _buildBottomAction(
               icon: Icons.ios_share_rounded,
               label: 'Chia sẻ',
@@ -3193,7 +3683,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
           child: Center(
             child: Container(
               padding: EdgeInsets.symmetric(
-                horizontal: compact ? 8 : 6,
+                horizontal: compact ? 6 : 3,
                 vertical: compact ? 5 : 4,
               ),
               decoration: isActive && activeTint != null
@@ -3207,17 +3697,19 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                   : Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(icon, color: color, size: 21),
+                        Icon(icon, color: color, size: 20),
                         const SizedBox(height: 2),
-                        Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: color,
-                            fontSize: 10.5,
-                            fontWeight:
-                                isActive ? FontWeight.w700 : FontWeight.w500,
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: color,
+                              fontSize: 10,
+                              fontWeight:
+                                  isActive ? FontWeight.w700 : FontWeight.w500,
+                            ),
                           ),
                         ),
                       ],
@@ -3232,6 +3724,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
 
 class _ZoomablePhotoPage extends StatefulWidget {
   final File photoFile;
+  final int revision;
   final bool isActive;
   final VoidCallback onTap;
   final ValueChanged<bool> onZoomChanged;
@@ -3239,6 +3732,7 @@ class _ZoomablePhotoPage extends StatefulWidget {
   const _ZoomablePhotoPage({
     super.key,
     required this.photoFile,
+    this.revision = 0,
     required this.isActive,
     required this.onTap,
     required this.onZoomChanged,
@@ -3346,6 +3840,7 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage>
                 tag: 'gallery_photo_${widget.photoFile.path}',
                 child: Image.file(
                   widget.photoFile,
+                  key: ValueKey('img_${widget.photoFile.path}_${widget.revision}'),
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) => Center(
                     child: Column(
@@ -3408,11 +3903,17 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
   String _errorMessage = '';
   bool _localShowControls = true;
   bool _isMuted = false;
+  double _playbackSpeed = 1.0;
   bool _isScrubbing = false;
   double _scrubMs = 0.0;
   bool _wasEnded = false;
   Timer? _hideControlsTimer;
+  Timer? _skipFeedbackTimer;
+  String? _skipFeedbackLabel;
+  TapDownDetails? _videoDoubleTapDetails;
   int _loadGeneration = 0;
+
+  static const List<double> _speedOptions = [0.5, 1.0, 1.5, 2.0];
 
   bool get _controlsVisible => widget.showControls ?? _localShowControls;
 
@@ -3490,6 +3991,8 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
         _isScrubbing = false;
         _scrubMs = 0.0;
         _wasEnded = false;
+        _playbackSpeed = 1.0;
+        _skipFeedbackLabel = null;
       });
     }
 
@@ -3532,6 +4035,9 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
       }
 
       if (_isMuted) await controller.setVolume(0.0);
+      if (_playbackSpeed != 1.0) {
+        await controller.setPlaybackSpeed(_playbackSpeed);
+      }
 
       controller.addListener(_onVideoTick);
       setState(() {
@@ -3669,6 +4175,50 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
     if (c.value.isPlaying) _startHideControlsTimer();
   }
 
+  Future<void> _cyclePlaybackSpeed() async {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    HapticFeedback.selectionClick();
+    final idx = _speedOptions.indexOf(_playbackSpeed);
+    final next = _speedOptions[(idx + 1) % _speedOptions.length];
+    try {
+      await c.setPlaybackSpeed(next);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _playbackSpeed = next);
+    if (c.value.isPlaying) _startHideControlsTimer();
+  }
+
+  String _formatSpeedLabel(double speed) {
+    if (speed == 0.5) return '0.5×';
+    if (speed == 1.5) return '1.5×';
+    if (speed == 2.0) return '2×';
+    return '1×';
+  }
+
+  Future<void> _skipBy(Duration delta) async {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    HapticFeedback.selectionClick();
+    final total = c.value.duration;
+    final current = c.value.position;
+    final rawMs = current.inMilliseconds + delta.inMilliseconds;
+    final clampedMs = total.inMilliseconds > 0
+        ? rawMs.clamp(0, total.inMilliseconds)
+        : math.max(0, rawMs);
+    await c.seekTo(Duration(milliseconds: clampedMs));
+    _wasEnded = false;
+    _skipFeedbackTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _skipFeedbackLabel = delta.isNegative ? '-5s' : '+5s';
+    });
+    _skipFeedbackTimer = Timer(const Duration(milliseconds: 550), () {
+      if (mounted) setState(() => _skipFeedbackLabel = null);
+    });
+    if (c.value.isPlaying) _startHideControlsTimer();
+  }
+
   Future<void> _openInSystemGallery() async {
     try {
       await Gal.open();
@@ -3686,6 +4236,7 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
     _loadGeneration++;
     widget.pauseSignal?.removeListener(_handleExternalPause);
     _hideControlsTimer?.cancel();
+    _skipFeedbackTimer?.cancel();
     _controller?.removeListener(_onVideoTick);
     _controller?.dispose();
     _controller = null;
@@ -3792,126 +4343,225 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
         MediaQuery.sizeOf(context).width > MediaQuery.sizeOf(context).height;
     final showCenterButton = _controlsVisible || !isPlaying;
 
-    return GestureDetector(
-      onTap: _toggleControls,
-      behavior: HitTestBehavior.opaque,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Center(
-            child: AspectRatio(
-              aspectRatio: aspectRatio,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  VideoPlayer(controller),
-                  _buildRecordedWatermarkOverlay(),
-                ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return GestureDetector(
+          onTap: _toggleControls,
+          onDoubleTapDown: (details) => _videoDoubleTapDetails = details,
+          onDoubleTap: () {
+            final localX = _videoDoubleTapDetails?.localPosition.dx;
+            if (localX == null || constraints.maxWidth <= 0) return;
+            final isLeft = localX < constraints.maxWidth * 0.5;
+            _skipBy(Duration(seconds: isLeft ? -5 : 5));
+          },
+          behavior: HitTestBehavior.opaque,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Center(
+                child: AspectRatio(
+                  aspectRatio: aspectRatio,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      VideoPlayer(controller),
+                      _buildRecordedWatermarkOverlay(),
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ),
-          AnimatedOpacity(
-            opacity: showCenterButton ? 1.0 : 0.0,
-            duration: const Duration(milliseconds: 140),
-            child: IgnorePointer(
-              ignoring: !showCenterButton,
-              child: Center(
-                child: GestureDetector(
-                  onTap: _togglePlayPause,
-                  child: Container(
-                    width: isLandscape ? 52 : 60,
-                    height: isLandscape ? 52 : 60,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.black.withValues(alpha: 0.56),
-                      border: Border.all(color: Colors.white24, width: 1.5),
+              if (_skipFeedbackLabel != null)
+                IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.white24),
+                      ),
+                      child: Text(
+                        _skipFeedbackLabel!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
                     ),
-                    child: Icon(
-                      isEnded
-                          ? Icons.replay_rounded
-                          : (isPlaying
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded),
-                      color: Colors.white,
-                      size: isLandscape ? 28 : 34,
+                  ),
+                ),
+              AnimatedOpacity(
+                opacity: showCenterButton ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 140),
+                child: IgnorePointer(
+                  ignoring: !showCenterButton,
+                  child: Center(
+                    child: GestureDetector(
+                      onTap: _togglePlayPause,
+                      child: Container(
+                        width: isLandscape ? 52 : 60,
+                        height: isLandscape ? 52 : 60,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.black.withValues(alpha: 0.56),
+                          border: Border.all(color: Colors.white24, width: 1.5),
+                        ),
+                        child: Icon(
+                          isEnded
+                              ? Icons.replay_rounded
+                              : (isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded),
+                          color: Colors.white,
+                          size: isLandscape ? 28 : 34,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-          AnimatedPositioned(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOut,
-            bottom: _controlsVisible ? widget.bottomInset : -130,
-            left: padding.left + 12,
-            right: padding.right + 12,
-            child: IgnorePointer(
-              ignoring: !_controlsVisible,
-              child: Container(
-                padding: EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: isLandscape ? 5 : 8,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.76),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.white12, width: 0.8),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        GestureDetector(
-                          onTap: _togglePlayPause,
-                          behavior: HitTestBehavior.opaque,
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              isEnded
-                                  ? Icons.replay_rounded
-                                  : (isPlaying
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded),
-                              color: Colors.white,
-                              size: 22,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '${_formatVideoDuration(position)} / ${_formatVideoDuration(duration)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              fontFamily: 'monospace',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: _toggleMute,
-                          behavior: HitTestBehavior.opaque,
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              _isMuted
-                                  ? Icons.volume_off_rounded
-                                  : Icons.volume_up_rounded,
-                              color: _isMuted
-                                  ? const Color(0xFF94A3B8)
-                                  : Colors.white,
-                              size: 20,
-                            ),
-                          ),
-                        ),
-                      ],
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOut,
+                bottom: _controlsVisible ? widget.bottomInset : -130,
+                left: padding.left + 12,
+                right: padding.right + 12,
+                child: IgnorePointer(
+                  ignoring: !_controlsVisible,
+                  child: Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: isLandscape ? 5 : 8,
                     ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.76),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.white12, width: 0.8),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            GestureDetector(
+                              onTap: _togglePlayPause,
+                              behavior: HitTestBehavior.opaque,
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  isEnded
+                                      ? Icons.replay_rounded
+                                      : (isPlaying
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded),
+                                  color: Colors.white,
+                                  size: 21,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            GestureDetector(
+                              onTap: () => _skipBy(const Duration(seconds: -5)),
+                              behavior: HitTestBehavior.opaque,
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 3,
+                                  vertical: 2,
+                                ),
+                                child: Icon(
+                                  Icons.replay_5_rounded,
+                                  color: Colors.white70,
+                                  size: 19,
+                                ),
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => _skipBy(const Duration(seconds: 5)),
+                              behavior: HitTestBehavior.opaque,
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 3,
+                                  vertical: 2,
+                                ),
+                                child: Icon(
+                                  Icons.forward_5_rounded,
+                                  color: Colors.white70,
+                                  size: 19,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '${_formatVideoDuration(position)} / ${_formatVideoDuration(duration)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              onTap: _cyclePlaybackSpeed,
+                              behavior: HitTestBehavior.opaque,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _playbackSpeed != 1.0
+                                      ? c.skyDeep.withValues(alpha: 0.35)
+                                      : Colors.white12,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: _playbackSpeed != 1.0
+                                        ? c.sky
+                                        : Colors.white24,
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Text(
+                                  _formatSpeedLabel(_playbackSpeed),
+                                  style: TextStyle(
+                                    color: _playbackSpeed != 1.0
+                                        ? c.sky
+                                        : Colors.white,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    fontFamily: 'monospace',
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              onTap: _toggleMute,
+                              behavior: HitTestBehavior.opaque,
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  _isMuted
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  color: _isMuted
+                                      ? const Color(0xFF94A3B8)
+                                      : Colors.white,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                     SliderTheme(
                       data: SliderTheme.of(context).copyWith(
                         trackHeight: 3.0,
@@ -3967,6 +4617,8 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
           ),
         ],
       ),
+    );
+      },
     );
   }
 

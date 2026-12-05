@@ -9,6 +9,11 @@ import 'package:fulook/screens/settings_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 
+/// Root route observer so [CameraScreen] pauses hardware/volume listeners
+/// immediately whenever any route covers it.
+final RouteObserver<ModalRoute<void>> fulookRouteObserver =
+    RouteObserver<ModalRoute<void>>();
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -93,6 +98,7 @@ class _FulookAppState extends State<FulookApp> {
       darkTheme: _themeData,
       home: const CameraScreen(),
       routes: _routes,
+      navigatorObservers: [fulookRouteObserver],
     );
   }
 }

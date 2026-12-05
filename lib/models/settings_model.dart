@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:camera/camera.dart' show ResolutionPreset;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../theme/fulook_theme.dart';
@@ -114,6 +115,46 @@ enum WatermarkShadowStyle {
   }
 }
 
+/// Supported video recording resolution presets.
+enum VideoQualityPreset {
+  hd720,
+  fhd1080,
+  uhd4k;
+
+  String get displayName {
+    switch (this) {
+      case VideoQualityPreset.hd720:
+        return '720p';
+      case VideoQualityPreset.fhd1080:
+        return '1080p';
+      case VideoQualityPreset.uhd4k:
+        return '4K';
+    }
+  }
+
+  int get heightPx {
+    switch (this) {
+      case VideoQualityPreset.hd720:
+        return 720;
+      case VideoQualityPreset.fhd1080:
+        return 1080;
+      case VideoQualityPreset.uhd4k:
+        return 2160;
+    }
+  }
+
+  ResolutionPreset get resolutionPreset {
+    switch (this) {
+      case VideoQualityPreset.hd720:
+        return ResolutionPreset.high;
+      case VideoQualityPreset.fhd1080:
+        return ResolutionPreset.veryHigh;
+      case VideoQualityPreset.uhd4k:
+        return ResolutionPreset.ultraHigh;
+    }
+  }
+}
+
 /// Persisted user theme, watermark, and camera preferences.
 @immutable
 class SettingsModel {
@@ -169,6 +210,11 @@ class SettingsModel {
   final bool saveOriginal;
   final bool shutterSound;
   final bool offlineMode;
+  final bool volumeKeyShutter;
+  final bool mirrorFrontCamera;
+  final VideoQualityPreset videoQuality;
+  final bool useCustomAddress;
+  final String customAddress;
 
   const SettingsModel({
     this.showWatermark = true,
@@ -206,10 +252,22 @@ class SettingsModel {
     this.saveOriginal = true,
     this.shutterSound = true,
     this.offlineMode = true,
+    this.volumeKeyShutter = true,
+    this.mirrorFrontCamera = true,
+    this.videoQuality = VideoQualityPreset.fhd1080,
+    this.useCustomAddress = false,
+    this.customAddress = '',
   });
 
   String get watermarkStyleDisplayName =>
       watermarkStyleNames[watermarkStyle.clamp(0, watermarkStyleNames.length - 1)];
+
+  /// Returns user-specified custom address when enabled and non-empty,
+  /// otherwise falls back to [gpsAddress].
+  String effectiveAddress(String? gpsAddress) =>
+      (useCustomAddress && customAddress.trim().isNotEmpty)
+          ? customAddress.trim()
+          : (gpsAddress ?? '');
 
   static const String _keyShowWatermark = 'fulook_show_watermark';
   static const String _keyShowAppName = 'fulook_show_app_name';
@@ -246,6 +304,11 @@ class SettingsModel {
   static const String _keySaveOriginal = 'fulook_save_original';
   static const String _keyShutterSound = 'fulook_shutter_sound';
   static const String _keyOfflineMode = 'fulook_offline_mode';
+  static const String _keyVolumeKeyShutter = 'fulook_volume_key_shutter';
+  static const String _keyMirrorFrontCamera = 'fulook_mirror_front_camera';
+  static const String _keyVideoQuality = 'fulook_video_quality';
+  static const String _keyUseCustomAddress = 'fulook_use_custom_address';
+  static const String _keyCustomAddress = 'fulook_custom_address';
 
   static double _clampFiniteDouble(
     double? value,
@@ -293,6 +356,11 @@ class SettingsModel {
     bool? saveOriginal,
     bool? shutterSound,
     bool? offlineMode,
+    bool? volumeKeyShutter,
+    bool? mirrorFrontCamera,
+    VideoQualityPreset? videoQuality,
+    bool? useCustomAddress,
+    String? customAddress,
   }) {
     return SettingsModel(
       showWatermark: showWatermark ?? this.showWatermark,
@@ -340,6 +408,11 @@ class SettingsModel {
       saveOriginal: saveOriginal ?? this.saveOriginal,
       shutterSound: shutterSound ?? this.shutterSound,
       offlineMode: offlineMode ?? this.offlineMode,
+      volumeKeyShutter: volumeKeyShutter ?? this.volumeKeyShutter,
+      mirrorFrontCamera: mirrorFrontCamera ?? this.mirrorFrontCamera,
+      videoQuality: videoQuality ?? this.videoQuality,
+      useCustomAddress: useCustomAddress ?? this.useCustomAddress,
+      customAddress: customAddress ?? this.customAddress,
     );
   }
 
@@ -380,6 +453,11 @@ class SettingsModel {
       'saveOriginal': saveOriginal,
       'shutterSound': shutterSound,
       'offlineMode': offlineMode,
+      'volumeKeyShutter': volumeKeyShutter,
+      'mirrorFrontCamera': mirrorFrontCamera,
+      'videoQuality': videoQuality.name,
+      'useCustomAddress': useCustomAddress,
+      'customAddress': customAddress,
     };
   }
 
@@ -464,6 +542,14 @@ class SettingsModel {
       saveOriginal: readBool('saveOriginal', true),
       shutterSound: readBool('shutterSound', true),
       offlineMode: readBool('offlineMode', true),
+      volumeKeyShutter: readBool('volumeKeyShutter', true),
+      mirrorFrontCamera: readBool('mirrorFrontCamera', true),
+      videoQuality: VideoQualityPreset.values.firstWhere(
+        (e) => e.name == map['videoQuality'],
+        orElse: () => VideoQualityPreset.fhd1080,
+      ),
+      useCustomAddress: readBool('useCustomAddress', false),
+      customAddress: readString('customAddress', ''),
     );
   }
 
@@ -578,6 +664,15 @@ class SettingsModel {
         saveOriginal: readBool(_keySaveOriginal, true),
         shutterSound: readBool(_keyShutterSound, true),
         offlineMode: readBool(_keyOfflineMode, true),
+        volumeKeyShutter: readBool(_keyVolumeKeyShutter, true),
+        mirrorFrontCamera: readBool(_keyMirrorFrontCamera, true),
+        videoQuality: readEnum(
+          _keyVideoQuality,
+          VideoQualityPreset.values,
+          VideoQualityPreset.fhd1080,
+        ),
+        useCustomAddress: readBool(_keyUseCustomAddress, false),
+        customAddress: readString(_keyCustomAddress, ''),
       );
     } catch (e) {
       debugPrint('SettingsModel.load error (using defaults): $e');
@@ -631,6 +726,11 @@ class SettingsModel {
         prefs.setBool(_keySaveOriginal, saveOriginal),
         prefs.setBool(_keyShutterSound, shutterSound),
         prefs.setBool(_keyOfflineMode, offlineMode),
+        prefs.setBool(_keyVolumeKeyShutter, volumeKeyShutter),
+        prefs.setBool(_keyMirrorFrontCamera, mirrorFrontCamera),
+        prefs.setString(_keyVideoQuality, videoQuality.name),
+        prefs.setBool(_keyUseCustomAddress, useCustomAddress),
+        prefs.setString(_keyCustomAddress, customAddress),
       ]);
     } catch (e) {
       debugPrint('SettingsModel.save error: $e');
@@ -676,7 +776,12 @@ class SettingsModel {
           showLevel == other.showLevel &&
           saveOriginal == other.saveOriginal &&
           shutterSound == other.shutterSound &&
-          offlineMode == other.offlineMode;
+          offlineMode == other.offlineMode &&
+          volumeKeyShutter == other.volumeKeyShutter &&
+          mirrorFrontCamera == other.mirrorFrontCamera &&
+          videoQuality == other.videoQuality &&
+          useCustomAddress == other.useCustomAddress &&
+          customAddress == other.customAddress;
 
   @override
   int get hashCode => Object.hashAll([
@@ -715,6 +820,11 @@ class SettingsModel {
         saveOriginal,
         shutterSound,
         offlineMode,
+        volumeKeyShutter,
+        mirrorFrontCamera,
+        videoQuality,
+        useCustomAddress,
+        customAddress,
       ]);
 
   @override
@@ -753,7 +863,11 @@ class SettingsController extends ChangeNotifier {
     notifyListeners();
 
     final snapshot = _settings;
-    final future = _saveQueue.then((_) async {
+    final prevQueue = _saveQueue.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
+    final future = prevQueue.then((_) async {
       if (!identical(snapshot, _settings)) return;
       await snapshot.save();
     });
@@ -798,6 +912,11 @@ class SettingsController extends ChangeNotifier {
     bool? saveOriginal,
     bool? shutterSound,
     bool? offlineMode,
+    bool? volumeKeyShutter,
+    bool? mirrorFrontCamera,
+    VideoQualityPreset? videoQuality,
+    bool? useCustomAddress,
+    String? customAddress,
   }) async {
     final updated = _settings.copyWith(
       showWatermark: showWatermark,
@@ -835,10 +954,23 @@ class SettingsController extends ChangeNotifier {
       saveOriginal: saveOriginal,
       shutterSound: shutterSound,
       offlineMode: offlineMode,
+      volumeKeyShutter: volumeKeyShutter,
+      mirrorFrontCamera: mirrorFrontCamera,
+      videoQuality: videoQuality,
+      useCustomAddress: useCustomAddress,
+      customAddress: customAddress,
     );
     await update(updated);
   }
 
   /// Reset all settings back to factory defaults and persist.
   Future<void> resetToDefaults() => update(const SettingsModel());
+
+  /// Synchronously reset in-memory state and queue for isolated unit/widget tests.
+  @visibleForTesting
+  void debugResetForTest() {
+    _settings = const SettingsModel();
+    _isLoaded = false;
+    _saveQueue = Future<void>.value();
+  }
 }

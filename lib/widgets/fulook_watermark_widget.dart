@@ -178,7 +178,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       env: env,
     );
     final cleanBrand = settings.appName.trim().toUpperCase();
-    final cleanAddress = address?.trim() ?? '';
+    final cleanAddress = settings.effectiveAddress(address).trim();
     final cleanProject = settings.projectName.trim();
     final cleanInspector = settings.inspectorName.trim();
     final cleanNote = settings.customNote.trim();

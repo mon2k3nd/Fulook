@@ -34,6 +34,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   GpsStatus _gpsStatus = GpsStatus.searching;
   StorageStats? _storageStats;
   bool _loadingStorage = true;
+  bool _isRefreshingLocation = false;
 
   @override
   void initState() {
@@ -83,6 +84,25 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             videoCount: 0,
           );
           _loadingStorage = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _refreshLocation() async {
+    if (_isRefreshingLocation) return;
+    HapticFeedback.selectionClick();
+    setState(() => _isRefreshingLocation = true);
+    try {
+      await _locationService.refreshLocationNow();
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() {
+          _gnss = _locationService.currentGnss;
+          _position = _locationService.currentPosition;
+          _gpsStatus = _locationService.gpsStatus;
+          _isRefreshingLocation = false;
         });
       }
     }
@@ -248,6 +268,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             _settingsController.settings.coordinateFormat,
           )
         : null;
+    final accText = (_position != null && _position!.accuracy > 0)
+        ? '±${_position!.accuracy.round()}m'
+        : '--';
+    final altText = LocationService.formatAltitude(_position);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 15, 16, 16),
@@ -313,6 +337,26 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               ),
             ),
           ],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _telemetryPill(
+                  c,
+                  label: 'Sai số',
+                  value: accText,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _telemetryPill(
+                  c,
+                  label: 'Cao độ MSL',
+                  value: altText,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 14),
           Center(
             child: SizedBox(
@@ -364,6 +408,85 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               if (beidouCount > 0)
                 _legendChip(c, const Color(0xFF8B5CF6), 'BeiDou ($beidouCount)'),
             ],
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _isRefreshingLocation ? null : _refreshLocation,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: c.skyText,
+                side: BorderSide(color: c.hairline, width: 1),
+                backgroundColor: c.bgElevated,
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
+              ),
+              icon: _isRefreshingLocation
+                  ? SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: c.skyDeep,
+                      ),
+                    )
+                  : Icon(Icons.my_location_rounded, size: 17, color: c.skyText),
+              label: Text(
+                _isRefreshingLocation
+                    ? 'Đang làm mới định vị...'
+                    : 'Làm mới định vị',
+                style: TextStyle(
+                  color: c.skyText,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _telemetryPill(
+    FulookColors c, {
+    required String label,
+    required String value,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: c.bgElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: c.hairline, width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: c.muted,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: c.ink,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              fontFamily: 'monospace',
+            ),
           ),
         ],
       ),

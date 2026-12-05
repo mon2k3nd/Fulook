@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:camera/camera.dart' show ResolutionPreset;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
@@ -86,6 +87,11 @@ void main() {
       expect(settings.saveOriginal, isTrue);
       expect(settings.shutterSound, isTrue);
       expect(settings.offlineMode, isTrue);
+      expect(settings.volumeKeyShutter, isTrue);
+      expect(settings.mirrorFrontCamera, isTrue);
+      expect(settings.videoQuality, VideoQualityPreset.fhd1080);
+      expect(settings.useCustomAddress, isFalse);
+      expect(settings.customAddress, '');
     });
 
     test('copyWith works correctly and clamps timerSeconds and style bounds', () {
@@ -143,11 +149,64 @@ void main() {
         saveOriginal: false,
         shutterSound: false,
         offlineMode: true,
+        volumeKeyShutter: false,
+        mirrorFrontCamera: false,
+        videoQuality: VideoQualityPreset.uhd4k,
+        useCustomAddress: true,
+        customAddress: 'Tầng 4, Trạm biến áp 110kV',
       );
       final jsonStr = settings.toJson();
       final restored = SettingsModel.fromJson(jsonStr);
       expect(restored, equals(settings));
       expect(restored.hashCode, equals(settings.hashCode));
+    });
+
+    test('VideoQualityPreset metadata and effectiveAddress fallback behavior', () async {
+      expect(VideoQualityPreset.hd720.displayName, '720p');
+      expect(VideoQualityPreset.hd720.heightPx, 720);
+      expect(VideoQualityPreset.hd720.resolutionPreset, ResolutionPreset.high);
+
+      expect(VideoQualityPreset.fhd1080.displayName, '1080p');
+      expect(VideoQualityPreset.fhd1080.heightPx, 1080);
+      expect(VideoQualityPreset.fhd1080.resolutionPreset, ResolutionPreset.veryHigh);
+
+      expect(VideoQualityPreset.uhd4k.displayName, '4K');
+      expect(VideoQualityPreset.uhd4k.heightPx, 2160);
+      expect(VideoQualityPreset.uhd4k.resolutionPreset, ResolutionPreset.ultraHigh);
+
+      const defaultSettings = SettingsModel();
+      expect(defaultSettings.effectiveAddress('Hoàn Kiếm, Hà Nội'), 'Hoàn Kiếm, Hà Nội');
+      expect(defaultSettings.effectiveAddress(null), '');
+
+      const enabledBlankCustom = SettingsModel(
+        useCustomAddress: true,
+        customAddress: '   ',
+      );
+      expect(enabledBlankCustom.effectiveAddress('Hoàn Kiếm, Hà Nội'), 'Hoàn Kiếm, Hà Nội');
+
+      const enabledCustom = SettingsModel(
+        useCustomAddress: true,
+        customAddress: '  Phòng máy B2, Tầng 3  ',
+      );
+      expect(enabledCustom.effectiveAddress('Hoàn Kiếm, Hà Nội'), 'Phòng máy B2, Tầng 3');
+
+      const disabledCustom = SettingsModel(
+        useCustomAddress: false,
+        customAddress: 'Phòng máy B2, Tầng 3',
+      );
+      expect(disabledCustom.effectiveAddress('Hoàn Kiếm, Hà Nội'), 'Hoàn Kiếm, Hà Nội');
+
+      await enabledCustom.copyWith(
+        volumeKeyShutter: false,
+        mirrorFrontCamera: false,
+        videoQuality: VideoQualityPreset.hd720,
+      ).save();
+      final loaded = await SettingsModel.load();
+      expect(loaded.volumeKeyShutter, isFalse);
+      expect(loaded.mirrorFrontCamera, isFalse);
+      expect(loaded.videoQuality, VideoQualityPreset.hd720);
+      expect(loaded.useCustomAddress, isTrue);
+      expect(loaded.customAddress, '  Phòng máy B2, Tầng 3  ');
     });
 
     test('WatermarkPosition display names', () {
@@ -700,6 +759,69 @@ void main() {
       );
       expect(emptyOverlay, isNull);
     });
+
+    test('mirrorPhoto: true flips photo horizontally while keeping watermark upright & un-mirrored', () async {
+      // Create asymmetric image: left half pure red, right half pure blue
+      final srcImg = img.Image(width: 640, height: 480);
+      for (int y = 0; y < 480; y++) {
+        for (int x = 0; x < 640; x++) {
+          if (x < 320) {
+            srcImg.setPixelRgba(x, y, 220, 30, 30, 255);
+          } else {
+            srcImg.setPixelRgba(x, y, 30, 60, 220, 255);
+          }
+        }
+      }
+      final rawBytes = Uint8List.fromList(img.encodeJpg(srcImg, quality: 95));
+      final service = WatermarkService.instance;
+
+      // 1) Watermark OFF + mirrorPhoto: true must bypass 0ms no-op and mirror canvas
+      const noStampSettings = SettingsModel(
+        showWatermark: false,
+        aspectRatio: CameraAspectRatio.ratioFull,
+      );
+      final mirroredNoStamp = await service.applyWatermarkToBytes(
+        imageBytes: rawBytes,
+        settings: noStampSettings,
+        position: _makePosition(),
+        mirrorPhoto: true,
+      );
+      expect(identical(mirroredNoStamp, rawBytes), isFalse);
+      final decodedNoStamp = img.decodeImage(mirroredNoStamp);
+      expect(decodedNoStamp, isNotNull);
+      expect(decodedNoStamp!.width, 640);
+      expect(decodedNoStamp.height, 480);
+      final leftPx = decodedNoStamp.getPixel(40, 240);
+      final rightPx = decodedNoStamp.getPixel(600, 240);
+      expect(leftPx.b, greaterThan(leftPx.r));
+      expect(rightPx.r, greaterThan(rightPx.b));
+
+      // 2) Watermark ON + mirrorPhoto: true + custom address keeps watermark upright
+      const stampedSettings = SettingsModel(
+        showWatermark: true,
+        watermarkPosition: WatermarkPosition.bottomLeft,
+        useCustomAddress: true,
+        customAddress: 'Phòng Server B2',
+      );
+      final mirroredStamped = await service.applyWatermarkToBytes(
+        imageBytes: rawBytes,
+        settings: stampedSettings,
+        position: _makePosition(),
+        address: 'Hoàn Kiếm, Hà Nội',
+        compassHeading: 90.0,
+        timestamp: DateTime(2026, 12, 4, 15, 0, 0),
+        mirrorPhoto: true,
+      );
+      final decodedStamped = img.decodeImage(mirroredStamped);
+      expect(decodedStamped, isNotNull);
+      expect(decodedStamped!.width, 640);
+      expect(decodedStamped.height, 480);
+      // Top area (free of bottom-left watermark) remains horizontally mirrored
+      final topLeftPx = decodedStamped.getPixel(40, 40);
+      final topRightPx = decodedStamped.getPixel(600, 40);
+      expect(topLeftPx.b, greaterThan(topLeftPx.r));
+      expect(topRightPx.r, greaterThan(topRightPx.b));
+    });
   });
 
   group('VideoMetadata & StorageService Tests', () {
@@ -928,7 +1050,10 @@ void main() {
         // getSavedPhotos must return ONLY non-empty stamped FUL_ file and NOT Originals/, 0-byte, .tmp, .part, or hidden files
         final galleryFiles = await StorageService.instance.getSavedPhotos();
         expect(galleryFiles.length, 1);
-        expect(galleryFiles.first.path, saved.path);
+        expect(
+          galleryFiles.first.path.replaceAll('\\', '/'),
+          saved.path.replaceAll('\\', '/'),
+        );
 
         // verifyMediaIntegrity -> verified
         final verified = await StorageService.instance.verifyMediaIntegrity(saved);
@@ -959,6 +1084,81 @@ void main() {
         final stats = await StorageService.instance.getLocalStorageStats();
         expect(stats.photoCount, 1);
         expect(stats.totalBytes, greaterThan(0));
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('rotatePhoto90 rotates photo 90° clockwise and updates .meta.json SHA-256 atomically', () async {
+      final tempDir = await Directory.systemTemp.createTemp('fulook_rotate_test_');
+      try {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'getApplicationDocumentsDirectory') {
+              return tempDir.path;
+            }
+            return null;
+          },
+        );
+
+        // Non-square 120x80 image with distinct green marker in top-left quadrant
+        final srcImg = img.Image(width: 120, height: 80);
+        img.fill(srcImg, color: img.ColorRgba8(30, 50, 180, 255));
+        for (int y = 0; y < 20; y++) {
+          for (int x = 0; x < 30; x++) {
+            srcImg.setPixelRgba(x, y, 20, 220, 40, 255);
+          }
+        }
+        final rawFile = File('${tempDir.path}/rect_src.jpg');
+        await rawFile.writeAsBytes(img.encodeJpg(srcImg, quality: 95));
+
+        final saved = await StorageService.instance.savePhoto(
+          rawFile,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 4, 16, 0, 0),
+            latitude: 21.0361,
+            longitude: 105.7908,
+            address: 'Hoàn Kiếm, Hà Nội',
+            burnedIn: true,
+          ),
+        );
+        final metaBefore = await StorageService.instance.loadMediaMetadata(saved);
+        expect(metaBefore, isNotNull);
+
+        final rotated = await StorageService.instance.rotatePhoto90(saved);
+        expect(rotated, isNotNull);
+        expect(rotated!.path, saved.path);
+
+        final rotatedBytes = await rotated.readAsBytes();
+        final decoded = img.decodeImage(rotatedBytes);
+        expect(decoded, isNotNull);
+        expect(decoded!.width, 80);
+        expect(decoded.height, 120);
+        // Original top-left green corner rotates clockwise to top-right
+        final topRightPx = decoded.getPixel(70, 10);
+        expect(topRightPx.g, greaterThan(topRightPx.b));
+
+        final metaAfter = await StorageService.instance.loadMediaMetadata(rotated);
+        expect(metaAfter, isNotNull);
+        expect(metaAfter!.sha256Hash, StorageService.computeSha256Hex(rotatedBytes));
+        expect(metaAfter.sha256Hash, isNot(equals(metaBefore!.sha256Hash)));
+
+        final integrity = await StorageService.instance.verifyMediaIntegrity(rotated);
+        expect(integrity.state, IntegrityState.verified);
+
+        final missingResult = await StorageService.instance.rotatePhoto90(
+          File('${tempDir.path}/does_not_exist.jpg'),
+        );
+        expect(missingResult, isNull);
       } finally {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
