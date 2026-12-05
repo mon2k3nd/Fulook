@@ -1211,7 +1211,7 @@ void main() {
     );
 
     testWidgets(
-      'CameraScreen Quick-Tools drawer new toggle chips work & render cleanly across themes & 320x568/858x396',
+      'CameraScreen Quick-Tools drawer categorized sections, pruned clutter & field tools render cleanly across themes & 320x568/858x396',
       (tester) async {
         LocationService.instance.debugSetCompassHeading(135.0);
         for (final themeMode in FulookThemeMode.values) {
@@ -1232,9 +1232,33 @@ void main() {
             await tester.tap(find.byIcon(Icons.tune_rounded));
             await tester.pump(const Duration(milliseconds: 300));
 
+            for (final header in const [
+              'CHỤP & QUAY',
+              'KHUNG HÌNH & ÁNH SÁNG',
+              'TEM & THỰC ĐỊA',
+            ]) {
+              expect(find.text(header), findsOneWidget,
+                  reason: '${themeMode.name} @ $vp missing section $header');
+            }
+
+            for (final pruned in const [
+              '100% Cục bộ',
+              'Âm thanh',
+              'Gương selfie',
+              'Đèn selfie',
+              'Chất lượng Video',
+            ]) {
+              expect(find.text(pruned), findsNothing,
+                  reason: '${themeMode.name} @ $vp should prune $pruned');
+            }
+
             for (final label in const [
               'Tem ảnh',
-              '100% Cục bộ',
+              'Tọa độ',
+              'Khóa AE/AF',
+              'Đèn pin',
+              'Ghi chú / Dự án',
+              'Địa điểm',
               'Tâm điểm',
               'Chạm chụp',
               'Chụp 3×',
@@ -1244,7 +1268,6 @@ void main() {
                   reason: '${themeMode.name} @ $vp missing $label');
             }
 
-            // Toggle each new chip and verify SettingsController state updates without overflow
             Future<void> tapChip(String label) async {
               final finder = find.text(label);
               await tester.ensureVisible(finder);
@@ -1268,23 +1291,26 @@ void main() {
             await tapChip('Chụp 3×');
             expect(SettingsController.instance.settings.burstMode, isTrue);
 
+            await tapChip('Khóa AE/AF');
+            expect(find.text('Khóa nét/sáng (AE/AF)'), findsWidgets);
+            await tapChip('Khóa AE/AF');
+            expect(find.text('Khóa nét/sáng (AE/AF)'), findsNothing);
+
+            await tapChip('Đèn pin');
+            expect(find.byIcon(Icons.flashlight_on_rounded), findsWidgets);
+
+            await tapChip('Tọa độ');
+            expect(
+              SettingsController.instance.settings.showCoordinates,
+              isTrue,
+            );
+
             await tapChip('La bàn nổi');
             expect(
               SettingsController.instance.settings.showCompassHud,
               isTrue,
             );
             expect(find.textContaining('135°'), findsWidgets);
-
-            await tapChip('100% Cục bộ');
-            expect(
-              SettingsController.instance.settings.offlineMode,
-              isFalse,
-            );
-            await tapChip('100% Cục bộ');
-            expect(
-              SettingsController.instance.settings.offlineMode,
-              isTrue,
-            );
 
             await tapChip('Tem ảnh');
             expect(
@@ -2423,6 +2449,166 @@ void main() {
           tester.widget<Text>(find.text('ẢNH')).style?.fontWeight,
           FontWeight.w700,
         );
+      },
+    );
+
+    testWidgets(
+      'CameraScreen Portrait Left Rail 1-tap controls & Quick Survey Note sheet work across themes & 320x568/396x858 without overflow',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(396, 858)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              CameraScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            expect(
+              find.byKey(const ValueKey('portrait_left_rail')),
+              findsOneWidget,
+            );
+            for (final tip in const [
+              'Khóa nhanh AE/AF',
+              'Lưới nhanh',
+              'Hẹn giờ nhanh',
+              'Ghi chú nhanh',
+            ]) {
+              expect(
+                find.byTooltip(tip),
+                findsOneWidget,
+                reason: '${themeMode.name} @ $vp missing $tip',
+              );
+            }
+
+            // 1. AE/AF lock toggle without touchToCapture side-effect
+            await tester.tap(find.byTooltip('Khóa nhanh AE/AF'));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(tester.takeException(), isNull);
+            expect(find.text('Khóa nét/sáng (AE/AF)'), findsWidgets);
+            await tester.tap(find.byTooltip('Khóa nhanh AE/AF'));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(find.text('Khóa nét/sáng (AE/AF)'), findsNothing);
+
+            // 2. Grid cycle: none -> thirds -> crosshair -> none
+            await tester.tap(find.byTooltip('Lưới nhanh'));
+            await tester.pump(const Duration(milliseconds: 180));
+            expect(
+              SettingsController.instance.settings.gridType,
+              GridOverlayType.thirds,
+            );
+            await tester.tap(find.byTooltip('Lưới nhanh'));
+            await tester.pump(const Duration(milliseconds: 180));
+            expect(
+              SettingsController.instance.settings.gridType,
+              GridOverlayType.crosshair,
+            );
+            await tester.tap(find.byTooltip('Lưới nhanh'));
+            await tester.pump(const Duration(milliseconds: 180));
+            expect(
+              SettingsController.instance.settings.gridType,
+              GridOverlayType.none,
+            );
+
+            // 3. Timer cycle: 0 -> 3 -> 5 -> 10 -> 0
+            for (final expected in const [3, 5, 10, 0]) {
+              await tester.tap(find.byTooltip('Hẹn giờ nhanh'));
+              await tester.pump(const Duration(milliseconds: 180));
+              expect(
+                SettingsController.instance.settings.timerSeconds,
+                expected,
+              );
+            }
+          }
+        }
+
+        // 4. Quick Survey Note sheet saves project & note cleanly without overflow
+        _setViewport(tester, const Size(320, 568));
+        await tester.runAsync(() => SettingsController.instance.resetToDefaults());
+        await _pumpAndCheckNoOverflow(
+          tester,
+          CameraScreen(key: UniqueKey()),
+        );
+        await tester.tap(find.byTooltip('Ghi chú nhanh'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(tester.takeException(), isNull);
+        expect(find.text('Ghi chú & Dự án'), findsOneWidget);
+
+        final fields = find.byType(TextField);
+        expect(fields, findsNWidgets(2));
+        await tester.enterText(fields.at(0), 'DA-02');
+        await tester.enterText(fields.at(1), 'Móng trụ T4');
+        await tester.pump(const Duration(milliseconds: 120));
+
+        await tester.tap(find.text('Lưu'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(tester.takeException(), isNull);
+        expect(SettingsController.instance.settings.projectName, 'DA-02');
+        expect(SettingsController.instance.settings.showProject, isTrue);
+        expect(SettingsController.instance.settings.customNote, 'Móng trụ T4');
+        expect(SettingsController.instance.settings.showCustomNote, isTrue);
+      },
+    );
+
+    testWidgets(
+      'CameraScreen Quick-Tools Saved Places picker & Video quality row work across themes & viewports without overflow',
+      (tester) async {
+        for (final vp in const [Size(320, 568), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() async {
+            LocationService.instance.debugResetSavedPlacesForTest();
+            await LocationService.instance.savePlace(
+              name: 'Trạm A1',
+              address: '12 Cầu Giấy, Hà Nội',
+              latitude: 21.0361,
+              longitude: 105.7908,
+            );
+            await SettingsController.instance.resetToDefaults();
+          });
+          await _pumpAndCheckNoOverflow(
+            tester,
+            CameraScreen(key: UniqueKey()),
+          );
+
+          // Switch to VIDEO mode -> Chất lượng Video appears in Quick-Tools
+          await tester.tap(vp.width > vp.height ? find.text('VID') : find.text('VIDEO'));
+          await tester.pump(const Duration(milliseconds: 220));
+          await tester.tap(find.byIcon(Icons.tune_rounded));
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Chất lượng Video'), findsOneWidget);
+          expect(find.text('4K'), findsOneWidget);
+
+          // Open Saved Places picker from Quick-Tools
+          final placesChip = find.text('Địa điểm');
+          await tester.ensureVisible(placesChip);
+          await tester.pump();
+          await tester.tap(placesChip);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(tester.takeException(), isNull);
+          expect(find.text('Địa điểm đã lưu'), findsOneWidget);
+          expect(find.text('Trạm A1'), findsOneWidget);
+
+          await tester.tap(find.text('Trạm A1'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(tester.takeException(), isNull);
+          expect(SettingsController.instance.settings.useCustomAddress, isTrue);
+          expect(
+            SettingsController.instance.settings.customAddress,
+            '12 Cầu Giấy, Hà Nội',
+          );
+        }
       },
     );
   });
