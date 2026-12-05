@@ -1780,4 +1780,419 @@ void main() {
       expect(svc.savedPlaces, isEmpty);
     });
   });
+
+  group('Toolkit Pro Local Features Tests', () {
+    Uint8List createSyntheticJpeg({int width = 800, int height = 600}) {
+      final testImage = img.Image(width: width, height: height);
+      img.fill(testImage, color: img.ColorRgba8(50, 100, 150, 255));
+      return Uint8List.fromList(img.encodeJpg(testImage));
+    }
+
+    setUp(() async {
+      await LocationService.instance.clearDistanceAnchor();
+    });
+
+    tearDown(() async {
+      await LocationService.instance.clearDistanceAnchor();
+    });
+
+    test('SettingsModel new toolkit fields, CameraFilterPreset & consumeNextPhotoNumber', () async {
+      const defaults = SettingsModel();
+      expect(defaults.colorFilter, CameraFilterPreset.none);
+      expect(defaults.showCounter, isFalse);
+      expect(defaults.photoCounter, 1);
+      expect(defaults.showAnchorDistance, isFalse);
+
+      expect(CameraFilterPreset.none.displayName, 'Gốc');
+      expect(CameraFilterPreset.vivid.displayName, 'Rõ nét');
+      expect(CameraFilterPreset.document.displayName, 'Tài liệu');
+      expect(CameraFilterPreset.night.displayName, 'Sáng đêm');
+      expect(CameraFilterPreset.warm.displayName, 'Phim dịu');
+
+      expect(CameraFilterPreset.none.colorMatrix, isNull);
+      for (final preset in CameraFilterPreset.values.where(
+        (p) => p != CameraFilterPreset.none,
+      )) {
+        expect(preset.colorMatrix, isNotNull);
+        expect(preset.colorMatrix!.length, 20);
+      }
+
+      // Clamping bounds on photoCounter (1..999999)
+      expect(defaults.copyWith(photoCounter: 0).photoCounter, 1);
+      expect(defaults.copyWith(photoCounter: -10).photoCounter, 1);
+      expect(defaults.copyWith(photoCounter: 1000000).photoCounter, 999999);
+
+      final configured = defaults.copyWith(
+        colorFilter: CameraFilterPreset.document,
+        showCounter: true,
+        photoCounter: 42,
+        showAnchorDistance: true,
+      );
+      expect(configured.colorFilter, CameraFilterPreset.document);
+      expect(configured.showCounter, isTrue);
+      expect(configured.photoCounter, 42);
+      expect(configured.showAnchorDistance, isTrue);
+
+      // JSON & SharedPreferences roundtrips
+      final restoredJson = SettingsModel.fromJson(configured.toJson());
+      expect(restoredJson, equals(configured));
+      expect(restoredJson.hashCode, equals(configured.hashCode));
+
+      await configured.save();
+      final loaded = await SettingsModel.load();
+      expect(loaded, equals(configured));
+
+      // SettingsController.consumeNextPhotoNumber increments & persists sequentially
+      await SettingsController.instance.resetToDefaults();
+      expect(SettingsController.instance.settings.photoCounter, 1);
+      final first = await SettingsController.instance.consumeNextPhotoNumber();
+      expect(first, 1);
+      expect(SettingsController.instance.settings.photoCounter, 2);
+      final second = await SettingsController.instance.consumeNextPhotoNumber();
+      expect(second, 2);
+      expect(SettingsController.instance.settings.photoCounter, 3);
+
+      final persistedAfterConsume = await SettingsModel.load();
+      expect(persistedAfterConsume.photoCounter, 3);
+    });
+
+    test('LocationService Distance Anchor set, distanceFromAnchor & clearDistanceAnchor (0ms offline)', () async {
+      final svc = LocationService.instance;
+      expect(svc.hasDistanceAnchor, isFalse);
+      expect(svc.anchorLatitude, isNull);
+      expect(svc.anchorLongitude, isNull);
+      expect(svc.anchorLabel, isNull);
+      expect(svc.distanceFromAnchor(_makePosition()), isNull);
+
+      final emitted = <bool>[];
+      final sub = svc.anchorStream.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      // Zero/missing coords return false cleanly
+      expect(
+        await svc.setDistanceAnchor(latitude: 0.0, longitude: 0.0),
+        isFalse,
+      );
+      expect(await svc.setDistanceAnchor(), isFalse);
+
+      // Set explicit anchor in Hanoi
+      final ok = await svc.setDistanceAnchor(
+        label: '  Mốc Cổng Chính  ',
+        latitude: 21.0361,
+        longitude: 105.7908,
+      );
+      expect(ok, isTrue);
+      expect(svc.hasDistanceAnchor, isTrue);
+      expect(svc.anchorLatitude, closeTo(21.0361, 1e-6));
+      expect(svc.anchorLongitude, closeTo(105.7908, 1e-6));
+      expect(svc.anchorLabel, 'Mốc Cổng Chính');
+
+      // Persisted in SharedPreferences
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble('fulook_anchor_lat'), closeTo(21.0361, 1e-6));
+      expect(prefs.getDouble('fulook_anchor_lng'), closeTo(105.7908, 1e-6));
+      expect(prefs.getString('fulook_anchor_label'), 'Mốc Cổng Chính');
+
+      // Short distance (~111m North)
+      final nearNorth = _makePosition(latitude: 21.0371, longitude: 105.7908);
+      final nearDist = svc.distanceFromAnchor(nearNorth);
+      expect(nearDist, isNotNull);
+      expect(nearDist!.meters, inInclusiveRange(100.0, 125.0));
+      expect(nearDist.bearingDeg, lessThan(5.0));
+      expect(nearDist.formatted, startsWith('Cách mốc: '));
+      expect(nearDist.formatted, contains('m · '));
+      expect(nearDist.formatted, endsWith('N'));
+
+      // Long distance (>= 1000m East -> km formatting)
+      final farEast = _makePosition(latitude: 21.0361, longitude: 105.8058);
+      final farDist = svc.distanceFromAnchor(farEast);
+      expect(farDist, isNotNull);
+      expect(farDist!.meters, greaterThan(1000.0));
+      expect(farDist.bearingDeg, closeTo(90.0, 2.0));
+      expect(farDist.formatted, contains('km · '));
+      expect(farDist.formatted, endsWith('E'));
+
+      await svc.clearDistanceAnchor();
+      expect(svc.hasDistanceAnchor, isFalse);
+      expect(svc.anchorLatitude, isNull);
+      expect(svc.anchorLongitude, isNull);
+      expect(svc.anchorLabel, isNull);
+      expect(svc.distanceFromAnchor(nearNorth), isNull);
+      expect(prefs.getDouble('fulook_anchor_lat'), isNull);
+
+      await Future<void>.delayed(Duration.zero);
+      expect(emitted, [true, false]);
+    });
+
+    test('WatermarkService & FulookWatermarkFormatter apply colorFilter matrix, #001 counter & anchor distance', () async {
+      await LocationService.instance.setDistanceAnchor(
+        label: 'Mốc 0',
+        latitude: 21.0361,
+        longitude: 105.7908,
+      );
+      final pos = _makePosition(latitude: 21.0371, longitude: 105.7908);
+
+      const settings = SettingsModel(
+        showCounter: true,
+        photoCounter: 3,
+        showAnchorDistance: true,
+        showCoordinates: false,
+        showAltitude: false,
+        showAccuracy: false,
+        showHeading: false,
+        showSensorData: false,
+      );
+
+      final items = FulookWatermarkFormatter.buildTelemetryItems(
+        settings: settings,
+        position: pos,
+        photoNumber: 12,
+      );
+      expect(items.first, '#012');
+      expect(items.last, startsWith('Cách mốc: '));
+
+      // Color filter bypasses no-op fast-path even when showWatermark == false
+      final rawJpeg = createSyntheticJpeg(width: 120, height: 90);
+      final filteredOnly = await WatermarkService.instance.applyWatermarkToBytes(
+        imageBytes: rawJpeg,
+        settings: const SettingsModel(
+          showWatermark: false,
+          aspectRatio: CameraAspectRatio.ratioFull,
+          colorFilter: CameraFilterPreset.document,
+        ),
+        position: pos,
+      );
+      expect(filteredOnly, isNot(equals(rawJpeg)));
+      final decodedFiltered = img.decodeImage(filteredOnly);
+      expect(decodedFiltered, isNotNull);
+      expect(decodedFiltered!.width, 120);
+      expect(decodedFiltered.height, 90);
+      // Document filter converts color to grayscale (R == G == B within JPEG compression tolerance)
+      final centerPx = decodedFiltered.getPixel(60, 45);
+      expect((centerPx.r - centerPx.g).abs(), lessThanOrEqualTo(4));
+      expect((centerPx.g - centerPx.b).abs(), lessThanOrEqualTo(4));
+
+      // Stamped photo with watermark + counter + anchor + warm color filter
+      final stampedFiltered = await WatermarkService.instance.applyWatermarkToBytes(
+        imageBytes: rawJpeg,
+        settings: settings.copyWith(colorFilter: CameraFilterPreset.warm),
+        position: pos,
+        address: 'Cầu Giấy, Hà Nội',
+        photoNumber: 7,
+      );
+      expect(img.decodeImage(stampedFiltered), isNotNull);
+    });
+
+    test('StorageService prewarmIndex, cropPhotoToAspectRatio, enhancePhotoClarity, stitchBeforeAfterPhotos & buildCsvLocationLog', () async {
+      final tempDir = await Directory.systemTemp.createTemp('fulook_lab_test_');
+      try {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'getApplicationDocumentsDirectory') {
+              return tempDir.path;
+            }
+            return null;
+          },
+        );
+
+        final storage = StorageService.instance;
+        storage.clearMemoryCacheForTest();
+
+        // Create two distinct photos: 160x100 red-ish & 200x100 green-ish
+        final imgA = img.Image(width: 160, height: 100);
+        img.fill(imgA, color: img.ColorRgba8(180, 60, 50, 255));
+        final rawA = File('${tempDir.path}/raw_a.jpg');
+        await rawA.writeAsBytes(img.encodeJpg(imgA, quality: 95));
+
+        final imgB = img.Image(width: 200, height: 100);
+        img.fill(imgB, color: img.ColorRgba8(50, 170, 90, 255));
+        final rawB = File('${tempDir.path}/raw_b.jpg');
+        await rawB.writeAsBytes(img.encodeJpg(imgB, quality: 95));
+
+        final savedA = await storage.savePhoto(
+          rawA,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 5, 14, 0, 0),
+            latitude: 21.0361,
+            longitude: 105.7908,
+            address: '12 Xuân Thủy, "Cầu Giấy", Hà Nội',
+            customNote: 'Trước thi công, mốc A',
+            showCustomNote: true,
+          ),
+        );
+        final savedB = await storage.savePhoto(
+          rawB,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 5, 14, 5, 0),
+            latitude: 21.0370,
+            longitude: 105.7915,
+            address: 'Trạm B1',
+            customNote: 'Sau thi công',
+            showCustomNote: true,
+          ),
+        );
+
+        // Clear memory cache and verify prewarmIndex populates photos, stats & metadata
+        storage.clearMemoryCacheForTest();
+        expect(storage.peekCachedPhotos, isNull);
+        expect(storage.peekCachedStats, isNull);
+        expect(storage.peekCachedMetadata(savedA.path), isNull);
+
+        await storage.prewarmIndex();
+        await storage.prewarmIndex(); // idempotent second call
+        expect(storage.peekCachedPhotos, hasLength(2));
+        expect(storage.peekCachedStats, isNotNull);
+        expect(storage.peekCachedStats!.photoCount, 2);
+        expect(storage.peekCachedMetadata(savedA.path), isNotNull);
+        expect(storage.peekCachedMetadata(savedB.path), isNotNull);
+
+        // cropPhotoToAspectRatio: ratioFull is no-op, ratio1_1 crops centered to 100x100
+        final fullNoOp = await storage.cropPhotoToAspectRatio(
+          savedA,
+          CameraAspectRatio.ratioFull,
+        );
+        expect(fullNoOp?.path, savedA.path);
+
+        final cropped11 = await storage.cropPhotoToAspectRatio(
+          savedA,
+          CameraAspectRatio.ratio1_1,
+        );
+        expect(cropped11, isNotNull);
+        final decoded11 = img.decodeImage(await cropped11!.readAsBytes());
+        expect(decoded11, isNotNull);
+        expect(decoded11!.width, 100);
+        expect(decoded11.height, 100);
+        expect(storage.peekCachedMetadata(savedA.path)?.aspectRatio, '1:1');
+        expect(
+          (await storage.verifyMediaIntegrity(savedA)).state,
+          IntegrityState.verified,
+        );
+
+        // cropPhotoToAspectRatio: 16:9 on 200x100 -> 178x100 (or 177x100)
+        final cropped169 = await storage.cropPhotoToAspectRatio(
+          savedB,
+          CameraAspectRatio.ratio16_9,
+        );
+        expect(cropped169, isNotNull);
+        final decoded169 = img.decodeImage(await cropped169!.readAsBytes());
+        expect(decoded169, isNotNull);
+        expect(decoded169!.width / decoded169.height, closeTo(16.0 / 9.0, 0.05));
+
+        // enhancePhotoClarity updates pixels & keeps integrity verified
+        final bytesBeforeEnhance = await savedA.readAsBytes();
+        final enhanced = await storage.enhancePhotoClarity(savedA);
+        expect(enhanced, isNotNull);
+        final bytesAfterEnhance = await enhanced!.readAsBytes();
+        expect(bytesAfterEnhance, isNot(equals(bytesBeforeEnhance)));
+        expect(
+          (await storage.verifyMediaIntegrity(savedA)).state,
+          IntegrityState.verified,
+        );
+
+        // stitchBeforeAfterPhotos produces side-by-side JPEG <= 1600px wide with merged note
+        final stitched = await storage.stitchBeforeAfterPhotos(savedA, savedB);
+        expect(stitched, isNotNull);
+        final stitchedDecoded = img.decodeImage(await stitched!.readAsBytes());
+        expect(stitchedDecoded, isNotNull);
+        expect(stitchedDecoded!.width, lessThanOrEqualTo(1600));
+        expect(stitchedDecoded.width, greaterThan(stitchedDecoded.height));
+        final stitchedMeta = storage.peekCachedMetadata(stitched.path);
+        expect(stitchedMeta, isNotNull);
+        expect(stitchedMeta!.customNote, 'Đối chiếu Trước – Sau');
+        expect(
+          (await storage.verifyMediaIntegrity(stitched)).state,
+          IntegrityState.verified,
+        );
+
+        // buildCsvLocationLog builds RFC-4180 escaped CSV offline
+        final csv = storage.buildCsvLocationLog(
+          [savedA, savedB],
+          {
+            savedA.path: storage.peekCachedMetadata(savedA.path),
+            savedB.path: storage.peekCachedMetadata(savedB.path),
+          },
+        );
+        final lines = csv.split('\n');
+        expect(lines, hasLength(3));
+        expect(lines[0], 'STT,Tep,ThoiGian,ViDo,KinhDo,DiaChi,GhiChu');
+        expect(lines[1], contains('"12 Xuân Thủy, ""Cầu Giấy"", Hà Nội"'));
+        expect(lines[1], contains('"Trước thi công, mốc A"'));
+        expect(lines[2], contains(',21.037000,105.791500,Trạm B1,Sau thi công'));
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('StorageService pure-local Web memory store (savePhotoBytesForWeb, peekWebPhotoBytes, edits & delete)', () async {
+      final storage = StorageService.instance;
+      storage.clearMemoryCacheForTest();
+
+      final jpg1 = createSyntheticJpeg(width: 160, height: 120);
+      final jpg2 = createSyntheticJpeg(width: 120, height: 120);
+
+      final webFile1 = await storage.savePhotoBytesForWeb(
+        jpg1,
+        metadata: MediaMetadata(
+          timestamp: DateTime(2026, 12, 5, 15, 0, 0),
+          latitude: 21.0361,
+          longitude: 105.7908,
+          address: 'Web Memory Point 1',
+        ),
+      );
+      final webFile2 = await storage.savePhotoBytesForWeb(
+        jpg2,
+        metadata: MediaMetadata(
+          timestamp: DateTime(2026, 12, 5, 15, 1, 0),
+          address: 'Web Memory Point 2',
+        ),
+      );
+
+      expect(webFile1.path, startsWith('web://FUL_'));
+      expect(storage.peekWebPhotoBytes(webFile1.path), isNotNull);
+      expect(storage.peekWebPhotoBytes(webFile2.path), isNotNull);
+      expect(storage.peekCachedMetadata(webFile1.path)?.address, 'Web Memory Point 1');
+
+      // Integrity, note update, crop, enhance, and stitch all work on web:// entries
+      expect(
+        (await storage.verifyMediaIntegrity(webFile1)).state,
+        IntegrityState.verified,
+      );
+      final noted = await storage.updateMediaNote(webFile1, 'Ghi chú Web');
+      expect(noted?.customNote, 'Ghi chú Web');
+
+      final croppedWeb = await storage.cropPhotoToAspectRatio(
+        webFile1,
+        CameraAspectRatio.ratio1_1,
+      );
+      expect(croppedWeb?.path, webFile1.path);
+      final croppedDecoded = img.decodeImage(
+        storage.peekWebPhotoBytes(webFile1.path)!,
+      );
+      expect(croppedDecoded!.width, 120);
+      expect(croppedDecoded.height, 120);
+
+      final enhancedWeb = await storage.enhancePhotoClarity(webFile1);
+      expect(enhancedWeb?.path, webFile1.path);
+
+      final stitchedWeb = await storage.stitchBeforeAfterPhotos(
+        webFile1,
+        webFile2,
+      );
+      expect(stitchedWeb, isNotNull);
+      expect(stitchedWeb!.path, startsWith('web://FUL_'));
+      expect(storage.peekWebPhotoBytes(stitchedWeb.path), isNotNull);
+
+      expect(await storage.deletePhoto(webFile1), isTrue);
+      expect(storage.peekWebPhotoBytes(webFile1.path), isNull);
+    });
+  });
 }

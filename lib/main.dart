@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +8,8 @@ import 'package:fulook/screens/gallery_screen.dart';
 import 'package:fulook/screens/offline_hub_screen.dart';
 import 'package:fulook/screens/settings_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
+import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 
 /// Root route observer so [CameraScreen] pauses hardware/volume listeners
@@ -32,6 +35,11 @@ void main() async {
   SystemChrome.setSystemUIOverlayStyle(
     fulookSystemUiOverlay(SettingsController.instance.settings.themeMode),
   );
+
+  // Pre-warm saved places and gallery/metadata index in the background so the
+  // first frame renders instantaneously with 0ms wait.
+  unawaited(LocationService.instance.loadSavedPlaces());
+  unawaited(StorageService.instance.prewarmIndex());
 
   runApp(const FulookApp());
 }

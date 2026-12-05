@@ -54,8 +54,14 @@ class FulookWatermarkFormatter {
     double? compassHeading,
     GnssSnapshot? gnss,
     EnvironmentData? env,
+    int? photoNumber,
   }) {
     final items = <String>[];
+
+    if (settings.showCounter) {
+      final number = (photoNumber ?? settings.photoCounter).clamp(1, 999999);
+      items.add('#${number.toString().padLeft(3, '0')}');
+    }
 
     if (settings.showCoordinates && position != null) {
       items.add(
@@ -101,6 +107,13 @@ class FulookWatermarkFormatter {
       }
     }
 
+    if (settings.showAnchorDistance) {
+      final anchorDist = LocationService.instance.distanceFromAnchor(position);
+      if (anchorDist != null) {
+        items.add(anchorDist.formatted);
+      }
+    }
+
     return items;
   }
 
@@ -136,6 +149,7 @@ class FulookWatermarkWidget extends StatelessWidget {
   final GnssSnapshot? gnss;
   final EnvironmentData? env;
   final String? shortHash;
+  final int? photoNumber;
   final double previewScale;
   final bool rightAligned;
   final double maxWidth;
@@ -150,6 +164,7 @@ class FulookWatermarkWidget extends StatelessWidget {
     this.gnss,
     this.env,
     this.shortHash,
+    this.photoNumber,
     this.previewScale = 1.0,
     this.rightAligned = false,
     this.maxWidth = 340,
@@ -178,6 +193,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       compassHeading: compassHeading,
       gnss: gnss,
       env: env,
+      photoNumber: photoNumber,
     );
     final cleanBrand = settings.appName.trim().toUpperCase();
     final cleanAddress = settings.effectiveAddress(address).trim();

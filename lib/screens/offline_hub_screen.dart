@@ -29,6 +29,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   StreamSubscription<Position>? _positionSub;
   StreamSubscription<GpsStatus>? _statusSub;
   StreamSubscription<List<SavedPlace>>? _savedPlacesSub;
+  StreamSubscription<bool>? _anchorSub;
 
   GnssSnapshot _gnss = const GnssSnapshot();
   Position? _position;
@@ -67,6 +68,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     _savedPlacesSub = _locationService.savedPlacesStream.listen((places) {
       if (mounted) setState(() => _savedPlaces = places);
     });
+    _anchorSub = _locationService.anchorStream.listen((_) {
+      if (mounted) setState(() {});
+    });
 
     _loadStorageStats();
   }
@@ -77,6 +81,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     _positionSub?.cancel();
     _statusSub?.cancel();
     _savedPlacesSub?.cancel();
+    _anchorSub?.cancel();
     super.dispose();
   }
 
@@ -152,6 +157,18 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                     padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
                       _buildGnssSection(c),
+                      const SizedBox(height: 18),
+                      Divider(
+                        height: 1,
+                        thickness: 0.8,
+                        color: c.hairline,
+                        indent: 14,
+                        endIndent: 14,
+                      ),
+                      const SizedBox(height: 16),
+                      _buildSectionLabel(c, 'THƯỚC ĐO KHOẢNG CÁCH GPS (0M)'),
+                      const SizedBox(height: 8),
+                      _buildDistanceAnchorSection(c),
                       const SizedBox(height: 18),
                       Divider(
                         height: 1,
@@ -528,6 +545,193 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _setDistanceAnchorHere() async {
+    HapticFeedback.selectionClick();
+    final ok = await _locationService.setDistanceAnchor(
+      latitude: _position?.latitude,
+      longitude: _position?.longitude,
+    );
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Đã đặt mốc 0m tại vị trí hiện tại'
+              : 'Chưa có tọa độ GPS để đặt mốc 0m',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _clearDistanceAnchor() async {
+    HapticFeedback.selectionClick();
+    await _locationService.clearDistanceAnchor();
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Đã xóa mốc đo khoảng cách'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Widget _buildDistanceAnchorSection(FulookColors c) {
+    final hasAnchor = _locationService.hasDistanceAnchor;
+    final distInfo = _locationService.distanceFromAnchor(_position);
+    final anchorLabel = _locationService.anchorLabel?.trim() ?? '';
+    final fmt = _settingsController.settings.coordinateFormat;
+    final anchorCoords = hasAnchor
+        ? LocationService.formatCoordinatesFromLatLngWithFormat(
+            _locationService.anchorLatitude!,
+            _locationService.anchorLongitude!,
+            fmt,
+          )
+        : null;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (distInfo != null) ...[
+            Text(
+              distInfo.formatted,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.skyText,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (anchorLabel.isNotEmpty || anchorCoords != null) ...[
+              const SizedBox(height: 3),
+              Text(
+                anchorLabel.isNotEmpty
+                    ? 'Mốc: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}'
+                    : 'Mốc: $anchorCoords',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: c.ink2, fontSize: 12),
+              ),
+            ],
+          ] else if (hasAnchor) ...[
+            Text(
+              'Đã đặt mốc 0m — đang chờ tín hiệu GPS hiện tại',
+              style: TextStyle(
+                color: c.ink,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (anchorLabel.isNotEmpty || anchorCoords != null) ...[
+              const SizedBox(height: 3),
+              Text(
+                anchorLabel.isNotEmpty
+                    ? 'Mốc: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}'
+                    : 'Mốc: $anchorCoords',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: c.ink2, fontSize: 12),
+              ),
+            ],
+          ] else
+            Text(
+              'Đặt mốc 0m tại vị trí đứng để đo khoảng cách thực tế',
+              style: TextStyle(color: c.ink2, fontSize: 12.5, height: 1.35),
+            ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _setDistanceAnchorHere,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.skyTint,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.my_location_rounded,
+                          size: 15,
+                          color: c.skyText,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Đặt mốc 0m',
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: c.skyText,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: hasAnchor ? _clearDistanceAnchor : null,
+                child: Opacity(
+                  opacity: hasAnchor ? 1.0 : 0.45,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.bgControl,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.clear_rounded,
+                            size: 15,
+                            color: hasAnchor ? c.danger : c.muted,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Xóa mốc',
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: hasAnchor ? c.danger : c.muted,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

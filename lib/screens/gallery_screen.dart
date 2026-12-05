@@ -24,6 +24,46 @@ enum GalleryViewMode { photos, map }
 
 enum GalleryFilter { all, project, today, noted, videos }
 
+Widget _buildGalleryPhotoImage(
+  File file, {
+  Key? key,
+  BoxFit fit = BoxFit.cover,
+  double? width,
+  double? height,
+  int? cacheWidth,
+  required ImageErrorWidgetBuilder errorBuilder,
+}) {
+  final webBytes = StorageService.instance.peekWebPhotoBytes(file.path);
+  if (webBytes != null) {
+    return Image.memory(
+      webBytes,
+      key: key,
+      fit: fit,
+      width: width,
+      height: height,
+      cacheWidth: cacheWidth,
+      gaplessPlayback: true,
+      errorBuilder: errorBuilder,
+    );
+  }
+  return Image.file(
+    file,
+    key: key,
+    fit: fit,
+    width: width,
+    height: height,
+    cacheWidth: cacheWidth,
+    errorBuilder: errorBuilder,
+  );
+}
+
+Future<void> _evictGalleryPhotoFileCache(File file) async {
+  if (kIsWeb || file.path.startsWith('web://')) return;
+  try {
+    await FileImage(file).evict();
+  } catch (_) {}
+}
+
 String _extractFileName(String path) {
   final parts = path.split(RegExp(r'[/\\]'));
   return parts.isNotEmpty ? parts.last : path;
@@ -279,6 +319,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   bool _sortNewestFirst = true;
   bool _isSelectionMode = false;
   final Set<String> _selectedPaths = {};
+  final List<String> _selectionOrder = [];
+  bool _isStitching = false;
   String? _selectedMapPinPath;
   int _selectedClusterIndex = 0;
   bool _isRefreshingMap = false;
@@ -335,7 +377,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         await Future.wait(
           batch.map((p) async {
             try {
-              if (await p.exists()) {
+              if (!kIsWeb && !p.path.startsWith('web://') && await p.exists()) {
                 dateCache[p.path] = await p.lastModified();
               }
             } catch (_) {}
@@ -370,6 +412,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
           ..clear()
           ..addAll(metaCache);
         _selectedPaths.retainAll(existingPaths);
+        _selectionOrder.removeWhere((p) => !existingPaths.contains(p));
         if (_selectedPaths.isEmpty && _isSelectionMode && photos.isEmpty) {
           _isSelectionMode = false;
         }
@@ -505,7 +548,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
     setState(() {
       _viewMode = GalleryViewMode.photos;
       _isSelectionMode = true;
-      if (initialPath != null) _selectedPaths.add(initialPath);
+      if (initialPath != null) {
+        _selectedPaths.add(initialPath);
+        if (!_selectionOrder.contains(initialPath)) {
+          _selectionOrder.add(initialPath);
+        }
+      }
     });
   }
 
@@ -514,8 +562,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
     setState(() {
       if (_selectedPaths.contains(path)) {
         _selectedPaths.remove(path);
+        _selectionOrder.remove(path);
       } else {
         _selectedPaths.add(path);
+        _selectionOrder.add(path);
       }
     });
   }
@@ -526,6 +576,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     setState(() {
       _isSelectionMode = false;
       _selectedPaths.clear();
+      _selectionOrder.clear();
     });
   }
 
@@ -580,6 +631,78 @@ class _GalleryScreenState extends State<GalleryScreen> {
         duration: const Duration(seconds: 2),
       ),
     );
+  }
+
+  Future<void> _exportSelectedCsv() async {
+    if (_selectedPaths.isEmpty) return;
+    final selectedFiles = _photos
+        .where((f) => _selectedPaths.contains(f.path))
+        .toList();
+    if (selectedFiles.isEmpty) return;
+    HapticFeedback.selectionClick();
+    final csv = _storageService.buildCsvLocationLog(
+      selectedFiles,
+      _metadataCache,
+    );
+    await Clipboard.setData(ClipboardData(text: csv));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Đã chép CSV (${selectedFiles.length} mục) vào bộ nhớ tạm'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _stitchSelectedPhotos(File beforeFile, File afterFile) async {
+    if (_isStitching) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _isStitching = true);
+    try {
+      final stitched = await _storageService.stitchBeforeAfterPhotos(
+        beforeFile,
+        afterFile,
+      );
+      if (!mounted) return;
+      if (stitched == null) {
+        setState(() => _isStitching = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Không thể ghép 2 ảnh'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+        return;
+      }
+      final meta =
+          _storageService.peekCachedMetadata(stitched.path) ??
+          await _storageService.loadMediaMetadata(stitched);
+      if (!mounted) return;
+      setState(() {
+        if (!_photos.any((f) => f.path == stitched.path)) {
+          _photos = [stitched, ..._photos];
+        }
+        _metadataCache[stitched.path] = meta;
+        _photoDateCache[stitched.path] = meta?.timestamp ?? DateTime.now();
+        _gridImageRevision++;
+        _isSelectionMode = false;
+        _selectedPaths.clear();
+        _selectionOrder.clear();
+        _isStitching = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã ghép 2 ảnh đối chiếu'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isStitching = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể ghép 2 ảnh: $e')),
+      );
+    }
   }
 
   Future<void> _shareSelected() async {
@@ -659,9 +782,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       await _storageService.deletePhoto(file);
       _VideoGridInfoCache.evict(file.path);
       if (!StorageService.isVideoFile(file)) {
-        try {
-          await FileImage(file).evict();
-        } catch (_) {}
+        await _evictGalleryPhotoFileCache(file);
       }
     }
 
@@ -707,9 +828,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (result == true) {
       for (final f in _photos) {
         if (!StorageService.isVideoFile(f)) {
-          try {
-            await FileImage(f).evict();
-          } catch (_) {}
+          await _evictGalleryPhotoFileCache(f);
         }
       }
       if (!mounted) return;
@@ -1310,7 +1429,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
               locationLabel: locationLabel,
             )
           else ...[
-            Image.file(
+            _buildGalleryPhotoImage(
               file,
               key: ValueKey('grid_${file.path}_$_gridImageRevision'),
               fit: BoxFit.cover,
@@ -1438,6 +1557,29 @@ class _GalleryScreenState extends State<GalleryScreen> {
       final m = _metadataCache[f.path];
       return m?.latitude != null && m?.longitude != null;
     });
+    final selectedPhotoPair = <File>[];
+    if (_selectedPaths.length == 2) {
+      final byPath = {for (final f in _photos) f.path: f};
+      for (final p in _selectionOrder) {
+        final f = byPath[p];
+        if (f != null && !StorageService.isVideoFile(f)) {
+          selectedPhotoPair.add(f);
+        }
+      }
+      if (selectedPhotoPair.length != 2) {
+        selectedPhotoPair
+          ..clear()
+          ..addAll(
+            _photos.where(
+              (f) =>
+                  _selectedPaths.contains(f.path) &&
+                  !StorageService.isVideoFile(f),
+            ),
+          );
+      }
+    }
+    final canStitch =
+        _selectedPaths.length == 2 && selectedPhotoPair.length == 2;
     return Container(
       padding: EdgeInsets.only(
         bottom: padding.bottom,
@@ -1503,15 +1645,59 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (canStitch)
+                            TextButton(
+                              onPressed: _isStitching
+                                  ? null
+                                  : () => _stitchSelectedPhotos(
+                                        selectedPhotoPair[0],
+                                        selectedPhotoPair[1],
+                                      ),
+                              style: TextButton.styleFrom(
+                                foregroundColor: c.skyText,
+                                disabledForegroundColor: c.muted,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                ),
+                                minimumSize: const Size(36, 38),
+                              ),
+                              child: Text(
+                                'Ghép 2 ảnh',
+                                style: TextStyle(
+                                  color: _isStitching ? c.muted : c.skyText,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          TextButton(
+                            onPressed: hasSelection ? _exportSelectedCsv : null,
+                            style: TextButton.styleFrom(
+                              foregroundColor: c.skyText,
+                              disabledForegroundColor: c.muted,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              minimumSize: const Size(36, 38),
+                            ),
+                            child: Text(
+                              'Xuất CSV',
+                              style: TextStyle(
+                                color: hasSelection ? c.skyText : c.muted,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                           if (hasGpsSelection)
                             TextButton(
                               onPressed: () => _copySelectedGps(settings),
                               style: TextButton.styleFrom(
                                 foregroundColor: c.skyText,
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
+                                  horizontal: 6,
                                 ),
-                                minimumSize: const Size(44, 38),
+                                minimumSize: const Size(36, 38),
                               ),
                               child: Text(
                                 'Chép GPS',
@@ -1528,9 +1714,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                               foregroundColor: c.ink,
                               disabledForegroundColor: c.muted,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
+                                horizontal: 6,
                               ),
-                              minimumSize: const Size(44, 38),
+                              minimumSize: const Size(36, 38),
                             ),
                             child: Text(
                               'Chia sẻ',
@@ -1549,9 +1735,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                               foregroundColor: c.danger,
                               disabledForegroundColor: c.muted,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
+                                horizontal: 6,
                               ),
-                              minimumSize: const Size(44, 38),
+                              minimumSize: const Size(36, 38),
                             ),
                             child: Text(
                               'Xóa',
@@ -2246,7 +2432,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             size: 26,
                           ),
                         )
-                      : Image.file(
+                      : _buildGalleryPhotoImage(
                           item.file,
                           width: 52,
                           height: 52,
@@ -2851,7 +3037,16 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   bool _isRotating = false;
   bool _isFlipping = false;
   bool _isStamping = false;
+  bool _isCropping = false;
+  bool _isEnhancing = false;
   bool _isPhotoZoomed = false;
+
+  bool get _isPhotoActionBusy =>
+      _isRotating ||
+      _isFlipping ||
+      _isStamping ||
+      _isCropping ||
+      _isEnhancing;
   bool _showExifDrawer = false;
   bool _showNoteDrawer = false;
   bool _isSavingNote = false;
@@ -2904,7 +3099,9 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   Future<void> _loadPageDetails(File file) async {
     final path = file.path;
 
-    if (!_fileDateMap.containsKey(path) && !kIsWeb) {
+    if (!_fileDateMap.containsKey(path) &&
+        !kIsWeb &&
+        !path.startsWith('web://')) {
       try {
         if (await file.exists()) {
           final stat = await file.stat();
@@ -2917,6 +3114,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
         }
       } catch (_) {}
     }
+
+    if (!mounted) return;
 
     if (!_metadataMap.containsKey(path)) {
       try {
@@ -2936,7 +3135,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   }
 
   void _syncNoteTextForCurrent() {
-    if (_photos.isEmpty) return;
+    if (!mounted || _photos.isEmpty) return;
     final note = _metadataMap[_photos[_currentIndex].path]?.customNote ?? '';
     if (_noteController.text != note) {
       _noteController.value = TextEditingValue(
@@ -3041,46 +3240,65 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     );
   }
 
+  Future<void> _applyPhotoTransformResult(
+    File originalFile,
+    File targetFile, {
+    MediaMetadata? updatedMeta,
+    String? snackMessage,
+  }) async {
+    await _evictGalleryPhotoFileCache(originalFile);
+    if (targetFile.path != originalFile.path) {
+      await _evictGalleryPhotoFileCache(targetFile);
+    }
+    final refreshedMeta =
+        updatedMeta ?? await StorageService.instance.loadMediaMetadata(targetFile);
+    if (!mounted) return;
+    setState(() {
+      _photos[_currentIndex] = targetFile;
+      if (refreshedMeta != null) {
+        _metadataMap[targetFile.path] = refreshedMeta;
+      }
+      _photoRevisionMap[targetFile.path] =
+          (_photoRevisionMap[targetFile.path] ?? 0) + 1;
+      _fileSizeMap.remove(targetFile.path);
+      _hasMutated = true;
+    });
+    await _loadPageDetails(targetFile);
+    if (mounted && snackMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(snackMessage),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
   Future<void> _rotateCurrentPhoto() async {
-    if (_photos.isEmpty || _isRotating || _isFlipping || _isStamping) return;
+    if (_photos.isEmpty || _isPhotoActionBusy) return;
     final currentFile = _photos[_currentIndex];
-    if (StorageService.isVideoFile(currentFile) || kIsWeb) return;
+    if (StorageService.isVideoFile(currentFile)) return;
 
     HapticFeedback.mediumImpact();
     setState(() => _isRotating = true);
     try {
       final rotated = await StorageService.instance.rotatePhoto90(currentFile);
       final targetFile = rotated ?? currentFile;
-      try {
-        await FileImage(currentFile).evict();
-      } catch (_) {}
-      if (targetFile.path != currentFile.path) {
-        try {
-          await FileImage(targetFile).evict();
-        } catch (_) {}
-      }
-      if (!mounted) return;
-      setState(() {
-        _photos[_currentIndex] = targetFile;
-        _photoRevisionMap[targetFile.path] =
-            (_photoRevisionMap[targetFile.path] ?? 0) + 1;
-        _fileSizeMap.remove(targetFile.path);
-        _hasMutated = true;
-        _isRotating = false;
-      });
-      await _loadPageDetails(targetFile);
+      await _applyPhotoTransformResult(currentFile, targetFile);
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _isRotating = false);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Không thể xoay ảnh: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Không thể xoay ảnh: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isRotating = false);
     }
   }
 
   Future<void> _flipCurrentPhoto() async {
-    if (_photos.isEmpty || _isRotating || _isFlipping || _isStamping) return;
+    if (_photos.isEmpty || _isPhotoActionBusy) return;
     final currentFile = _photos[_currentIndex];
-    if (StorageService.isVideoFile(currentFile) || kIsWeb) return;
+    if (StorageService.isVideoFile(currentFile)) return;
 
     HapticFeedback.mediumImpact();
     setState(() => _isFlipping = true);
@@ -3090,50 +3308,30 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       );
       if (!mounted) return;
       if (flipped == null) {
-        setState(() => _isFlipping = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Không thể lật ngang ảnh')),
         );
         return;
       }
-      try {
-        await FileImage(currentFile).evict();
-      } catch (_) {}
-      if (flipped.path != currentFile.path) {
-        try {
-          await FileImage(flipped).evict();
-        } catch (_) {}
-      }
-      if (!mounted) return;
-      setState(() {
-        _photos[_currentIndex] = flipped;
-        _photoRevisionMap[flipped.path] =
-            (_photoRevisionMap[flipped.path] ?? 0) + 1;
-        _fileSizeMap.remove(flipped.path);
-        _hasMutated = true;
-        _isFlipping = false;
-      });
-      await _loadPageDetails(flipped);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Đã lật ngang ảnh'),
-            duration: Duration(seconds: 2),
-          ),
-        );
-      }
+      await _applyPhotoTransformResult(
+        currentFile,
+        flipped,
+        snackMessage: 'Đã lật ngang ảnh',
+      );
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _isFlipping = false);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Không thể lật ngang ảnh: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Không thể lật ngang ảnh: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isFlipping = false);
     }
   }
 
   Future<void> _retroStampCurrentPhoto() async {
-    if (_photos.isEmpty || _isRotating || _isFlipping || _isStamping) return;
+    if (_photos.isEmpty || _isPhotoActionBusy) return;
     final currentFile = _photos[_currentIndex];
-    if (StorageService.isVideoFile(currentFile) || kIsWeb) return;
+    if (StorageService.isVideoFile(currentFile)) return;
 
     HapticFeedback.mediumImpact();
     setState(() => _isStamping = true);
@@ -3145,48 +3343,168 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       );
       if (!mounted) return;
       if (stamped == null) {
-        setState(() => _isStamping = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Không thể đóng tem lên ảnh')),
         );
         return;
       }
-      try {
-        await FileImage(currentFile).evict();
-      } catch (_) {}
-      final refreshedMeta = await StorageService.instance.loadMediaMetadata(
+      await _applyPhotoTransformResult(
+        currentFile,
         stamped,
+        snackMessage: settings.showWatermark
+            ? 'Đã đóng tem lên ảnh'
+            : 'Đã cập nhật ảnh (tắt tem)',
       );
-      if (!mounted) return;
-      setState(() {
-        _photos[_currentIndex] = stamped;
-        if (refreshedMeta != null) {
-          _metadataMap[stamped.path] = refreshedMeta;
-        }
-        _photoRevisionMap[stamped.path] =
-            (_photoRevisionMap[stamped.path] ?? 0) + 1;
-        _fileSizeMap.remove(stamped.path);
-        _hasMutated = true;
-        _isStamping = false;
-      });
-      await _loadPageDetails(stamped);
+    } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              settings.showWatermark
-                  ? 'Đã đóng tem lên ảnh'
-                  : 'Đã cập nhật ảnh (tắt tem)',
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Không thể đóng tem: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isStamping = false);
+    }
+  }
+
+  Future<void> _showCropAspectSheet() async {
+    if (_photos.isEmpty || _isPhotoActionBusy) return;
+    final currentFile = _photos[_currentIndex];
+    if (StorageService.isVideoFile(currentFile)) return;
+
+    HapticFeedback.selectionClick();
+    final c = context.fulook;
+    final chosen = await showModalBottomSheet<CameraAspectRatio>(
+      context: context,
+      backgroundColor: c.bgChrome,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetCtx) {
+        const options = <(CameraAspectRatio ratio, String label)>[
+          (CameraAspectRatio.ratio1_1, '1:1'),
+          (CameraAspectRatio.ratio4_3, '4:3'),
+          (CameraAspectRatio.ratio16_9, '16:9'),
+        ];
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Cắt tỉ lệ khung hình',
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final opt in options)
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.of(sheetCtx).pop(opt.$1),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.skyTint,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            opt.$2,
+                            style: TextStyle(
+                              color: c.skyText,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ),
-            duration: const Duration(seconds: 2),
           ),
         );
-      }
-    } catch (e) {
+      },
+    );
+
+    if (chosen == null || !mounted) return;
+    await _cropCurrentPhoto(chosen);
+  }
+
+  Future<void> _cropCurrentPhoto(CameraAspectRatio ratio) async {
+    if (_photos.isEmpty || _isPhotoActionBusy) return;
+    final currentFile = _photos[_currentIndex];
+    if (StorageService.isVideoFile(currentFile)) return;
+
+    HapticFeedback.mediumImpact();
+    setState(() => _isCropping = true);
+    try {
+      final cropped = await StorageService.instance.cropPhotoToAspectRatio(
+        currentFile,
+        ratio,
+      );
       if (!mounted) return;
-      setState(() => _isStamping = false);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Không thể đóng tem: $e')));
+      if (cropped == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể cắt ảnh')),
+        );
+        return;
+      }
+      await _applyPhotoTransformResult(
+        currentFile,
+        cropped,
+        snackMessage: 'Đã cắt ảnh ${ratio.displayName}',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Không thể cắt ảnh: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isCropping = false);
+    }
+  }
+
+  Future<void> _enhanceCurrentPhoto() async {
+    if (_photos.isEmpty || _isPhotoActionBusy) return;
+    final currentFile = _photos[_currentIndex];
+    if (StorageService.isVideoFile(currentFile)) return;
+
+    HapticFeedback.mediumImpact();
+    setState(() => _isEnhancing = true);
+    try {
+      final enhanced = await StorageService.instance.enhancePhotoClarity(
+        currentFile,
+      );
+      if (!mounted) return;
+      if (enhanced == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể làm nét ảnh')),
+        );
+        return;
+      }
+      await _applyPhotoTransformResult(
+        currentFile,
+        enhanced,
+        snackMessage: 'Đã tăng độ nét & tương phản ảnh',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Không thể làm nét ảnh: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _isEnhancing = false);
     }
   }
 
@@ -3264,9 +3582,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     _videoInfoMap.remove(currentFile.path);
     _metadataMap.remove(currentFile.path);
     if (!isVideo) {
-      try {
-        await FileImage(currentFile).evict();
-      } catch (_) {}
+      await _evictGalleryPhotoFileCache(currentFile);
     }
 
     _hasMutated = true;
@@ -3960,6 +4276,22 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                     compact: isLandscape,
                     onTap: _retroStampCurrentPhoto,
                   ),
+                  _buildBottomAction(
+                    icon: Icons.crop_rounded,
+                    label: 'Cắt 1:1',
+                    tooltip: 'Cắt khung ảnh',
+                    color: _isCropping ? c.muted : c.ink,
+                    compact: isLandscape,
+                    onTap: _showCropAspectSheet,
+                  ),
+                  _buildBottomAction(
+                    icon: Icons.auto_fix_high_rounded,
+                    label: 'Làm nét',
+                    tooltip: 'Làm nét ảnh',
+                    color: _isEnhancing ? c.muted : c.ink,
+                    compact: isLandscape,
+                    onTap: _enhanceCurrentPhoto,
+                  ),
                 ],
                 _buildBottomAction(
                   icon: Icons.ios_share_rounded,
@@ -4170,7 +4502,7 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage>
             child: Center(
               child: Hero(
                 tag: 'gallery_photo_${widget.photoFile.path}',
-                child: Image.file(
+                child: _buildGalleryPhotoImage(
                   widget.photoFile,
                   key: ValueKey(
                     'img_${widget.photoFile.path}_${widget.revision}',

@@ -460,16 +460,24 @@ class _Sha256Engine {
 
 String _computeSha256Isolate(Uint8List bytes) => _Sha256Engine.digestHex(bytes);
 
-enum _PhotoTransformOp { rotate90, flipHorizontal }
+enum _PhotoTransformOp {
+  rotate90,
+  flipHorizontal,
+  cropAspectRatio,
+  enhanceClarity,
+}
 
 class _PhotoTransformRequest {
   final Uint8List bytes;
   final bool isPng;
   final _PhotoTransformOp op;
+  final CameraAspectRatio? cropRatio;
+
   const _PhotoTransformRequest(
     this.bytes, {
     required this.isPng,
     required this.op,
+    this.cropRatio,
   });
 }
 
@@ -477,14 +485,167 @@ Uint8List? _transformPhotoIsolate(_PhotoTransformRequest req) {
   final decoded = img.decodeImage(req.bytes);
   if (decoded == null) return null;
   final baked = img.bakeOrientation(decoded);
-  final transformed = switch (req.op) {
-    _PhotoTransformOp.rotate90 => img.copyRotate(baked, angle: 90),
-    _PhotoTransformOp.flipHorizontal => img.flipHorizontal(baked),
-  };
+  final img.Image transformed;
+  switch (req.op) {
+    case _PhotoTransformOp.rotate90:
+      transformed = img.copyRotate(baked, angle: 90);
+      break;
+    case _PhotoTransformOp.flipHorizontal:
+      transformed = img.flipHorizontal(baked);
+      break;
+    case _PhotoTransformOp.cropAspectRatio:
+      final ratio = req.cropRatio;
+      if (ratio == null || ratio == CameraAspectRatio.ratioFull) {
+        transformed = baked;
+      } else {
+        final w = baked.width;
+        final h = baked.height;
+        final isLandscape = w >= h;
+        final double targetAspect;
+        switch (ratio) {
+          case CameraAspectRatio.ratio4_3:
+            targetAspect = isLandscape ? 4.0 / 3.0 : 3.0 / 4.0;
+            break;
+          case CameraAspectRatio.ratio16_9:
+            targetAspect = isLandscape ? 16.0 / 9.0 : 9.0 / 16.0;
+            break;
+          case CameraAspectRatio.ratio1_1:
+            targetAspect = 1.0;
+            break;
+          case CameraAspectRatio.ratioFull:
+            targetAspect = w / math.max(1, h);
+            break;
+        }
+        final currentAspect = w / math.max(1, h);
+        final int cropW;
+        final int cropH;
+        if (currentAspect > targetAspect) {
+          cropH = h;
+          cropW = (h * targetAspect).round().clamp(1, w);
+        } else {
+          cropW = w;
+          cropH = (w / targetAspect).round().clamp(1, h);
+        }
+        final offsetX = ((w - cropW) ~/ 2).clamp(0, w - cropW);
+        final offsetY = ((h - cropH) ~/ 2).clamp(0, h - cropH);
+        transformed = img.copyCrop(
+          baked,
+          x: offsetX,
+          y: offsetY,
+          width: cropW,
+          height: cropH,
+        );
+      }
+      break;
+    case _PhotoTransformOp.enhanceClarity:
+      transformed = img.adjustColor(
+        baked,
+        contrast: 1.16,
+        brightness: 1.04,
+        saturation: 1.08,
+      );
+      break;
+  }
   if (req.isPng) {
     return Uint8List.fromList(img.encodePng(transformed));
   }
   return Uint8List.fromList(img.encodeJpg(transformed, quality: 92));
+}
+
+class _StitchRequest {
+  final Uint8List beforeBytes;
+  final Uint8List afterBytes;
+
+  const _StitchRequest(this.beforeBytes, this.afterBytes);
+}
+
+Uint8List? _stitchBeforeAfterIsolate(_StitchRequest req) {
+  final decodedBefore = img.decodeImage(req.beforeBytes);
+  final decodedAfter = img.decodeImage(req.afterBytes);
+  if (decodedBefore == null || decodedAfter == null) return null;
+
+  final before = img.bakeOrientation(decodedBefore);
+  final after = img.bakeOrientation(decodedAfter);
+
+  const int maxTotalWidth = 1600;
+  const int dividerWidth = 8;
+
+  int targetH = math.min(before.height, after.height);
+  if (targetH <= 0) return null;
+
+  int wBefore =
+      math.max(1, (before.width * (targetH / before.height)).round());
+  int wAfter = math.max(1, (after.width * (targetH / after.height)).round());
+
+  if (wBefore + dividerWidth + wAfter > maxTotalWidth) {
+    const maxContentWidth = maxTotalWidth - dividerWidth;
+    final sumAspect = (before.width / math.max(1, before.height)) +
+        (after.width / math.max(1, after.height));
+    targetH = math.max(1, (maxContentWidth / sumAspect).floor());
+    wBefore = math.max(1, (before.width * (targetH / before.height)).round());
+    wAfter = math.max(1, (after.width * (targetH / after.height)).round());
+    final overflow = wBefore + dividerWidth + wAfter - maxTotalWidth;
+    if (overflow > 0) {
+      if (wBefore >= wAfter && wBefore - overflow >= 1) {
+        wBefore -= overflow;
+      } else if (wAfter - overflow >= 1) {
+        wAfter -= overflow;
+      }
+    }
+  }
+
+  final resizedBefore = (before.width == wBefore && before.height == targetH)
+      ? before
+      : img.copyResize(
+          before,
+          width: wBefore,
+          height: targetH,
+          interpolation: img.Interpolation.linear,
+        );
+  final resizedAfter = (after.width == wAfter && after.height == targetH)
+      ? after
+      : img.copyResize(
+          after,
+          width: wAfter,
+          height: targetH,
+          interpolation: img.Interpolation.linear,
+        );
+
+  final canvas = img.Image(
+    width: wBefore + dividerWidth + wAfter,
+    height: targetH,
+  );
+  img.fill(canvas, color: img.ColorRgba8(15, 23, 42, 255));
+  img.compositeImage(
+    canvas,
+    resizedBefore,
+    dstX: 0,
+    dstY: 0,
+    blend: img.BlendMode.direct,
+  );
+  img.compositeImage(
+    canvas,
+    resizedAfter,
+    dstX: wBefore + dividerWidth,
+    dstY: 0,
+    blend: img.BlendMode.direct,
+  );
+
+  return Uint8List.fromList(img.encodeJpg(canvas, quality: 92));
+}
+
+class _WebMediaEntry {
+  final File file;
+  Uint8List bytes;
+  MediaMetadata metadata;
+
+  _WebMediaEntry({
+    required this.file,
+    required this.bytes,
+    required this.metadata,
+  });
+
+  bool get isVideo => StorageService.isVideo(file.path);
 }
 
 /// Service responsible for local device storage, cryptographic SHA-256 seals,
@@ -499,13 +660,37 @@ class StorageService {
   static const int _fullHashMaxBytes = 30 * 1024 * 1024;
   static const int _chunkHashBytes = 2 * 1024 * 1024;
   static const int _maxMetaMemoryCacheEntries = 300;
+  static const int _prewarmMetadataLimit = 30;
 
   // 0ms in-memory index & metadata cache
   List<File>? _cachedPhotos;
   StorageStats? _cachedStats;
   final Map<String, MediaMetadata> _metaMemoryCache = <String, MediaMetadata>{};
+  bool _prewarmed = false;
+  Future<void>? _prewarmInFlight;
+
+  // Pure-local in-memory Web store (`web://FUL_...jpg`)
+  final List<_WebMediaEntry> _webEntries = <_WebMediaEntry>[];
+  final Map<String, _WebMediaEntry> _webEntriesMap = <String, _WebMediaEntry>{};
+  int _webSequenceCounter = 0;
 
   static String _cacheKey(String path) => path.replaceAll('\\', '/');
+  static bool _isWebPath(String path) => path.startsWith('web://');
+  static bool _useWebStore(String path) => kIsWeb || _isWebPath(path);
+
+  static bool _isPngBytes(Uint8List bytes, {String? path}) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return true;
+    }
+    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+      return false;
+    }
+    return path != null && path.toLowerCase().endsWith('.png');
+  }
 
   /// Synchronous 0ms access to warm gallery photo/video list (`null` if cold).
   List<File>? get peekCachedPhotos =>
@@ -517,6 +702,10 @@ class StorageService {
   /// Synchronous 0ms access to cached [MediaMetadata] for [path] (`null` if absent).
   MediaMetadata? peekCachedMetadata(String path) =>
       _metaMemoryCache[_cacheKey(path)];
+
+  /// Synchronous 0ms access to stored JPEG/PNG bytes for a Web memory photo (`null` if absent).
+  Uint8List? peekWebPhotoBytes(String path) =>
+      _webEntriesMap[_cacheKey(path)]?.bytes;
 
   void _putMetaCache(String path, MediaMetadata metadata) {
     final key = _cacheKey(path);
@@ -560,12 +749,63 @@ class StorageService {
     );
   }
 
-  /// Clear in-memory photo, stats, and metadata caches for isolated unit tests.
+  /// Clear in-memory photo, stats, metadata, and Web memory store caches for
+  /// isolated unit tests.
   @visibleForTesting
   void clearMemoryCacheForTest() {
     _cachedPhotos = null;
     _cachedStats = null;
     _metaMemoryCache.clear();
+    _webEntries.clear();
+    _webEntriesMap.clear();
+    _webSequenceCounter = 0;
+    _prewarmed = false;
+    _prewarmInFlight = null;
+  }
+
+  /// Idempotently pre-warm the saved media index, metadata for the first 30
+  /// items, and local storage stats so Gallery, Settings, and OfflineHub open
+  /// with zero loading spinners even on first visit.
+  Future<void> prewarmIndex() async {
+    if (_prewarmed && _cachedPhotos != null && _cachedStats != null) {
+      return;
+    }
+    final inFlight = _prewarmInFlight;
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = _runPrewarmIndex();
+    _prewarmInFlight = future;
+    try {
+      await future;
+      _prewarmed = true;
+    } finally {
+      if (identical(_prewarmInFlight, future)) {
+        _prewarmInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _runPrewarmIndex() async {
+    try {
+      final photos = await getSavedPhotos();
+      final topItems = photos.take(_prewarmMetadataLimit).toList();
+      await Future.wait([
+        for (final file in topItems)
+          if (peekCachedMetadata(file.path) == null)
+            loadMediaMetadata(file).catchError((Object _) => null),
+        getLocalStorageStats().catchError(
+          (Object _) => const StorageStats(
+            totalBytes: 0,
+            photoCount: 0,
+            videoCount: 0,
+          ),
+        ),
+      ]);
+    } catch (e) {
+      debugPrint('StorageService prewarmIndex error: $e');
+    }
   }
 
   /// Sidecar metadata path for a given media file path.
@@ -712,6 +952,76 @@ class StorageService {
     return imageFile.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
   }
 
+  String _uniqueWebPath(String ext) {
+    final now = DateTime.now();
+    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(now);
+    final millis = now.millisecond.toString().padLeft(3, '0');
+    var candidate = 'web://FUL_${timestamp}_$millis.$ext';
+    while (_webEntriesMap.containsKey(_cacheKey(candidate))) {
+      _webSequenceCounter++;
+      candidate = 'web://FUL_${timestamp}_${millis}_$_webSequenceCounter.$ext';
+    }
+    return candidate;
+  }
+
+  StorageStats _computeWebStorageStats() {
+    int totalBytes = 0;
+    int photoCount = 0;
+    int videoCount = 0;
+    for (final entry in _webEntries) {
+      totalBytes += entry.bytes.length;
+      if (entry.isVideo) {
+        videoCount++;
+      } else {
+        photoCount++;
+      }
+    }
+    return StorageStats(
+      totalBytes: totalBytes,
+      photoCount: photoCount,
+      videoCount: videoCount,
+    );
+  }
+
+  /// Store captured or imported Web photo bytes in the pure-local in-memory
+  /// store (`web://FUL_...jpg`), returning a synthetic [File] and updating the
+  /// memory list, stats, and metadata cache synchronously.
+  Future<File> savePhotoBytesForWeb(
+    Uint8List bytes, {
+    MediaMetadata? metadata,
+  }) async {
+    final storedBytes = Uint8List.fromList(bytes);
+    final ext = _isPngBytes(storedBytes) ? 'png' : 'jpg';
+    final virtualPath = _uniqueWebPath(ext);
+    final file = File(virtualPath);
+    final sha256 = await _hashBytesInMemory(storedBytes);
+    final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
+    final finalMeta = baseMeta.copyWith(sha256Hash: sha256);
+
+    final entry = _WebMediaEntry(
+      file: file,
+      bytes: storedBytes,
+      metadata: finalMeta,
+    );
+    _webEntries.insert(0, entry);
+    _webEntriesMap[_cacheKey(virtualPath)] = entry;
+    _putMetaCache(virtualPath, finalMeta);
+
+    if (kIsWeb && _cachedPhotos == null) {
+      _cachedPhotos = _webEntries.map((e) => e.file).toList();
+    } else {
+      _prependCachedPhoto(file);
+    }
+
+    if (kIsWeb && _cachedStats == null) {
+      _cachedStats = _computeWebStorageStats();
+    } else {
+      _adjustCachedStats(deltaBytes: storedBytes.length, deltaPhotos: 1);
+    }
+
+    return file;
+  }
+
   /// Save stamped photo file to local app storage with minimal I/O, compute
   /// SHA-256 off-thread, optionally archive [originalRawFile], write sidecar
   /// `.meta.json`, and sync to device album non-blocking.
@@ -748,22 +1058,12 @@ class StorageService {
     if (fileLen <= _fullHashMaxBytes) {
       // Single read in memory -> detect header + write + isolate hash + archive concurrently
       final bytes = await imageFile.readAsBytes();
-      final ext = (bytes.length >= 4 &&
-              bytes[0] == 0x89 &&
-              bytes[1] == 0x50 &&
-              bytes[2] == 0x4E &&
-              bytes[3] == 0x47)
-          ? 'png'
-          : (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8)
-              ? 'jpg'
-              : (imageFile.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg');
+      final ext = _isPngBytes(bytes, path: imageFile.path) ? 'png' : 'jpg';
       final destinationPath = await _uniquePath(dir, 'FUL', ext);
       savedFile = File(destinationPath);
 
       final writeFuture = savedFile.writeAsBytes(bytes, flush: false);
-      final hashFuture = bytes.length > 256 * 1024
-          ? compute(_computeSha256Isolate, bytes)
-          : Future.value(computeSha256Hex(bytes));
+      final hashFuture = _hashBytesInMemory(bytes);
       final origFuture = archiveOriginal();
 
       final results = await Future.wait([writeFuture, hashFuture, origFuture]);
@@ -872,9 +1172,18 @@ class StorageService {
     return savedFile;
   }
 
-  /// Load sidecar [MediaMetadata] from `<file.path>.meta.json` if present.
+  /// Load sidecar [MediaMetadata] from `<file.path>.meta.json` (or Web memory
+  /// store) if present.
   Future<MediaMetadata?> loadMediaMetadata(File file) async {
-    if (kIsWeb) return null;
+    if (_useWebStore(file.path)) {
+      final entry = _webEntriesMap[_cacheKey(file.path)];
+      if (entry == null) {
+        _removeMetaCache(file.path);
+        return null;
+      }
+      _putMetaCache(file.path, entry.metadata);
+      return entry.metadata;
+    }
     try {
       final metaFile = File(metadataPathFor(file.path));
       if (!await metaFile.exists()) {
@@ -901,10 +1210,29 @@ class StorageService {
       loadMediaMetadata(videoFile);
 
   /// Re-read [file] bytes, compute real SHA-256, and compare against the stored
-  /// digest in `<file.path>.meta.json`.
+  /// digest in `<file.path>.meta.json` (or Web memory store).
   Future<MediaIntegrityResult> verifyMediaIntegrity(File file) async {
-    if (kIsWeb) {
-      return const MediaIntegrityResult(state: IntegrityState.unverified);
+    if (_useWebStore(file.path)) {
+      final entry = _webEntriesMap[_cacheKey(file.path)];
+      if (entry == null) {
+        return const MediaIntegrityResult(state: IntegrityState.unverified);
+      }
+      final stored = entry.metadata.sha256Hash?.trim().toUpperCase();
+      final computed = await _hashBytesInMemory(entry.bytes);
+      if (stored == null || stored.isEmpty) {
+        return MediaIntegrityResult(
+          state: IntegrityState.unverified,
+          storedHash: null,
+          computedHash: computed,
+        );
+      }
+      return MediaIntegrityResult(
+        state: stored == computed
+            ? IntegrityState.verified
+            : IntegrityState.tampered,
+        storedHash: stored,
+        computedHash: computed,
+      );
     }
     try {
       if (!await file.exists()) {
@@ -932,14 +1260,24 @@ class StorageService {
     }
   }
 
-  /// Update ONLY the editable fieldwork note in `<file.path>.meta.json`.
-  /// Timestamp, GPS coordinates, address, and SHA-256 remain 100% locked.
+  /// Update ONLY the editable fieldwork note in `<file.path>.meta.json` (or Web
+  /// memory store). Timestamp, GPS coordinates, address, and SHA-256 remain locked.
   Future<MediaMetadata?> updateMediaNote(File file, String newNote) async {
-    if (kIsWeb) return null;
+    final trimmed = newNote.trim();
+    if (_useWebStore(file.path)) {
+      final entry = _webEntriesMap[_cacheKey(file.path)];
+      if (entry == null) return null;
+      final updated = entry.metadata.copyWith(
+        customNote: trimmed,
+        showCustomNote: trimmed.isNotEmpty,
+      );
+      entry.metadata = updated;
+      _putMetaCache(file.path, updated);
+      return updated;
+    }
     try {
       if (!await file.exists()) return null;
       final existing = await loadMediaMetadata(file);
-      final trimmed = newNote.trim();
       final MediaMetadata updated;
       if (existing != null) {
         updated = existing.copyWith(
@@ -969,10 +1307,16 @@ class StorageService {
     }
   }
 
-  /// Atomically persist an updated [MediaMetadata] sidecar and update the
-  /// in-memory metadata cache.
+  /// Atomically persist an updated [MediaMetadata] sidecar (or Web memory
+  /// entry) and update the in-memory metadata cache.
   Future<bool> savePhotoMetadataUpdate(File file, MediaMetadata updated) async {
-    if (kIsWeb) return false;
+    if (_useWebStore(file.path)) {
+      final entry = _webEntriesMap[_cacheKey(file.path)];
+      if (entry == null) return false;
+      entry.metadata = updated;
+      _putMetaCache(file.path, updated);
+      return true;
+    }
     try {
       if (!await file.exists()) return false;
       final metaFile = File(metadataPathFor(file.path));
@@ -985,10 +1329,13 @@ class StorageService {
     }
   }
 
-  /// Calculate real local storage usage across Fulook offline storage.
+  /// Calculate real local storage usage across Fulook offline storage (or Web
+  /// in-memory store).
   Future<StorageStats> getLocalStorageStats() async {
     if (kIsWeb) {
-      return const StorageStats(totalBytes: 0, photoCount: 0, videoCount: 0);
+      final stats = _computeWebStorageStats();
+      _cachedStats = stats;
+      return stats;
     }
     try {
       final dir = await _photosDirectory;
@@ -1054,10 +1401,15 @@ class StorageService {
   /// Helper to check if a file is a video.
   static bool isVideoFile(File file) => isVideo(file.path);
 
-  /// List all saved photos and videos from top-level local storage, sorted newest first.
-  /// Strictly skips `Originals/` & `Reports/` subdirectories and `.meta.json`/`.pdf` files.
+  /// List all saved photos and videos from top-level local storage (or Web
+  /// memory store), sorted newest first. Strictly skips `Originals/` &
+  /// `Reports/` subdirectories and `.meta.json`/`.pdf` files.
   Future<List<File>> getSavedPhotos() async {
-    if (kIsWeb) return [];
+    if (kIsWeb) {
+      final result = _webEntries.map((e) => e.file).toList();
+      _cachedPhotos = List<File>.of(result);
+      return result;
+    }
     try {
       final dir = await _photosDirectory;
       if (!await dir.exists()) return [];
@@ -1116,7 +1468,6 @@ class StorageService {
 
   /// Get path of the latest captured photo or video for thumbnail preview.
   Future<String?> getLatestPhotoPath() async {
-    if (kIsWeb) return null;
     final photos = await getSavedPhotos();
     if (photos.isNotEmpty) {
       return photos.first.path;
@@ -1139,44 +1490,110 @@ class StorageService {
     }
   }
 
+  Future<String> _hashBytesInMemory(Uint8List bytes) async {
+    if (bytes.length > 256 * 1024 && !kIsWeb) {
+      return compute(_computeSha256Isolate, bytes);
+    }
+    return computeSha256Hex(bytes);
+  }
+
   Future<String> _hashBytes(File file, Uint8List bytes) async {
     if (bytes.length <= _fullHashMaxBytes) {
-      if (bytes.length > 256 * 1024 && !kIsWeb) {
-        return compute(_computeSha256Isolate, bytes);
-      }
-      return computeSha256Hex(bytes);
+      return _hashBytesInMemory(bytes);
     }
     return computeFileSha256Hex(file);
   }
 
-  Future<File?> _transformPhoto(File file, _PhotoTransformOp op) async {
-    if (kIsWeb) return null;
+  Future<Uint8List?> _readPhotoBytes(File file) async {
+    if (_useWebStore(file.path)) {
+      return _webEntriesMap[_cacheKey(file.path)]?.bytes;
+    }
     if (!await file.exists()) return null;
     final bytes = await file.readAsBytes();
-    if (bytes.isEmpty) return null;
+    return bytes.isEmpty ? null : bytes;
+  }
 
-    final isPng = (bytes.length >= 4 &&
-            bytes[0] == 0x89 &&
-            bytes[1] == 0x50 &&
-            bytes[2] == 0x4E &&
-            bytes[3] == 0x47) ||
-        file.path.toLowerCase().endsWith('.png');
+  Future<DateTime> _resolveFallbackTimestamp(File file) async {
+    if (_useWebStore(file.path)) {
+      return _webEntriesMap[_cacheKey(file.path)]?.metadata.timestamp ??
+          DateTime.now();
+    }
+    try {
+      return await file.lastModified();
+    } catch (_) {
+      return DateTime.now();
+    }
+  }
 
+  Future<File?> _applyPhotoTransform(
+    File file,
+    _PhotoTransformOp op, {
+    CameraAspectRatio? cropRatio,
+    bool createSidecarIfMissing = false,
+  }) async {
+    final isWebEntry = _useWebStore(file.path);
+    if (op == _PhotoTransformOp.cropAspectRatio &&
+        cropRatio == CameraAspectRatio.ratioFull) {
+      if (isWebEntry) {
+        return _webEntriesMap.containsKey(_cacheKey(file.path)) ? file : null;
+      }
+      return await file.exists() ? file : null;
+    }
+
+    final bytes = await _readPhotoBytes(file);
+    if (bytes == null || bytes.isEmpty) return null;
+
+    final isPng = _isPngBytes(bytes, path: file.path);
     final outBytes = await compute(
       _transformPhotoIsolate,
-      _PhotoTransformRequest(bytes, isPng: isPng, op: op),
+      _PhotoTransformRequest(
+        bytes,
+        isPng: isPng,
+        op: op,
+        cropRatio: cropRatio,
+      ),
     );
     if (outBytes == null || outBytes.isEmpty) return null;
+
+    if (isWebEntry) {
+      final entry = _webEntriesMap[_cacheKey(file.path)];
+      if (entry == null) return null;
+      final oldLen = entry.bytes.length;
+      entry.bytes = outBytes;
+      _adjustCachedStats(deltaBytes: outBytes.length - oldLen);
+      final newHash = await _hashBytesInMemory(outBytes);
+      final updatedMeta = entry.metadata.copyWith(
+        sha256Hash: newHash,
+        aspectRatio:
+            (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
+                ? cropRatio.displayName
+                : null,
+      );
+      entry.metadata = updatedMeta;
+      _putMetaCache(file.path, updatedMeta);
+      return file;
+    }
 
     await _writeBytesAtomically(file, outBytes);
     _adjustCachedStats(deltaBytes: outBytes.length - bytes.length);
 
     final metaFile = File(metadataPathFor(file.path));
-    if (await metaFile.exists()) {
-      final existing = await loadMediaMetadata(file);
-      if (existing != null) {
+    final hasSidecar = await metaFile.exists();
+    if (hasSidecar || createSidecarIfMissing) {
+      final existing = hasSidecar ? await loadMediaMetadata(file) : null;
+      final baseMeta = existing ??
+          (createSidecarIfMissing
+              ? MediaMetadata(timestamp: await _resolveFallbackTimestamp(file))
+              : null);
+      if (baseMeta != null) {
         final newHash = await _hashBytes(file, outBytes);
-        final updatedMeta = existing.copyWith(sha256Hash: newHash);
+        final updatedMeta = baseMeta.copyWith(
+          sha256Hash: newHash,
+          aspectRatio:
+              (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
+                  ? cropRatio.displayName
+                  : null,
+        );
         await _writeMetadataAtomically(metaFile, updatedMeta);
         _putMetaCache(file.path, updatedMeta);
       }
@@ -1186,10 +1603,10 @@ class StorageService {
   }
 
   /// Rotate a saved photo 90° clockwise off-thread, persist atomically, and
-  /// update `.meta.json` `sha256Hash` + memory cache if a sidecar exists.
+  /// update `.meta.json` `sha256Hash` + memory cache (or Web store).
   Future<File?> rotatePhoto90(File file) async {
     try {
-      return await _transformPhoto(file, _PhotoTransformOp.rotate90);
+      return await _applyPhotoTransform(file, _PhotoTransformOp.rotate90);
     } catch (e) {
       debugPrint('StorageService rotatePhoto90 error: $e');
       return null;
@@ -1197,56 +1614,232 @@ class StorageService {
   }
 
   /// Mirror-flip a saved photo horizontally off-thread, persist atomically,
-  /// and update `.meta.json` `sha256Hash` + memory cache if a sidecar exists.
+  /// and update `.meta.json` `sha256Hash` + memory cache (or Web store).
   Future<File?> flipPhotoHorizontal(File file) async {
     try {
-      return await _transformPhoto(file, _PhotoTransformOp.flipHorizontal);
+      return await _applyPhotoTransform(
+        file,
+        _PhotoTransformOp.flipHorizontal,
+      );
     } catch (e) {
       debugPrint('StorageService flipPhotoHorizontal error: $e');
       return null;
     }
   }
 
+  /// Crop a saved photo centered to [ratio] (`ratio4_3`, `ratio16_9`, `ratio1_1`,
+  /// or no-op for `ratioFull`) off-thread, overwrite atomically, and update
+  /// `sha256Hash` + `aspectRatio` in `.meta.json` + memory cache (or Web store).
+  Future<File?> cropPhotoToAspectRatio(
+    File file,
+    CameraAspectRatio ratio,
+  ) async {
+    try {
+      return await _applyPhotoTransform(
+        file,
+        _PhotoTransformOp.cropAspectRatio,
+        cropRatio: ratio,
+        createSidecarIfMissing: true,
+      );
+    } catch (e) {
+      debugPrint('StorageService cropPhotoToAspectRatio error: $e');
+      return null;
+    }
+  }
+
+  /// Enhance photo clarity off-thread (`contrast: 1.16, brightness: 1.04,
+  /// saturation: 1.08`), overwrite atomically, and update `.meta.json` +
+  /// memory cache (or Web store).
+  Future<File?> enhancePhotoClarity(File file) async {
+    try {
+      return await _applyPhotoTransform(
+        file,
+        _PhotoTransformOp.enhanceClarity,
+        createSidecarIfMissing: true,
+      );
+    } catch (e) {
+      debugPrint('StorageService enhancePhotoClarity error: $e');
+      return null;
+    }
+  }
+
+  /// Stitch [beforeFile] and [afterFile] side-by-side at uniform height
+  /// (`width <= 1600`) with an `8px` dark center divider, encode JPEG, save with
+  /// note `'Đối chiếu Trước – Sau'`, and return the new stitched [File].
+  Future<File?> stitchBeforeAfterPhotos(
+    File beforeFile,
+    File afterFile,
+  ) async {
+    try {
+      final results = await Future.wait([
+        _readPhotoBytes(beforeFile),
+        _readPhotoBytes(afterFile),
+        loadMediaMetadata(beforeFile),
+        loadMediaMetadata(afterFile),
+      ]);
+      final beforeBytes = results[0] as Uint8List?;
+      final afterBytes = results[1] as Uint8List?;
+      if (beforeBytes == null ||
+          beforeBytes.isEmpty ||
+          afterBytes == null ||
+          afterBytes.isEmpty) {
+        return null;
+      }
+      final beforeMeta = results[2] as MediaMetadata?;
+      final afterMeta = results[3] as MediaMetadata?;
+
+      final stitchedBytes = await compute(
+        _stitchBeforeAfterIsolate,
+        _StitchRequest(beforeBytes, afterBytes),
+      );
+      if (stitchedBytes == null || stitchedBytes.isEmpty) return null;
+
+      final baseMeta = afterMeta ?? beforeMeta;
+      final mergedMeta = MediaMetadata(
+        timestamp: DateTime.now(),
+        latitude: afterMeta?.latitude ?? beforeMeta?.latitude,
+        longitude: afterMeta?.longitude ?? beforeMeta?.longitude,
+        altitude: afterMeta?.altitude ?? beforeMeta?.altitude,
+        accuracy: afterMeta?.accuracy ?? beforeMeta?.accuracy,
+        heading: afterMeta?.heading ?? beforeMeta?.heading,
+        address: afterMeta?.address ?? beforeMeta?.address,
+        appName: baseMeta?.appName ?? 'FULOOK',
+        showAppName: baseMeta?.showAppName ?? true,
+        customNote: 'Đối chiếu Trước – Sau',
+        showCustomNote: true,
+        watermarkPosition:
+            baseMeta?.watermarkPosition ?? WatermarkPosition.bottomLeft,
+        burnedIn: (beforeMeta?.burnedIn ?? false) ||
+            (afterMeta?.burnedIn ?? false),
+        projectName: baseMeta?.projectName ?? '',
+        inspectorName: baseMeta?.inspectorName ?? '',
+        coordinateFormat: baseMeta?.coordinateFormat ?? 'dec',
+        satelliteSummary: baseMeta?.satelliteSummary,
+      );
+
+      if (kIsWeb ||
+          _isWebPath(beforeFile.path) ||
+          _isWebPath(afterFile.path)) {
+        return await savePhotoBytesForWeb(stitchedBytes, metadata: mergedMeta);
+      }
+
+      final dir = await _photosDirectory;
+      final tmpFile = File(
+        '${dir.path}/.stitch_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
+      try {
+        await tmpFile.writeAsBytes(stitchedBytes, flush: true);
+        return await savePhoto(tmpFile, metadata: mergedMeta);
+      } finally {
+        try {
+          if (await tmpFile.exists()) {
+            await tmpFile.delete();
+          }
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('StorageService stitchBeforeAfterPhotos error: $e');
+      return null;
+    }
+  }
+
+  static String _csvEscape(String value) {
+    if (value.contains(',') ||
+        value.contains('"') ||
+        value.contains('\n') ||
+        value.contains('\r')) {
+      return '"${value.replaceAll('"', '""')}"';
+    }
+    return value;
+  }
+
+  /// Build a UTF-8 CSV location log (`STT,Tep,ThoiGian,ViDo,KinhDo,DiaChi,GhiChu`)
+  /// 100% offline with RFC-4180 quote escaping.
+  String buildCsvLocationLog(
+    List<File> files,
+    Map<String, MediaMetadata?> metadataMap,
+  ) {
+    final lines = <String>[
+      'STT,Tep,ThoiGian,ViDo,KinhDo,DiaChi,GhiChu',
+    ];
+    for (int i = 0; i < files.length; i++) {
+      final file = files[i];
+      final meta = metadataMap[file.path] ??
+          metadataMap[_cacheKey(file.path)] ??
+          peekCachedMetadata(file.path);
+      final fileName = file.path.split(RegExp(r'[/\\]')).last;
+      final timeStr = meta != null
+          ? DateFormat('yyyy-MM-dd HH:mm:ss').format(meta.timestamp)
+          : '';
+      final lat = meta?.latitude;
+      final lng = meta?.longitude;
+      final latStr = (lat != null && lat.isFinite)
+          ? lat.toStringAsFixed(6)
+          : '';
+      final lngStr = (lng != null && lng.isFinite)
+          ? lng.toStringAsFixed(6)
+          : '';
+      final addrStr = meta?.address ?? '';
+      final noteStr = meta?.customNote ?? '';
+
+      lines.add(
+        [
+          '${i + 1}',
+          _csvEscape(fileName),
+          _csvEscape(timeStr),
+          latStr,
+          lngStr,
+          _csvEscape(addrStr),
+          _csvEscape(noteStr),
+        ].join(','),
+      );
+    }
+    return lines.join('\n');
+  }
+
   /// Re-apply or bake watermark onto a saved photo 100% offline using
   /// archived `originalPath` source bytes when available (falling back to
-  /// [photoFile] bytes), then update sidecar `burnedIn`, `sha256Hash`, and
-  /// the memory cache atomically.
+  /// [photoFile] bytes or Web memory bytes), then update sidecar `burnedIn`,
+  /// `sha256Hash`, and the memory cache atomically.
   Future<File?> retroApplyWatermark(
     File photoFile,
     SettingsModel settings,
   ) async {
-    if (kIsWeb) return null;
+    final isWebEntry = _useWebStore(photoFile.path);
     try {
-      if (!await photoFile.exists()) return null;
-      final oldLen = await photoFile.length();
-      final existing = await loadMediaMetadata(photoFile);
-
+      final _WebMediaEntry? webEntry;
+      final MediaMetadata? existing;
+      final int oldLen;
       Uint8List? sourceBytes;
-      final origPath = existing?.originalPath;
-      if (origPath != null && origPath.isNotEmpty) {
-        final origFile = File(origPath);
-        if (await origFile.exists()) {
-          final raw = await origFile.readAsBytes();
-          if (raw.isNotEmpty) {
-            sourceBytes = raw;
+
+      if (isWebEntry) {
+        webEntry = _webEntriesMap[_cacheKey(photoFile.path)];
+        if (webEntry == null || webEntry.bytes.isEmpty) return null;
+        existing = webEntry.metadata;
+        oldLen = webEntry.bytes.length;
+        sourceBytes = webEntry.bytes;
+      } else {
+        webEntry = null;
+        if (!await photoFile.exists()) return null;
+        oldLen = await photoFile.length();
+        existing = await loadMediaMetadata(photoFile);
+
+        final origPath = existing?.originalPath;
+        if (origPath != null && origPath.isNotEmpty) {
+          final origFile = File(origPath);
+          if (await origFile.exists()) {
+            final raw = await origFile.readAsBytes();
+            if (raw.isNotEmpty) {
+              sourceBytes = raw;
+            }
           }
         }
+        sourceBytes ??= await photoFile.readAsBytes();
       }
-      sourceBytes ??= await photoFile.readAsBytes();
       if (sourceBytes.isEmpty) return null;
 
-      final DateTime timestamp;
-      if (existing != null) {
-        timestamp = existing.timestamp;
-      } else {
-        DateTime fallbackTs;
-        try {
-          fallbackTs = await photoFile.lastModified();
-        } catch (_) {
-          fallbackTs = DateTime.now();
-        }
-        timestamp = fallbackTs;
-      }
+      final DateTime timestamp =
+          existing?.timestamp ?? await _resolveFallbackTimestamp(photoFile);
 
       Position? pos;
       final lat = existing?.latitude;
@@ -1306,6 +1899,22 @@ class StorageService {
       );
       if (stampedBytes.isEmpty) return null;
 
+      if (webEntry != null) {
+        webEntry.bytes = stampedBytes;
+        _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
+        final newHash = await _hashBytesInMemory(stampedBytes);
+        final updatedMeta = webEntry.metadata.copyWith(
+          burnedIn: settings.showWatermark,
+          sha256Hash: newHash,
+          watermarkPosition: settings.watermarkPosition,
+          watermarkStyle: settings.watermarkStyle,
+          coordinateFormat: settings.coordinateFormat.name,
+        );
+        webEntry.metadata = updatedMeta;
+        _putMetaCache(photoFile.path, updatedMeta);
+        return photoFile;
+      }
+
       await _writeBytesAtomically(photoFile, stampedBytes);
       _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
 
@@ -1331,10 +1940,23 @@ class StorageService {
     }
   }
 
-  /// Delete a photo or video from local app storage, along with its `.meta.json`
-  /// sidecar file if present so no orphan files remain.
+  /// Delete a photo or video from local app storage (or Web memory store),
+  /// along with its `.meta.json` sidecar file if present so no orphan files remain.
   Future<bool> deletePhoto(File photoFile) async {
-    if (kIsWeb) return true;
+    if (_useWebStore(photoFile.path)) {
+      final key = _cacheKey(photoFile.path);
+      final removed = _webEntriesMap.remove(key);
+      _webEntries.removeWhere((e) => _cacheKey(e.file.path) == key);
+      _removeCachedPhoto(photoFile.path);
+      _removeMetaCache(photoFile.path);
+      if (removed == null) return false;
+      _adjustCachedStats(
+        deltaBytes: -removed.bytes.length,
+        deltaPhotos: removed.isVideo ? 0 : -1,
+        deltaVideos: removed.isVideo ? -1 : 0,
+      );
+      return true;
+    }
     int removedBytes = 0;
     final wasVideo = isVideoFile(photoFile);
     try {

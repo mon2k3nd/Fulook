@@ -193,7 +193,7 @@ class WatermarkService {
     }
   }
 
-  /// Apply watermark (and optional aspect-ratio crop / horizontal mirror) to image file at [imagePath].
+  /// Apply watermark (and optional aspect-ratio crop / color filter / horizontal mirror) to image file at [imagePath].
   Future<File> applyWatermark({
     required String imagePath,
     required SettingsModel settings,
@@ -204,6 +204,7 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    int? photoNumber,
     bool mirrorPhoto = false,
   }) async {
     if (kIsWeb) {
@@ -213,9 +214,10 @@ class WatermarkService {
     }
     final rawFile = File(imagePath);
 
-    // 0ms fast-path when watermark is OFF, no mirror, and full aspect ratio is already JPEG
+    // 0ms fast-path when watermark is OFF, no mirror, no color filter, and full aspect ratio is already JPEG
     if (!settings.showWatermark &&
         !mirrorPhoto &&
+        settings.colorFilter.colorMatrix == null &&
         settings.aspectRatio == CameraAspectRatio.ratioFull) {
       final lower = imagePath.toLowerCase();
       if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
@@ -234,6 +236,7 @@ class WatermarkService {
       gnss: gnss,
       env: env,
       shortHash: shortHash,
+      photoNumber: photoNumber,
       mirrorPhoto: mirrorPhoto,
     );
 
@@ -330,11 +333,13 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    int? photoNumber,
     bool mirrorPhoto = false,
   }) async {
-    // 0ms fast-path when watermark is OFF, no mirror, ratioFull is selected, and input is JPEG
+    // 0ms fast-path when watermark is OFF, no mirror, no color filter, ratioFull is selected, and input is JPEG
     if (!settings.showWatermark &&
         !mirrorPhoto &&
+        settings.colorFilter.colorMatrix == null &&
         settings.aspectRatio == CameraAspectRatio.ratioFull &&
         _isJpegBytes(imageBytes)) {
       return imageBytes;
@@ -350,6 +355,7 @@ class WatermarkService {
       gnss: gnss,
       env: env,
       shortHash: shortHash,
+      photoNumber: photoNumber,
       mirrorPhoto: mirrorPhoto,
     );
 
@@ -408,6 +414,7 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    int? photoNumber,
     bool mirrorPhoto = false,
   }) async {
     ui.Codec? codec;
@@ -457,10 +464,13 @@ class WatermarkService {
         }
       }
 
-      // Fast-path: watermark OFF, no aspect-ratio crop needed, no mirror, already JPEG
+      final filterMatrix = settings.colorFilter.colorMatrix;
+
+      // Fast-path: watermark OFF, no aspect-ratio crop needed, no mirror, no color filter, already JPEG
       if (!settings.showWatermark &&
           !needsCrop &&
           !mirrorPhoto &&
+          filterMatrix == null &&
           _isJpegBytes(imageBytes)) {
         return const _CanvasRenderResult(skippedNoOp: true);
       }
@@ -472,6 +482,10 @@ class WatermarkService {
       final canvas = Canvas(recorder);
       final dstRect = Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble());
       canvas.drawRect(dstRect, Paint()..color = Colors.black);
+      final photoPaint = Paint()..filterQuality = FilterQuality.high;
+      if (filterMatrix != null) {
+        photoPaint.colorFilter = ColorFilter.matrix(filterMatrix);
+      }
       if (mirrorPhoto) {
         canvas.save();
         canvas.translate(outW.toDouble(), 0);
@@ -480,7 +494,7 @@ class WatermarkService {
           photo,
           srcRect,
           dstRect,
-          Paint()..filterQuality = FilterQuality.high,
+          photoPaint,
         );
         canvas.restore();
       } else {
@@ -488,7 +502,7 @@ class WatermarkService {
           photo,
           srcRect,
           dstRect,
-          Paint()..filterQuality = FilterQuality.high,
+          photoPaint,
         );
       }
 
@@ -520,6 +534,7 @@ class WatermarkService {
           gnss: gnss,
           env: env,
           shortHash: shortHash,
+          photoNumber: photoNumber,
         );
 
         if (!prepared.isEmpty) {
@@ -604,6 +619,7 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    int? photoNumber,
   }) async {
     if (!settings.showWatermark) return const _PreparedWatermark.empty();
 
@@ -621,17 +637,22 @@ class WatermarkService {
     final showNote = settings.showCustomNote && cleanNote.isNotEmpty;
     final showHashRow = settings.showHash && cleanHash.isNotEmpty;
 
+    final telemetryItems = FulookWatermarkFormatter.buildTelemetryItems(
+      settings: settings,
+      position: position,
+      compassHeading: compassHeading,
+      gnss: gnss,
+      env: env,
+      photoNumber: photoNumber,
+    );
+
     final hasContent = showBrand ||
         settings.showDateTime ||
-        settings.showCoordinates ||
-        settings.showAltitude ||
-        settings.showAccuracy ||
-        settings.showHeading ||
+        telemetryItems.isNotEmpty ||
         showAddress ||
         showNote ||
         showProject ||
         showInspector ||
-        settings.showSensorData ||
         showHashRow;
 
     if (!hasContent) return const _PreparedWatermark.empty();
@@ -1059,13 +1080,6 @@ class WatermarkService {
     }
 
     // 3. Address & telemetry
-    final telemetryItems = FulookWatermarkFormatter.buildTelemetryItems(
-      settings: settings,
-      position: position,
-      compassHeading: compassHeading,
-      gnss: gnss,
-      env: env,
-    );
 
     void addAddress() {
       if (!showAddress) return;
@@ -1280,6 +1294,7 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
+    int? photoNumber,
     int width = 720,
   }) async {
     if (kIsWeb || !settings.showWatermark) return null;
@@ -1316,6 +1331,7 @@ class WatermarkService {
         gnss: gnss,
         env: env,
         shortHash: shortHash,
+        photoNumber: photoNumber,
       );
 
       if (prepared.isEmpty) return null;

@@ -1472,4 +1472,634 @@ void main() {
       },
     );
   });
+
+  group('Toolkit Pro UI Regression Tests', () {
+    setUp(() async {
+      await LocationService.instance.clearDistanceAnchor();
+    });
+
+    tearDown(() async {
+      await LocationService.instance.clearDistanceAnchor();
+    });
+
+    testWidgets(
+      'FulookWatermarkWidget renders #001 counter & Distance Anchor telemetry cleanly across all 5 styles',
+      (tester) async {
+        await tester.runAsync(
+          () => LocationService.instance.setDistanceAnchor(
+            label: 'Mốc 0',
+            latitude: 21.0361,
+            longitude: 105.7908,
+          ),
+        );
+        final pos = Position(
+          latitude: 21.0371,
+          longitude: 105.7908,
+          timestamp: DateTime(2026, 12, 5, 14, 0, 0),
+          accuracy: 5.0,
+          altitude: 10.0,
+          altitudeAccuracy: 5.0,
+          heading: 0.0,
+          headingAccuracy: 0.0,
+          speed: 0.0,
+          speedAccuracy: 0.0,
+        );
+
+        _setViewport(tester, const Size(320, 568));
+        for (int style = 0; style <= 4; style++) {
+          final settings = SettingsModel(
+            watermarkStyle: style,
+            showCounter: true,
+            photoCounter: 1,
+            showAnchorDistance: true,
+            showCoordinates: true,
+            showAddress: true,
+          );
+          await _pumpAndCheckNoOverflow(
+            tester,
+            Scaffold(
+              body: Center(
+                child: FulookWatermarkWidget(
+                  settings: settings,
+                  timestamp: DateTime(2026, 12, 5, 14, 0, 0),
+                  position: pos,
+                  address: 'Cầu Giấy, Hà Nội',
+                  photoNumber: 1,
+                  maxWidth: 220.0,
+                ),
+              ),
+            ),
+          );
+          expect(find.textContaining('#001'), findsOneWidget);
+          expect(find.textContaining('Cách mốc:'), findsOneWidget);
+        }
+      },
+    );
+
+    testWidgets(
+      'CameraScreen Quick-Tools filters, #001 counter & 0m anchor render & toggle cleanly across themes & 320x568/858x396',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              await LocationService.instance.clearDistanceAnchor();
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              CameraScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            await tester.tap(find.byIcon(Icons.tune_rounded));
+            await tester.pump(const Duration(milliseconds: 300));
+
+            expect(find.text('Bộ lọc'), findsOneWidget);
+            for (final label in const [
+              'Gốc',
+              'Rõ nét',
+              'Tài liệu',
+              'Sáng đêm',
+              'Phim dịu',
+              'Đếm #001',
+              'Đo mốc 0m',
+              'Đặt mốc 0m',
+            ]) {
+              expect(
+                find.text(label),
+                findsOneWidget,
+                reason: '${themeMode.name} @ $vp missing $label',
+              );
+            }
+
+            Future<void> tapTool(String label) async {
+              final finder = find.text(label);
+              await tester.ensureVisible(finder);
+              await tester.pump();
+              await tester.tap(finder);
+              await tester.pump(const Duration(milliseconds: 200));
+            }
+
+            await tapTool('Rõ nét');
+            expect(
+              SettingsController.instance.settings.colorFilter,
+              CameraFilterPreset.vivid,
+            );
+
+            await tapTool('Tài liệu');
+            expect(
+              SettingsController.instance.settings.colorFilter,
+              CameraFilterPreset.document,
+            );
+
+            await tapTool('Đếm #001');
+            expect(SettingsController.instance.settings.showCounter, isTrue);
+
+            await tapTool('Đo mốc 0m');
+            expect(
+              SettingsController.instance.settings.showAnchorDistance,
+              isTrue,
+            );
+
+            await tapTool('Đặt mốc 0m');
+            expect(find.textContaining('mốc 0m'), findsWidgets);
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'StampStudioScreen Tab 2 counter (#001 reset) & 0m anchor switches work across themes & 320x568/858x396 without overflow',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+                photoCounter: 14,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              StampStudioScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            await tester.tap(find.text('Dữ liệu'));
+            await tester.pump(const Duration(milliseconds: 250));
+
+            final tabScrollable = find.descendant(
+              of: find.byType(ListView).first,
+              matching: find.byType(Scrollable),
+            ).first;
+
+            final counterLabel = find.text('Số thứ tự ảnh (#001)');
+            await tester.scrollUntilVisible(
+              counterLabel,
+              180.0,
+              scrollable: tabScrollable,
+            );
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(counterLabel, findsOneWidget);
+            expect(find.text('Hiện tại: #014'), findsOneWidget);
+
+            final counterSwitch = find.descendant(
+              of: find.ancestor(
+                of: counterLabel,
+                matching: find.byType(Row),
+              ).first,
+              matching: find.byType(FulookIosSwitch),
+            );
+            await tester.tap(counterSwitch);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(SettingsController.instance.settings.showCounter, isTrue);
+            expect(find.textContaining('#014'), findsWidgets);
+
+            final resetCounterBtn = find.text('Đặt lại #001');
+            await tester.ensureVisible(resetCounterBtn);
+            await tester.pump();
+            await tester.tap(resetCounterBtn);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(SettingsController.instance.settings.photoCounter, 1);
+            expect(find.text('Hiện tại: #001'), findsOneWidget);
+
+            final anchorLabel = find.text('Khoảng cách từ mốc 0m');
+            await tester.scrollUntilVisible(
+              anchorLabel,
+              180.0,
+              scrollable: tabScrollable,
+            );
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(anchorLabel, findsOneWidget);
+            final anchorSwitch = find.descendant(
+              of: find.ancestor(
+                of: anchorLabel,
+                matching: find.byType(Row),
+              ).first,
+              matching: find.byType(FulookIosSwitch),
+            );
+            await tester.tap(anchorSwitch);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(
+              SettingsController.instance.settings.showAnchorDistance,
+              isTrue,
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'SettingsScreen filter chips, #001 counter & 0m anchor switches work across themes & 320x568/858x396 without overflow',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              SettingsScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            final scrollable = find.byType(Scrollable).first;
+            final filterTitle = find.text('Bộ lọc màu');
+            await tester.scrollUntilVisible(
+              filterTitle,
+              180.0,
+              scrollable: scrollable,
+            );
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(filterTitle, findsOneWidget);
+
+            await tester.tap(find.text('Phim dịu'));
+            await tester.pump(const Duration(milliseconds: 150));
+            expect(
+              SettingsController.instance.settings.colorFilter,
+              CameraFilterPreset.warm,
+            );
+
+            Future<void> scrollAndToggleSwitch(String title) async {
+              final finder = find.text(title);
+              await tester.scrollUntilVisible(
+                finder,
+                180.0,
+                scrollable: scrollable,
+              );
+              await tester.pump(const Duration(milliseconds: 100));
+              expect(finder, findsOneWidget);
+              final sw = find.descendant(
+                of: find.ancestor(of: finder, matching: find.byType(Row)).first,
+                matching: find.byType(FulookIosSwitch),
+              );
+              await tester.tap(sw);
+              await tester.pump(const Duration(milliseconds: 150));
+            }
+
+            await scrollAndToggleSwitch('Đếm số thứ tự (#001)');
+            expect(SettingsController.instance.settings.showCounter, isTrue);
+
+            await scrollAndToggleSwitch('Đo khoảng cách mốc 0m');
+            expect(
+              SettingsController.instance.settings.showAnchorDistance,
+              isTrue,
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'GalleryScreen multi-select Xuất CSV & Ghép 2 ảnh bar and FullScreenPhotoViewer Cắt 1:1 & Làm nét work across themes & 320x568/858x396',
+      (tester) async {
+        final tempDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('fulook_gal_pro_'),
+        );
+        String? copiedClipboardText;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'getApplicationDocumentsDirectory') {
+              return tempDir!.path;
+            }
+            return null;
+          },
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          SystemChannels.platform,
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'Clipboard.setData') {
+              final args = methodCall.arguments as Map<dynamic, dynamic>?;
+              copiedClipboardText = args?['text'] as String?;
+            }
+            return null;
+          },
+        );
+        addTearDown(() async {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+          try {
+            if (tempDir != null && tempDir.existsSync()) {
+              tempDir.deleteSync(recursive: true);
+            }
+          } catch (_) {}
+        });
+
+        final savedPhotos = <File>[];
+        await tester.runAsync(() async {
+          final imgA = img.Image(width: 120, height: 80);
+          img.fill(imgA, color: img.ColorRgba8(40, 120, 210, 255));
+          final rawA = File('${tempDir!.path}/gal_a.jpg');
+          await rawA.writeAsBytes(img.encodeJpg(imgA, quality: 90));
+          savedPhotos.add(
+            await StorageService.instance.savePhoto(
+              rawA,
+              metadata: MediaMetadata(
+                timestamp: DateTime(2026, 12, 5, 16, 0, 0),
+                latitude: 21.0361,
+                longitude: 105.7908,
+                address: 'Cầu Giấy, Hà Nội',
+                customNote: 'Ảnh 1',
+                showCustomNote: true,
+              ),
+            ),
+          );
+
+          final imgB = img.Image(width: 120, height: 80);
+          img.fill(imgB, color: img.ColorRgba8(210, 90, 50, 255));
+          final rawB = File('${tempDir.path}/gal_b.jpg');
+          await rawB.writeAsBytes(img.encodeJpg(imgB, quality: 90));
+          savedPhotos.add(
+            await StorageService.instance.savePhoto(
+              rawB,
+              metadata: MediaMetadata(
+                timestamp: DateTime(2026, 12, 5, 16, 1, 0),
+                latitude: 21.0365,
+                longitude: 105.7910,
+                address: 'Cầu Giấy, Hà Nội',
+                customNote: 'Ảnh 2',
+                showCustomNote: true,
+              ),
+            ),
+          );
+        });
+
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() => SettingsController.instance.updateSettings(
+                  themeMode: themeMode,
+                ));
+            await _pumpAndCheckNoOverflow(
+              tester,
+              GalleryScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+            for (int i = 0;
+                i < 20 &&
+                    find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+                i++) {
+              await tester.runAsync(
+                  () => Future<void>.delayed(const Duration(milliseconds: 50)));
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+            expect(find.byType(GridView), findsOneWidget);
+
+            await tester.tap(find.text('Chọn'));
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(find.text('Xuất CSV'), findsOneWidget);
+
+            final gridTiles = find.descendant(
+              of: find.byType(GridView),
+              matching: find.byType(Image),
+            );
+            expect(gridTiles.evaluate().length, greaterThanOrEqualTo(2));
+            await tester.tap(
+              find
+                  .ancestor(
+                    of: gridTiles.at(0),
+                    matching: find.byType(GestureDetector),
+                  )
+                  .first,
+            );
+            await tester.pump(const Duration(milliseconds: 150));
+            await tester.tap(
+              find
+                  .ancestor(
+                    of: gridTiles.at(1),
+                    matching: find.byType(GestureDetector),
+                  )
+                  .first,
+            );
+            await tester.pump(const Duration(milliseconds: 200));
+
+            expect(find.text('Ghép 2 ảnh'), findsOneWidget);
+            expect(find.text('Xuất CSV'), findsOneWidget);
+
+            // Export CSV copies RFC-4180 log to clipboard
+            await tester.tap(find.text('Xuất CSV'));
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(
+              copiedClipboardText,
+              contains('STT,Tep,ThoiGian,ViDo,KinhDo,DiaChi,GhiChu'),
+            );
+            expect(copiedClipboardText, contains('21.036100,105.790800'));
+            // Dismiss SnackBar cleanly before next viewport iteration
+            ScaffoldMessenger.of(
+              tester.element(find.byType(GalleryScreen)),
+            ).clearSnackBars();
+            await tester.pump(const Duration(milliseconds: 300));
+          }
+        }
+
+        // Verify stitch action & FullScreenPhotoViewer Cắt 1:1 + Làm nét on narrow viewport
+        _setViewport(tester, const Size(320, 568));
+        await _pumpAndCheckNoOverflow(
+          tester,
+          GalleryScreen(key: UniqueKey()),
+        );
+        for (int i = 0;
+            i < 20 &&
+                find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+            i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await tester.tap(find.text('Chọn'));
+        await tester.pump(const Duration(milliseconds: 200));
+        final tiles = find.descendant(
+          of: find.byType(GridView),
+          matching: find.byType(Image),
+        );
+        await tester.tap(
+          find
+              .ancestor(
+                of: tiles.at(0),
+                matching: find.byType(GestureDetector),
+              )
+              .first,
+        );
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.tap(
+          find
+              .ancestor(
+                of: tiles.at(1),
+                matching: find.byType(GestureDetector),
+              )
+              .first,
+        );
+        await tester.pump(const Duration(milliseconds: 150));
+
+        await tester.tap(find.text('Ghép 2 ảnh'));
+        await tester.pump(const Duration(milliseconds: 50));
+        for (int i = 0;
+            i < 40 &&
+                find.text('Đã ghép 2 ảnh đối chiếu').evaluate().isEmpty;
+            i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(find.text('Đã ghép 2 ảnh đối chiếu'), findsOneWidget);
+        expect(
+          (await tester.runAsync(
+            () => StorageService.instance.getSavedPhotos(),
+          ))!
+              .length,
+          3,
+        );
+        ScaffoldMessenger.of(
+          tester.element(find.byType(GalleryScreen)),
+        ).clearSnackBars();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        // FullScreenPhotoViewer Cắt 1:1 & Làm nét actions across 320x568 & 858x396
+        for (final vp in const [Size(320, 568), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await _pumpAndCheckNoOverflow(
+            tester,
+            FullScreenPhotoViewer(
+              key: UniqueKey(),
+              photos: [savedPhotos.first],
+              initialIndex: 0,
+            ),
+          );
+          expect(find.byTooltip('Cắt khung ảnh'), findsOneWidget);
+          expect(find.byTooltip('Làm nét ảnh'), findsOneWidget);
+          if (vp.height > vp.width) {
+            expect(find.text('Cắt 1:1'), findsOneWidget);
+            expect(find.text('Làm nét'), findsOneWidget);
+          }
+        }
+
+        _setViewport(tester, const Size(320, 568));
+        await _pumpAndCheckNoOverflow(
+          tester,
+          FullScreenPhotoViewer(
+            key: UniqueKey(),
+            photos: [savedPhotos.first],
+            initialIndex: 0,
+          ),
+        );
+
+        await tester.tap(find.text('Cắt 1:1'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('Cắt tỉ lệ khung hình'), findsOneWidget);
+        expect(find.text('1:1'), findsOneWidget);
+        expect(find.text('4:3'), findsOneWidget);
+        expect(find.text('16:9'), findsOneWidget);
+
+        await tester.tap(find.text('1:1'));
+        await tester.pump(const Duration(milliseconds: 50));
+        for (int i = 0;
+            i < 40 && find.textContaining('Đã cắt ảnh').evaluate().isEmpty;
+            i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(find.textContaining('Đã cắt ảnh'), findsOneWidget);
+        ScaffoldMessenger.of(
+          tester.element(find.byType(FullScreenPhotoViewer)),
+        ).clearSnackBars();
+        await tester.pump(const Duration(milliseconds: 200));
+        final croppedBytes = await tester.runAsync(
+          () => savedPhotos.first.readAsBytes(),
+        );
+        final croppedDecoded = img.decodeImage(croppedBytes!);
+        expect(croppedDecoded!.width, croppedDecoded.height);
+
+        await tester.tap(find.text('Làm nét'));
+        await tester.pump(const Duration(milliseconds: 50));
+        for (int i = 0;
+            i < 40 &&
+                find
+                    .text('Đã tăng độ nét & tương phản ảnh')
+                    .evaluate()
+                    .isEmpty;
+            i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(
+          find.text('Đã tăng độ nét & tương phản ảnh'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'OfflineHubScreen THƯỚC ĐO KHOẢNG CÁCH GPS (0M) section renders & clears across themes & 320x568/858x396',
+      (tester) async {
+        for (final themeMode in FulookThemeMode.values) {
+          for (final vp in const [Size(320, 568), Size(858, 396)]) {
+            _setViewport(tester, vp);
+            await tester.runAsync(() async {
+              await SettingsController.instance.resetToDefaults();
+              await SettingsController.instance.updateSettings(
+                themeMode: themeMode,
+              );
+              await LocationService.instance.setDistanceAnchor(
+                label: 'Cổng Trạm A',
+                latitude: 21.0361,
+                longitude: 105.7908,
+              );
+            });
+            await _pumpAndCheckNoOverflow(
+              tester,
+              OfflineHubScreen(key: UniqueKey()),
+              themeMode: themeMode,
+            );
+
+            final scrollable = find.byType(Scrollable).first;
+            final sectionHeader = find.text('THƯỚC ĐO KHOẢNG CÁCH GPS (0M)');
+            await tester.scrollUntilVisible(
+              sectionHeader,
+              180.0,
+              scrollable: scrollable,
+            );
+            await tester.pump(const Duration(milliseconds: 150));
+
+            expect(sectionHeader, findsOneWidget);
+            expect(find.text('Đặt mốc 0m'), findsOneWidget);
+            expect(find.text('Xóa mốc'), findsOneWidget);
+            expect(find.textContaining('Cổng Trạm A'), findsOneWidget);
+
+            final clearBtn = find.text('Xóa mốc');
+            await tester.ensureVisible(clearBtn);
+            await tester.pump();
+            await tester.tap(clearBtn);
+            await tester.pump(const Duration(milliseconds: 200));
+
+            expect(LocationService.instance.hasDistanceAnchor, isFalse);
+            expect(
+              find.text('Đặt mốc 0m tại vị trí đứng để đo khoảng cách thực tế'),
+              findsOneWidget,
+            );
+          }
+        }
+      },
+    );
+  });
 }

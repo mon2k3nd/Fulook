@@ -450,6 +450,7 @@ class _CameraScreenState extends State<CameraScreen>
       }),
       loc.environmentStream
           .listen((e) => mounted ? setState(() => _currentEnv = e) : null),
+      loc.anchorStream.listen((_) => mounted ? setState(() {}) : null),
     ]);
 
     _syncHardwareSensors();
@@ -494,7 +495,6 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _loadMediaSummary() async {
-    if (kIsWeb) return;
     try {
       final files = await StorageService.instance.getSavedPhotos();
       String? latestAny;
@@ -506,10 +506,19 @@ class _CameraScreenState extends State<CameraScreen>
           break;
         }
       }
-      final validThumb = latestAny != null && await File(latestAny).exists();
-      final validPhoto = latestPhoto != null && await File(latestPhoto).exists();
-      final validGhost =
-          _ghostPhotoPath != null && await File(_ghostPhotoPath!).exists();
+      final validThumb = latestAny != null &&
+          (kIsWeb
+              ? StorageService.instance.peekWebPhotoBytes(latestAny) != null
+              : await File(latestAny).exists());
+      final validPhoto = latestPhoto != null &&
+          (kIsWeb
+              ? StorageService.instance.peekWebPhotoBytes(latestPhoto) != null
+              : await File(latestPhoto).exists());
+      final validGhost = _ghostPhotoPath != null &&
+          (kIsWeb
+              ? StorageService.instance.peekWebPhotoBytes(_ghostPhotoPath!) !=
+                  null
+              : await File(_ghostPhotoPath!).exists());
       if (mounted) {
         setState(() {
           _mediaCount = files.length;
@@ -910,6 +919,31 @@ class _CameraScreenState extends State<CameraScreen>
     HapticFeedback.selectionClick();
     await SettingsController.instance.updateSettings(gridType: type);
     _showMicroToast('Lưới: ${type.displayName}');
+  }
+
+  Future<void> _setColorFilter(CameraFilterPreset preset) async {
+    HapticFeedback.selectionClick();
+    await SettingsController.instance.updateSettings(colorFilter: preset);
+    if (mounted) _showMicroToast('Bộ lọc: ${preset.displayName}');
+  }
+
+  Future<void> _handleSetDistanceAnchor() async {
+    HapticFeedback.selectionClick();
+    final loc = LocationService.instance;
+    final pos = _currentPosition ?? loc.currentPosition;
+    final addr = _currentAddress ?? loc.currentAddress;
+    final ok = await loc.setDistanceAnchor(
+      label: addr,
+      latitude: pos?.latitude,
+      longitude: pos?.longitude,
+    );
+    if (!mounted) return;
+    setState(() {});
+    _showMicroToast(
+      ok
+          ? 'Đã đặt mốc 0m tại vị trí hiện tại'
+          : 'Chưa có tọa độ GPS để đặt mốc 0m',
+    );
   }
 
   void _toggleSelfieFillLight() {
@@ -1704,6 +1738,9 @@ class _CameraScreenState extends State<CameraScreen>
       final gnss = _currentGnss;
       final env = _currentEnv;
       final settings = SettingsController.instance.settings;
+      final int? photoNumber = settings.showCounter
+          ? await SettingsController.instance.consumeNextPhotoNumber()
+          : null;
       final timestamp = DateTime.now();
       final zoomLevel = _currentZoomLevel;
       final seq = ++_captureSeq;
@@ -1717,14 +1754,15 @@ class _CameraScreenState extends State<CameraScreen>
             _hasValidThumbnail = true;
           }
         });
-        _thumbPopAnim.forward(from: 0.0);
+        if (!kIsWeb) _thumbPopAnim.forward(from: 0.0);
       } else {
         _isCapturing = false;
       }
 
       if (kIsWeb) {
         final webBytes = await rawFile.readAsBytes();
-        await WatermarkService.instance.applyWatermarkToBytes(
+        final stampedWebBytes =
+            await WatermarkService.instance.applyWatermarkToBytes(
           imageBytes: webBytes,
           settings: settings,
           position: position,
@@ -1736,10 +1774,33 @@ class _CameraScreenState extends State<CameraScreen>
               ? StorageService.shortSha256(
                   StorageService.computeSha256Hex(webBytes))
               : null,
+          photoNumber: photoNumber,
           timestamp: timestamp,
           mirrorPhoto: shouldMirror,
         );
-        if (mounted && showDemoToast) _showMicroToast('Đã chụp ảnh (Web)');
+        final savedWebFile = await StorageService.instance.savePhotoBytesForWeb(
+          stampedWebBytes,
+          metadata: _buildMediaMetadata(
+            timestamp: timestamp,
+            settings: settings,
+            position: position,
+            address: address,
+            compassHeading: compassHeading,
+            gnss: gnss,
+            zoomLevel: zoomLevel,
+            burnedIn: settings.showWatermark,
+          ),
+        );
+        if (mounted) {
+          setState(() {
+            _latestPhotoOnlyPath = savedWebFile.path;
+            _latestThumbnailPath = savedWebFile.path;
+            _hasValidThumbnail = true;
+            _mediaCount += 1;
+          });
+          _thumbPopAnim.forward(from: 0.0);
+          if (showDemoToast) _showMicroToast('Đã chụp ảnh (Web)');
+        }
         return true;
       }
 
@@ -1752,6 +1813,7 @@ class _CameraScreenState extends State<CameraScreen>
         compassHeading: compassHeading,
         gnss: gnss,
         env: env,
+        photoNumber: photoNumber,
         timestamp: timestamp,
         zoomLevel: zoomLevel,
         mirrorPhoto: shouldMirror,
@@ -1777,6 +1839,7 @@ class _CameraScreenState extends State<CameraScreen>
     double? compassHeading,
     required GnssSnapshot gnss,
     required EnvironmentData env,
+    int? photoNumber,
     required DateTime timestamp,
     required double zoomLevel,
     required bool mirrorPhoto,
@@ -1799,6 +1862,7 @@ class _CameraScreenState extends State<CameraScreen>
         gnss: gnss,
         env: env,
         shortHash: previewHash,
+        photoNumber: photoNumber,
         timestamp: timestamp,
         mirrorPhoto: mirrorPhoto,
       );
@@ -2582,6 +2646,33 @@ class _CameraScreenState extends State<CameraScreen>
                               ],
                             ),
                           ),
+                          const SizedBox(height: 8),
+                          _drawerRow(
+                            colors: colors,
+                            label: 'Bộ lọc',
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (int i = 0;
+                                      i < CameraFilterPreset.values.length;
+                                      i++) ...[
+                                    if (i > 0) const SizedBox(width: 6),
+                                    _drawerChip(
+                                      colors: colors,
+                                      label: CameraFilterPreset
+                                          .values[i].displayName,
+                                      active: settings.colorFilter ==
+                                          CameraFilterPreset.values[i],
+                                      onTap: () => _setColorFilter(
+                                        CameraFilterPreset.values[i],
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
                           const SizedBox(height: 10),
                           Wrap(
                             spacing: 6,
@@ -2663,6 +2754,48 @@ class _CameraScreenState extends State<CameraScreen>
                                         : 'La bàn nổi: Tắt',
                                   );
                                 },
+                              ),
+                              _drawerChip(
+                                colors: colors,
+                                icon: Icons.format_list_numbered_rounded,
+                                label: 'Đếm #001',
+                                active: settings.showCounter,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  final next = !settings.showCounter;
+                                  SettingsController.instance.updateSettings(
+                                    showCounter: next,
+                                  );
+                                  _showMicroToast(
+                                    next ? 'Đếm #001: Bật' : 'Đếm #001: Tắt',
+                                  );
+                                },
+                              ),
+                              _drawerChip(
+                                colors: colors,
+                                icon: Icons.straighten_outlined,
+                                label: 'Đo mốc 0m',
+                                active: settings.showAnchorDistance,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  final next = !settings.showAnchorDistance;
+                                  SettingsController.instance.updateSettings(
+                                    showAnchorDistance: next,
+                                  );
+                                  _showMicroToast(
+                                    next
+                                        ? 'Đo mốc 0m: Bật'
+                                        : 'Đo mốc 0m: Tắt',
+                                  );
+                                },
+                              ),
+                              _drawerChip(
+                                colors: colors,
+                                icon: Icons.pin_drop_outlined,
+                                label: 'Đặt mốc 0m',
+                                active:
+                                    LocationService.instance.hasDistanceAnchor,
+                                onTap: _handleSetDistanceAnchor,
                               ),
                               _drawerChip(
                                 colors: colors,
@@ -3060,8 +3193,11 @@ class _CameraScreenState extends State<CameraScreen>
                 ),
                 if ((_ghostEnabled || _cameraMode == CameraMode.compare) &&
                     _compareSplitMode &&
-                    !kIsWeb &&
-                    (_ghostPhotoPath ?? _latestPhotoOnlyPath) != null)
+                    (_ghostPhotoPath ?? _latestPhotoOnlyPath) != null &&
+                    (!kIsWeb ||
+                        StorageService.instance.peekWebPhotoBytes(
+                                _ghostPhotoPath ?? _latestPhotoOnlyPath!) !=
+                            null))
                   _buildSplitCurtainHandle(colors, vfSize, geo),
                 if (settings.showWatermark)
                   _buildLiveWatermarkOverlay(
@@ -3385,7 +3521,7 @@ class _CameraScreenState extends State<CameraScreen>
       );
     }
     final dim = _resolvedPreviewSize(vfSize, isLandscape);
-    return FittedBox(
+    Widget preview = FittedBox(
       fit: BoxFit.cover,
       child: SizedBox(
         width: dim.width,
@@ -3393,6 +3529,15 @@ class _CameraScreenState extends State<CameraScreen>
         child: CameraPreview(_controller!),
       ),
     );
+    final filterMatrix =
+        SettingsController.instance.settings.colorFilter.colorMatrix;
+    if (filterMatrix != null) {
+      preview = ColorFiltered(
+        colorFilter: ColorFilter.matrix(filterMatrix),
+        child: preview,
+      );
+    }
+    return preview;
   }
 
   Widget _buildGhostOverlayImage(
@@ -3401,12 +3546,23 @@ class _CameraScreenState extends State<CameraScreen>
     _CameraGeometry geo,
   ) {
     final path = _ghostPhotoPath ?? _latestPhotoOnlyPath;
-    if (!kIsWeb && path != null && path.isNotEmpty) {
-      final refImage = Image.file(
-        File(path),
-        fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => _buildGhostEmptyPlaceholder(colors, geo),
-      );
+    final webGhostBytes = (kIsWeb && path != null && path.isNotEmpty)
+        ? StorageService.instance.peekWebPhotoBytes(path)
+        : null;
+    if (path != null &&
+        path.isNotEmpty &&
+        (!kIsWeb || webGhostBytes != null)) {
+      final refImage = kIsWeb
+          ? Image.memory(
+              webGhostBytes!,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => _buildGhostEmptyPlaceholder(colors, geo),
+            )
+          : Image.file(
+              File(path),
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => _buildGhostEmptyPlaceholder(colors, geo),
+            );
 
       if (_compareSplitMode) {
         return Positioned.fill(
@@ -3838,6 +3994,7 @@ class _CameraScreenState extends State<CameraScreen>
                 ? _computePreviewShortHash(
                     settings, _currentPosition, _currentTimestamp)
                 : null,
+            photoNumber: settings.photoCounter,
             previewScale: previewScale,
             rightAligned: pos == WatermarkPosition.bottomRight ||
                 pos == WatermarkPosition.topRight,
@@ -4574,6 +4731,12 @@ class _CameraScreenState extends State<CameraScreen>
   }) {
     final isVideoThumb = _latestThumbnailPath != null &&
         StorageService.isVideo(_latestThumbnailPath!);
+    final webThumbBytes = (_hasValidThumbnail &&
+            _latestThumbnailPath != null &&
+            kIsWeb &&
+            !isVideoThumb)
+        ? StorageService.instance.peekWebPhotoBytes(_latestThumbnailPath!)
+        : null;
     final boxSide = size + 6.0;
     return GestureDetector(
       onTap: _isRecordingVideo ? null : _openGallery,
@@ -4604,9 +4767,7 @@ class _CameraScreenState extends State<CameraScreen>
                       borderRadius: BorderRadius.circular(13),
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: _hasValidThumbnail &&
-                            _latestThumbnailPath != null &&
-                            !kIsWeb
+                    child: _hasValidThumbnail && _latestThumbnailPath != null
                         ? (isVideoThumb
                             ? ColoredBox(
                                 color: const Color(0xFF1B2633),
@@ -4618,18 +4779,39 @@ class _CameraScreenState extends State<CameraScreen>
                                   ),
                                 ),
                               )
-                            : Image.file(
-                                File(_latestThumbnailPath!),
-                                fit: BoxFit.cover,
-                                cacheWidth: 144,
-                                errorBuilder: (_, _, _) => Icon(
-                                  Icons.photo_outlined,
-                                  color: isOverlay
-                                      ? Colors.white70
-                                      : colors.muted,
-                                  size: 22,
-                                ),
-                              ))
+                            : (kIsWeb
+                                ? (webThumbBytes != null
+                                    ? Image.memory(
+                                        webThumbBytes,
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 144,
+                                        errorBuilder: (_, _, _) => Icon(
+                                          Icons.photo_outlined,
+                                          color: isOverlay
+                                              ? Colors.white70
+                                              : colors.muted,
+                                          size: 22,
+                                        ),
+                                      )
+                                    : Icon(
+                                        Icons.photo_library_outlined,
+                                        color: isOverlay
+                                            ? Colors.white70
+                                            : colors.muted,
+                                        size: 22,
+                                      ))
+                                : Image.file(
+                                    File(_latestThumbnailPath!),
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 144,
+                                    errorBuilder: (_, _, _) => Icon(
+                                      Icons.photo_outlined,
+                                      color: isOverlay
+                                          ? Colors.white70
+                                          : colors.muted,
+                                      size: 22,
+                                    ),
+                                  )))
                         : Icon(
                             Icons.photo_library_outlined,
                             color: isOverlay ? Colors.white70 : colors.muted,

@@ -658,6 +658,9 @@ class LocationService {
   static const String _keyCachedAddress = 'fulook_cached_address';
   static const String _keyCachedAddrLru = 'fulook_cached_addr_lru';
   static const String _keySavedPlaces = 'fulook_saved_places';
+  static const String _keyAnchorLat = 'fulook_anchor_lat';
+  static const String _keyAnchorLng = 'fulook_anchor_lng';
+  static const String _keyAnchorLabel = 'fulook_anchor_label';
   static const int _maxAddressLruEntries = 500;
 
   /// Approximate global EGM96 geoid undulation N (meters above WGS84 ellipsoid)
@@ -691,6 +694,9 @@ class LocationService {
   final List<_CachedAddressEntry> _addressLru = [];
   final List<SavedPlace> _savedPlaces = [];
   int _savedPlaceIdSeq = 0;
+  double? _anchorLatitude;
+  double? _anchorLongitude;
+  String? _anchorLabel;
 
   StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<dynamic>? _compassSubscription;
@@ -716,6 +722,7 @@ class LocationService {
   final _positionController = StreamController<Position>.broadcast();
   final _addressController = StreamController<String?>.broadcast();
   final _savedPlacesController = StreamController<List<SavedPlace>>.broadcast();
+  final _anchorController = StreamController<bool>.broadcast();
   late final StreamController<double?> _headingController =
       StreamController<double?>.broadcast(onListen: _ensureCompassStarted);
   late final StreamController<GnssSnapshot> _gnssController =
@@ -734,6 +741,14 @@ class LocationService {
   EnvironmentData get currentEnvironment => _currentEnvironment;
   bool get isUsingCachedLocation => _isUsingCachedLocation;
   List<SavedPlace> get savedPlaces => List<SavedPlace>.unmodifiable(_savedPlaces);
+  double? get anchorLatitude => _anchorLatitude;
+  double? get anchorLongitude => _anchorLongitude;
+  String? get anchorLabel => _anchorLabel;
+  bool get hasDistanceAnchor =>
+      _anchorLatitude != null &&
+      _anchorLongitude != null &&
+      _anchorLatitude!.isFinite &&
+      _anchorLongitude!.isFinite;
 
   bool get isGpsLocked =>
       !_isUsingCachedLocation &&
@@ -746,6 +761,7 @@ class LocationService {
   Stream<String?> get addressStream => _addressController.stream;
   Stream<List<SavedPlace>> get savedPlacesStream =>
       _savedPlacesController.stream;
+  Stream<bool> get anchorStream => _anchorController.stream;
   Stream<double?> get headingStream => _headingController.stream;
   Stream<GnssSnapshot> get gnssStream => _gnssController.stream;
   Stream<LevelReading> get levelStream => _levelController.stream;
@@ -1070,6 +1086,9 @@ class LocationService {
       // Load offline saved places (Tier-0 priority)
       _loadSavedPlacesFromPrefs(prefs);
 
+      // Load offline Distance Anchor (0m)
+      _loadDistanceAnchorFromPrefs(prefs);
+
       // Load 500-entry structured LRU address cache into memory for 0ms lookup
       final lruRaw = prefs.getString(_keyCachedAddrLru);
       if (lruRaw != null && lruRaw.isNotEmpty) {
@@ -1391,6 +1410,146 @@ class LocationService {
     if (!_savedPlacesController.isClosed) {
       _savedPlacesController.add(const []);
     }
+  }
+
+  void _loadDistanceAnchorFromPrefs(SharedPreferences prefs) {
+    final lat = prefs.getDouble(_keyAnchorLat);
+    final lng = prefs.getDouble(_keyAnchorLng);
+    final label = prefs.getString(_keyAnchorLabel);
+    if (lat != null &&
+        lng != null &&
+        lat.isFinite &&
+        lng.isFinite &&
+        (lat != 0.0 || lng != 0.0)) {
+      _anchorLatitude = lat;
+      _anchorLongitude = lng;
+      _anchorLabel =
+          (label != null && label.trim().isNotEmpty) ? label.trim() : null;
+      if (!_anchorController.isClosed) {
+        _anchorController.add(true);
+      }
+    }
+  }
+
+  /// Set and persist the offline Distance Anchor (`Mốc đo khoảng cách 0m`).
+  /// Uses explicit [latitude]/[longitude] if valid, otherwise [_currentPosition].
+  Future<bool> setDistanceAnchor({
+    String? label,
+    double? latitude,
+    double? longitude,
+  }) async {
+    double? lat;
+    double? lng;
+    if (latitude != null &&
+        longitude != null &&
+        latitude.isFinite &&
+        longitude.isFinite &&
+        (latitude != 0.0 || longitude != 0.0)) {
+      lat = latitude;
+      lng = longitude;
+    } else if (_currentPosition != null &&
+        _currentPosition!.latitude.isFinite &&
+        _currentPosition!.longitude.isFinite &&
+        (_currentPosition!.latitude != 0.0 ||
+            _currentPosition!.longitude != 0.0)) {
+      lat = _currentPosition!.latitude;
+      lng = _currentPosition!.longitude;
+    }
+
+    if (lat == null || lng == null) return false;
+
+    final cleanLabel = label?.trim();
+    final resolvedLabel = (cleanLabel != null && cleanLabel.isNotEmpty)
+        ? cleanLabel
+        : (_currentAddress != null && _currentAddress!.trim().isNotEmpty
+            ? _currentAddress!.trim()
+            : null);
+
+    _anchorLatitude = lat;
+    _anchorLongitude = lng;
+    _anchorLabel = resolvedLabel;
+    if (!_anchorController.isClosed) {
+      _anchorController.add(true);
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_keyAnchorLat, lat);
+      await prefs.setDouble(_keyAnchorLng, lng);
+      if (resolvedLabel != null && resolvedLabel.isNotEmpty) {
+        await prefs.setString(_keyAnchorLabel, resolvedLabel);
+      } else {
+        await prefs.remove(_keyAnchorLabel);
+      }
+    } catch (_) {}
+
+    return true;
+  }
+
+  /// Clear the persisted offline Distance Anchor.
+  Future<void> clearDistanceAnchor() async {
+    _anchorLatitude = null;
+    _anchorLongitude = null;
+    _anchorLabel = null;
+    if (!_anchorController.isClosed) {
+      _anchorController.add(false);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await Future.wait([
+        prefs.remove(_keyAnchorLat),
+        prefs.remove(_keyAnchorLng),
+        prefs.remove(_keyAnchorLabel),
+      ]);
+    } catch (_) {}
+  }
+
+  /// Compute offline distance & compass bearing from the active Distance Anchor
+  /// in `0ms` (`Cách mốc: Xm · Y° DIR`, or `km` when `>= 1000m`).
+  ({double meters, double bearingDeg, String formatted})? distanceFromAnchor([
+    Position? pos,
+  ]) {
+    if (!hasDistanceAnchor) return null;
+    final target = pos ?? _currentPosition;
+    if (target == null ||
+        !target.latitude.isFinite ||
+        !target.longitude.isFinite ||
+        (target.latitude == 0.0 && target.longitude == 0.0)) {
+      return null;
+    }
+
+    final aLat = _anchorLatitude!;
+    final aLng = _anchorLongitude!;
+    final meters = Geolocator.distanceBetween(
+      aLat,
+      aLng,
+      target.latitude,
+      target.longitude,
+    );
+    if (!meters.isFinite) return null;
+
+    final lat1 = aLat * math.pi / 180.0;
+    final lat2 = target.latitude * math.pi / 180.0;
+    final dLng = (target.longitude - aLng) * math.pi / 180.0;
+    final y = math.sin(dLng) * math.cos(lat2);
+    final x = math.cos(lat1) * math.sin(lat2) -
+        math.sin(lat1) * math.cos(lat2) * math.cos(dLng);
+    final rawBearing = math.atan2(y, x) * 180.0 / math.pi;
+    final bearingDeg = ((rawBearing % 360.0) + 360.0) % 360.0;
+
+    final degInt = bearingDeg.round() % 360;
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    final dir = dirs[((degInt + 22.5) ~/ 45) % 8];
+
+    final distStr = meters >= 1000.0
+        ? '${(meters / 1000.0).toStringAsFixed(2)}km'
+        : '${meters.round()}m';
+
+    return (
+      meters: meters,
+      bearingDeg: bearingDeg,
+      formatted: 'Cách mốc: $distStr · $degInt° $dir',
+    );
   }
 
   /// Applies instant offline address (Tier-0 saved places -> tiered LRU cache
@@ -2640,6 +2799,7 @@ class LocationService {
     if (!_positionController.isClosed) _positionController.close();
     if (!_addressController.isClosed) _addressController.close();
     if (!_savedPlacesController.isClosed) _savedPlacesController.close();
+    if (!_anchorController.isClosed) _anchorController.close();
     if (!_headingController.isClosed) _headingController.close();
     if (!_gnssController.isClosed) _gnssController.close();
     if (!_levelController.isClosed) _levelController.close();

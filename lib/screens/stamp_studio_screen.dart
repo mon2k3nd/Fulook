@@ -110,6 +110,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   StreamSubscription<GnssSnapshot>? _gnssSub;
   StreamSubscription<EnvironmentData>? _envSub;
   StreamSubscription<List<SavedPlace>>? _savedPlacesSub;
+  StreamSubscription<bool>? _anchorSub;
 
   Position? _currentPosition;
   String? _currentAddress;
@@ -168,6 +169,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _envSub = _locationService.environmentStream.listen((env) {
       if (mounted) setState(() => _currentEnv = env);
     });
+    _anchorSub = _locationService.anchorStream.listen((_) {
+      if (mounted) setState(() {});
+    });
 
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
@@ -209,6 +213,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _gnssSub?.cancel();
     _envSub?.cancel();
     _savedPlacesSub?.cancel();
+    _anchorSub?.cancel();
     _controller.removeListener(_onSettingsChanged);
     _projectController.dispose();
     _inspectorController.dispose();
@@ -694,6 +699,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                             shortHash: settings.showHash
                                 ? 'SHA256:9F4A1C2E...8B2E'
                                 : null,
+                            photoNumber: settings.photoCounter,
                             previewScale: cardPreviewScale,
                             rightAligned: isRight,
                             maxWidth: math.max(200.0, maxStampWidth),
@@ -910,6 +916,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     final sensorSubtitle = envText.isNotEmpty
         ? envText
         : 'Áp suất & nhiệt độ (nếu có cảm biến)';
+
+    final anchorDist = _locationService.distanceFromAnchor(_currentPosition);
+    final anchorSubtitle = anchorDist != null
+        ? anchorDist.formatted
+        : (_locationService.hasDistanceAnchor
+            ? 'Đang chờ tọa độ GPS'
+            : 'Chưa đặt mốc 0m');
 
     return [
       _buildDataPresetRow(c, settings),
@@ -1130,6 +1143,96 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               subtitle: sensorSubtitle,
               value: settings.showSensorData,
               onChanged: (v) => _controller.updateSettings(showSensorData: v),
+            ),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 11, 4, 11),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Số thứ tự ảnh (#001)',
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              'Hiện tại: #${settings.photoCounter.toString().padLeft(3, '0')}',
+                              style: TextStyle(
+                                color: c.ink2,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                _controller.updateSettings(photoCounter: 1);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.skyTint,
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  'Đặt lại #001',
+                                  style: TextStyle(
+                                    color: c.skyText,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  FulookIosSwitch(
+                    value: settings.showCounter,
+                    onChanged: (v) =>
+                        _controller.updateSettings(showCounter: v),
+                  ),
+                ],
+              ),
+            ),
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: 4,
+              endIndent: 4,
+              color: c.hairline,
+            ),
+            _buildSwitchRow(
+              c,
+              title: 'Khoảng cách từ mốc 0m',
+              subtitle: anchorSubtitle,
+              value: settings.showAnchorDistance,
+              onChanged: (v) =>
+                  _controller.updateSettings(showAnchorDistance: v),
             ),
           ],
         ),

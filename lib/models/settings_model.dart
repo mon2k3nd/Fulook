@@ -173,6 +173,67 @@ enum VideoQualityPreset {
   }
 }
 
+/// Supported live GPU & baked photo color filter presets.
+enum CameraFilterPreset {
+  none,
+  vivid,
+  document,
+  night,
+  warm;
+
+  String get displayName {
+    switch (this) {
+      case CameraFilterPreset.none:
+        return 'Gốc';
+      case CameraFilterPreset.vivid:
+        return 'Rõ nét';
+      case CameraFilterPreset.document:
+        return 'Tài liệu';
+      case CameraFilterPreset.night:
+        return 'Sáng đêm';
+      case CameraFilterPreset.warm:
+        return 'Phim dịu';
+    }
+  }
+
+  /// Standard 4×5 RGBA color matrix for Skia `ColorFilter.matrix(...)`,
+  /// or `null` when no filter is active (`none`).
+  List<double>? get colorMatrix {
+    switch (this) {
+      case CameraFilterPreset.none:
+        return null;
+      case CameraFilterPreset.vivid:
+        return const <double>[
+          1.3016, -0.1468, -0.0148, 0.0, -17.92,
+          -0.0436, 1.1984, -0.0148, 0.0, -17.92,
+          -0.0436, -0.1468, 1.3304, 0.0, -17.92,
+          0.0, 0.0, 0.0, 1.0, 0.0,
+        ];
+      case CameraFilterPreset.document:
+        return const <double>[
+          0.404, 0.792, 0.154, 0.0, -34.0,
+          0.404, 0.792, 0.154, 0.0, -34.0,
+          0.404, 0.792, 0.154, 0.0, -34.0,
+          0.0, 0.0, 0.0, 1.0, 0.0,
+        ];
+      case CameraFilterPreset.night:
+        return const <double>[
+          1.20, 0.0, 0.0, 0.0, 18.0,
+          0.0, 1.24, 0.0, 0.0, 18.0,
+          0.0, 0.0, 1.30, 0.0, 22.0,
+          0.0, 0.0, 0.0, 1.0, 0.0,
+        ];
+      case CameraFilterPreset.warm:
+        return const <double>[
+          1.06, 0.03, 0.0, 0.0, 8.0,
+          0.01, 1.02, 0.0, 0.0, 4.0,
+          0.0, 0.0, 0.90, 0.0, -4.0,
+          0.0, 0.0, 0.0, 1.0, 0.0,
+        ];
+    }
+  }
+}
+
 /// Persisted user theme, watermark, and camera preferences.
 @immutable
 class SettingsModel {
@@ -238,6 +299,10 @@ class SettingsModel {
   final VideoQualityPreset videoQuality;
   final bool useCustomAddress;
   final String customAddress;
+  final CameraFilterPreset colorFilter;
+  final bool showCounter;
+  final int photoCounter;
+  final bool showAnchorDistance;
 
   const SettingsModel({
     this.showWatermark = true,
@@ -285,6 +350,10 @@ class SettingsModel {
     this.videoQuality = VideoQualityPreset.fhd1080,
     this.useCustomAddress = false,
     this.customAddress = '',
+    this.colorFilter = CameraFilterPreset.none,
+    this.showCounter = false,
+    this.photoCounter = 1,
+    this.showAnchorDistance = false,
   });
 
   /// Backward-compatible boolean view of [gridType].
@@ -349,6 +418,10 @@ class SettingsModel {
   static const String _keyVideoQuality = 'fulook_video_quality';
   static const String _keyUseCustomAddress = 'fulook_use_custom_address';
   static const String _keyCustomAddress = 'fulook_custom_address';
+  static const String _keyColorFilter = 'fulook_color_filter';
+  static const String _keyShowCounter = 'fulook_show_counter';
+  static const String _keyPhotoCounter = 'fulook_photo_counter';
+  static const String _keyShowAnchorDistance = 'fulook_show_anchor_distance';
 
   static double _clampFiniteDouble(
     double? value,
@@ -408,6 +481,10 @@ class SettingsModel {
     VideoQualityPreset? videoQuality,
     bool? useCustomAddress,
     String? customAddress,
+    CameraFilterPreset? colorFilter,
+    bool? showCounter,
+    int? photoCounter,
+    bool? showAnchorDistance,
   }) {
     return SettingsModel(
       showWatermark: showWatermark ?? this.showWatermark,
@@ -470,6 +547,10 @@ class SettingsModel {
       videoQuality: videoQuality ?? this.videoQuality,
       useCustomAddress: useCustomAddress ?? this.useCustomAddress,
       customAddress: customAddress ?? this.customAddress,
+      colorFilter: colorFilter ?? this.colorFilter,
+      showCounter: showCounter ?? this.showCounter,
+      photoCounter: (photoCounter ?? this.photoCounter).clamp(1, 999999),
+      showAnchorDistance: showAnchorDistance ?? this.showAnchorDistance,
     );
   }
 
@@ -521,6 +602,10 @@ class SettingsModel {
       'videoQuality': videoQuality.name,
       'useCustomAddress': useCustomAddress,
       'customAddress': customAddress,
+      'colorFilter': colorFilter.name,
+      'showCounter': showCounter,
+      'photoCounter': photoCounter,
+      'showAnchorDistance': showAnchorDistance,
     };
   }
 
@@ -637,6 +722,13 @@ class SettingsModel {
       ),
       useCustomAddress: readBool('useCustomAddress', false),
       customAddress: readString('customAddress', ''),
+      colorFilter: CameraFilterPreset.values.firstWhere(
+        (e) => e.name == map['colorFilter'],
+        orElse: () => CameraFilterPreset.none,
+      ),
+      showCounter: readBool('showCounter', false),
+      photoCounter: readInt('photoCounter', 1, min: 1, max: 999999),
+      showAnchorDistance: readBool('showAnchorDistance', false),
     );
   }
 
@@ -852,6 +944,14 @@ class SettingsModel {
         ),
         useCustomAddress: readBool(_keyUseCustomAddress, false),
         customAddress: readString(_keyCustomAddress, ''),
+        colorFilter: readEnum(
+          _keyColorFilter,
+          CameraFilterPreset.values,
+          CameraFilterPreset.none,
+        ),
+        showCounter: readBool(_keyShowCounter, false),
+        photoCounter: readInt(_keyPhotoCounter, 1, min: 1, max: 999999),
+        showAnchorDistance: readBool(_keyShowAnchorDistance, false),
       );
     } catch (e) {
       debugPrint('SettingsModel.load error (using defaults): $e');
@@ -919,6 +1019,10 @@ class SettingsModel {
         prefs.setString(_keyVideoQuality, videoQuality.name),
         prefs.setBool(_keyUseCustomAddress, useCustomAddress),
         prefs.setString(_keyCustomAddress, customAddress),
+        prefs.setString(_keyColorFilter, colorFilter.name),
+        prefs.setBool(_keyShowCounter, showCounter),
+        prefs.setInt(_keyPhotoCounter, photoCounter.clamp(1, 999999)),
+        prefs.setBool(_keyShowAnchorDistance, showAnchorDistance),
       ]);
     } catch (e) {
       debugPrint('SettingsModel.save error: $e');
@@ -974,7 +1078,11 @@ class SettingsModel {
           mirrorFrontCamera == other.mirrorFrontCamera &&
           videoQuality == other.videoQuality &&
           useCustomAddress == other.useCustomAddress &&
-          customAddress == other.customAddress;
+          customAddress == other.customAddress &&
+          colorFilter == other.colorFilter &&
+          showCounter == other.showCounter &&
+          photoCounter == other.photoCounter &&
+          showAnchorDistance == other.showAnchorDistance;
 
   @override
   int get hashCode => Object.hashAll([
@@ -1023,6 +1131,10 @@ class SettingsModel {
         videoQuality,
         useCustomAddress,
         customAddress,
+        colorFilter,
+        showCounter,
+        photoCounter,
+        showAnchorDistance,
       ]);
 
   @override
@@ -1122,6 +1234,10 @@ class SettingsController extends ChangeNotifier {
     VideoQualityPreset? videoQuality,
     bool? useCustomAddress,
     String? customAddress,
+    CameraFilterPreset? colorFilter,
+    bool? showCounter,
+    int? photoCounter,
+    bool? showAnchorDistance,
   }) async {
     final updated = _settings.copyWith(
       showWatermark: showWatermark,
@@ -1171,8 +1287,21 @@ class SettingsController extends ChangeNotifier {
       videoQuality: videoQuality,
       useCustomAddress: useCustomAddress,
       customAddress: customAddress,
+      colorFilter: colorFilter,
+      showCounter: showCounter,
+      photoCounter: photoCounter,
+      showAnchorDistance: showAnchorDistance,
     );
     await update(updated);
+  }
+
+  /// Returns the current photo counter (`1, 2, ...`) and increments
+  /// [photoCounter] by 1 (clamped `1..999999`), persisting in order.
+  Future<int> consumeNextPhotoNumber() async {
+    final used = _settings.photoCounter.clamp(1, 999999);
+    final next = (used + 1).clamp(1, 999999);
+    await updateSettings(photoCounter: next);
+    return used;
   }
 
   /// Reset all settings back to factory defaults and persist.

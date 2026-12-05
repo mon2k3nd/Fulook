@@ -689,6 +689,22 @@ class _SettingsScreenState extends State<SettingsScreen>
           onChanged: (v) => _controller.updateSettings(showCompassHud: v),
         ),
         _insetDivider(c),
+        _buildColorFilterRow(c, settings),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Đếm số thứ tự (#001)',
+          value: settings.showCounter,
+          onChanged: (v) => _controller.updateSettings(showCounter: v),
+        ),
+        _insetDivider(c),
+        _buildSwitchRow(
+          c,
+          title: 'Đo khoảng cách mốc 0m',
+          value: settings.showAnchorDistance,
+          onChanged: (v) => _controller.updateSettings(showAnchorDistance: v),
+        ),
+        _insetDivider(c),
         _buildSwitchRow(
           c,
           title: 'Thước cân bằng',
@@ -786,6 +802,78 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildColorFilterRow(FulookColors c, SettingsModel settings) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Bộ lọc màu',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                settings.colorFilter.displayName,
+                style: TextStyle(
+                  color: c.skyText,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: CameraFilterPreset.values.map((preset) {
+              final selected = settings.colorFilter == preset;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (selected) return;
+                  HapticFeedback.selectionClick();
+                  _controller.updateSettings(colorFilter: preset);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected ? c.skyTint : c.bgControl,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text(
+                    preset.displayName,
+                    style: TextStyle(
+                      color: selected ? c.skyText : c.ink2,
+                      fontSize: 12,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
     );
   }
 
