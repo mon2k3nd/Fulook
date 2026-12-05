@@ -197,6 +197,10 @@ class _CameraScreenState extends State<CameraScreen>
     parent: _aspectAnim,
     curve: Curves.easeOutCubic,
   );
+  late final AnimationController _zoomGlideAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 240),
+  );
   _CameraGeometry? _aspectFromGeo;
   _CameraGeometry? _aspectTargetGeo;
   CameraAspectRatio? _lastAspectRatio;
@@ -220,10 +224,16 @@ class _CameraScreenState extends State<CameraScreen>
   double _minZoomLevel = 1.0;
   double _maxZoomLevel = 1.0;
   double _baseScale = 1.0;
+  double _pinchStartScale = 1.0;
+  double _zoomGlideFrom = 1.0;
+  double _zoomGlideTo = 1.0;
+  bool _pinchOccurredInGesture = false;
+  bool _isPinchZooming = false;
   bool _isZoomDialExpanded = false;
   bool _isDraggingZoomDial = false;
   bool _isSettingZoom = false;
   double? _pendingZoomTarget;
+  DateTime _lastHardwareZoomAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _lastVernierTickIndex = -1;
   DateTime _lastTickAudioTime = DateTime.fromMillisecondsSinceEpoch(0);
   int _activeGesturePointers = 0;
@@ -238,10 +248,27 @@ class _CameraScreenState extends State<CameraScreen>
   Timer? _intervalTimer;
   Timer? _toastTimer;
 
-  double get _dialMinZoom => _isDemoMode ? 0.5 : _minZoomLevel;
-  double get _dialMaxZoom =>
-      _isDemoMode ? 10.0 : math.min(_maxZoomLevel, 10.0);
+  bool get _hasHardwareZoom =>
+      !_isDemoMode && _maxZoomLevel > _minZoomLevel + 0.05;
+  double get _dialMinZoom =>
+      _isDemoMode ? 0.5 : (_hasHardwareZoom ? _minZoomLevel : 1.0);
+  double get _dialMaxZoom => _isDemoMode
+      ? 10.0
+      : (_hasHardwareZoom ? math.min(_maxZoomLevel, 10.0) : 5.0);
   bool get _canZoom => _dialMaxZoom > _dialMinZoom + 0.05;
+  double get _vernierTrackWidth {
+    final octaves = math.max(1.0, math.log(_dialMaxZoom / _dialMinZoom) / math.ln2);
+    return math.max(220.0, octaves * 145.0);
+  }
+
+  double get _digitalPreviewScale {
+    if (_isDemoMode) return _currentZoomLevel.clamp(0.65, 6.0);
+    if (!_hasHardwareZoom) return _currentZoomLevel.clamp(1.0, 5.0);
+    if (_currentZoomLevel > _maxZoomLevel + 0.01) {
+      return (_currentZoomLevel / math.max(1.0, _maxZoomLevel)).clamp(1.0, 2.5);
+    }
+    return 1.0;
+  }
   bool get _supportsExposureOffset =>
       _isDemoMode || (_maxExposureOffset > _minExposureOffset + 0.05);
   double get _effectiveEvMin =>
@@ -357,6 +384,8 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   void initState() {
     super.initState();
+    _zoomGlideAnim.addListener(_onZoomGlideTick);
+    _zoomGlideAnim.addStatusListener(_onZoomGlideStatus);
     WidgetsBinding.instance.addObserver(this);
     _lockPortrait();
     if (_isAndroid) {
@@ -834,6 +863,7 @@ class _CameraScreenState extends State<CameraScreen>
     _thumbPopAnim.dispose();
     _toastAnim.dispose();
     _aspectAnim.dispose();
+    _zoomGlideAnim.dispose();
     _controller?.removeListener(_onCameraControllerChanged);
     _controller?.dispose();
     SettingsController.instance.removeListener(_onSettingsChanged);
@@ -1376,23 +1406,86 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _scheduleZoomDialCollapse() {
     _zoomCollapseTimer?.cancel();
-    _zoomCollapseTimer = Timer(const Duration(milliseconds: 1400), () {
-      if (mounted && !_isDraggingZoomDial) {
+    _zoomCollapseTimer = Timer(const Duration(milliseconds: 2000), () {
+      if (mounted && !_isDraggingZoomDial && !_isPinchZooming) {
         setState(() => _isZoomDialExpanded = false);
       }
     });
   }
 
-  void _setZoomLevelLive(
+  void _onZoomGlideTick() {
+    if (!mounted || !_canZoom) return;
+    final t = Curves.easeOutCubic.transform(_zoomGlideAnim.value);
+    final safeFrom = math.max(0.1, _zoomGlideFrom);
+    final safeTo = math.max(0.1, _zoomGlideTo);
+    final interpolated = (safeFrom * math.pow(safeTo / safeFrom, t))
+        .toDouble()
+        .clamp(_dialMinZoom, _dialMaxZoom);
+    _setZoomLevelLive(
+      interpolated,
+      expandDial: false,
+      emitTick: false,
+      cancelGlide: false,
+    );
+  }
+
+  void _onZoomGlideStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && mounted && _canZoom) {
+      _setZoomLevelLive(
+        _zoomGlideTo.clamp(_dialMinZoom, _dialMaxZoom),
+        expandDial: false,
+        emitTick: false,
+        cancelGlide: false,
+        forceHardware: true,
+      );
+    }
+  }
+
+  void _animateZoomTo(
     double targetZoom, {
     bool expandDial = false,
     bool emitTick = true,
   }) {
     if (!_canZoom) return;
     final clamped = targetZoom.clamp(_dialMinZoom, _dialMaxZoom);
+    if (emitTick) {
+      HapticFeedback.selectionClick();
+    }
+    if ((clamped - _currentZoomLevel).abs() < 0.008) {
+      _zoomGlideAnim.stop();
+      _setZoomLevelLive(
+        clamped,
+        expandDial: expandDial,
+        emitTick: false,
+        cancelGlide: false,
+        forceHardware: true,
+      );
+      return;
+    }
+    _zoomGlideFrom = _currentZoomLevel;
+    _zoomGlideTo = clamped;
+    if (expandDial) {
+      setState(() => _isZoomDialExpanded = true);
+      if (!_isDraggingZoomDial) _scheduleZoomDialCollapse();
+    }
+    _zoomGlideAnim.forward(from: 0.0);
+  }
+
+  void _setZoomLevelLive(
+    double targetZoom, {
+    bool expandDial = false,
+    bool emitTick = true,
+    bool cancelGlide = true,
+    bool forceHardware = false,
+  }) {
+    if (!_canZoom) return;
+    if (cancelGlide && _zoomGlideAnim.isAnimating) {
+      _zoomGlideAnim.stop();
+    }
+    final clamped = targetZoom.clamp(_dialMinZoom, _dialMaxZoom);
     final octaves = math.log(_dialMaxZoom / _dialMinZoom) / math.ln2;
     final tickIdx =
-        (_zoomToLogNorm(clamped) * math.max(10, (octaves * 10).round()))
+        (_zoomToLogNorm(clamped) * math.max(20, (octaves * 20).round()))
             .round();
     if (emitTick && tickIdx != _lastVernierTickIndex) {
       _lastVernierTickIndex = tickIdx;
@@ -1402,13 +1495,21 @@ class _CameraScreenState extends State<CameraScreen>
       _currentZoomLevel = clamped;
       if (expandDial) _isZoomDialExpanded = true;
     });
-    if (!_isDemoMode && _controller != null && _isCameraInitialized) {
-      _applyHardwareZoom(clamped.clamp(_minZoomLevel, _maxZoomLevel));
+    if (_hasHardwareZoom && _controller != null && _isCameraInitialized) {
+      _applyHardwareZoom(
+        clamped.clamp(_minZoomLevel, _maxZoomLevel),
+        force: forceHardware,
+      );
     }
-    if (expandDial && !_isDraggingZoomDial) _scheduleZoomDialCollapse();
+    if (expandDial && !_isDraggingZoomDial && !_isPinchZooming) {
+      _scheduleZoomDialCollapse();
+    }
   }
 
-  Future<void> _applyHardwareZoom(double hwZoom) async {
+  Future<void> _applyHardwareZoom(
+    double hwZoom, {
+    bool force = false,
+  }) async {
     final c = _controller;
     if (c == null ||
         !_isCameraInitialized ||
@@ -1417,11 +1518,14 @@ class _CameraScreenState extends State<CameraScreen>
       return;
     }
     final safeZoom = hwZoom.clamp(_minZoomLevel, _maxZoomLevel);
-    if (_isSettingZoom) {
+    final now = DateTime.now();
+    if (_isSettingZoom ||
+        (!force && now.difference(_lastHardwareZoomAt).inMilliseconds < 18)) {
       _pendingZoomTarget = safeZoom;
       return;
     }
     _isSettingZoom = true;
+    _lastHardwareZoomAt = now;
     await _quietly(() => c.setZoomLevel(safeZoom));
     _isSettingZoom = false;
     final pending = _pendingZoomTarget;
@@ -1431,30 +1535,49 @@ class _CameraScreenState extends State<CameraScreen>
         _isCameraInitialized &&
         !_isCameraBusy &&
         _controller?.value.isInitialized == true) {
-      unawaited(_applyHardwareZoom(pending));
+      unawaited(_applyHardwareZoom(pending, force: true));
     }
   }
 
   void _handleViewfinderScaleStart(ScaleStartDetails details) {
+    _zoomGlideAnim.stop();
     _activeGesturePointers = details.pointerCount;
+    _pinchOccurredInGesture = details.pointerCount >= 2;
     _baseScale = _currentZoomLevel;
+    _pinchStartScale = 1.0;
+    if (details.pointerCount >= 2) {
+      _zoomCollapseTimer?.cancel();
+      if (!_isPinchZooming && mounted) {
+        setState(() => _isPinchZooming = true);
+      }
+    }
   }
 
   void _handleViewfinderScaleUpdate(ScaleUpdateDetails details) {
     if (details.pointerCount >= 2) {
-      if (_activeGesturePointers < 2) _baseScale = _currentZoomLevel;
+      if (_activeGesturePointers < 2) {
+        _zoomGlideAnim.stop();
+        _baseScale = _currentZoomLevel;
+        _pinchStartScale = details.scale > 0.01 ? details.scale : 1.0;
+      }
       _activeGesturePointers = details.pointerCount;
+      _pinchOccurredInGesture = true;
       if (!_canZoom) return;
-      final next =
-          (_baseScale * details.scale).clamp(_dialMinZoom, _dialMaxZoom);
-      if ((next - _currentZoomLevel).abs() > 0.005 ||
+      _zoomCollapseTimer?.cancel();
+      if (!_isPinchZooming && mounted) {
+        setState(() => _isPinchZooming = true);
+      }
+      final relScale = details.scale / math.max(0.01, _pinchStartScale);
+      final next = (_baseScale * relScale).clamp(_dialMinZoom, _dialMaxZoom);
+      if ((next - _currentZoomLevel).abs() > 0.004 ||
           next == _dialMinZoom ||
           next == _dialMaxZoom) {
         _setZoomLevelLive(next, expandDial: true, emitTick: true);
       }
       return;
     }
-    if (_activeGesturePointers < 2 &&
+    _activeGesturePointers = details.pointerCount;
+    if (!_pinchOccurredInGesture &&
         _showFocusEvOverlay &&
         _supportsExposureOffset &&
         details.pointerCount == 1 &&
@@ -1468,18 +1591,24 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   void _handleViewfinderScaleEnd(ScaleEndDetails details) {
-    if (_activeGesturePointers >= 2 && _isZoomDialExpanded) {
+    final hadPinch = _pinchOccurredInGesture || _isPinchZooming;
+    _pinchOccurredInGesture = false;
+    _activeGesturePointers = 0;
+    if (_isPinchZooming && mounted) {
+      setState(() => _isPinchZooming = false);
+    }
+    if (hadPinch && _isZoomDialExpanded) {
       _scheduleZoomDialCollapse();
     }
     if (_isDraggingEv) {
       setState(() => _isDraggingEv = false);
       _scheduleFocusAutoHide();
     }
-    _activeGesturePointers = 0;
   }
 
   void _handleZoomDialDragStart(DragStartDetails details) {
     if (!_canZoom) return;
+    _zoomGlideAnim.stop();
     _zoomCollapseTimer?.cancel();
     _isDraggingZoomDial = true;
     if (!_isZoomDialExpanded) {
@@ -1490,16 +1619,27 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _handleZoomDialDragUpdate(DragUpdateDetails details) {
     if (!_canZoom) return;
-    final octaves = math.log(_dialMaxZoom / _dialMinZoom) / math.ln2;
-    if (octaves <= 0) return;
     final nextU =
-        (_zoomToLogNorm(_currentZoomLevel) - details.delta.dx / (octaves * 115.0))
+        (_zoomToLogNorm(_currentZoomLevel) - details.delta.dx / _vernierTrackWidth)
             .clamp(0.0, 1.0);
-    _setZoomLevelLive(_logNormToZoom(nextU), expandDial: true, emitTick: true);
+    var nextZoom = _logNormToZoom(nextU);
+    final stops = _getQuickZoomStops();
+    for (final s in stops) {
+      if ((nextZoom - s).abs() / math.max(0.5, s) < 0.018 &&
+          details.delta.dx.abs() < 4.0) {
+        nextZoom = s;
+        break;
+      }
+    }
+    _setZoomLevelLive(nextZoom, expandDial: true, emitTick: true);
   }
 
   void _handleZoomDialDragEnd(DragEndDetails details) {
     _isDraggingZoomDial = false;
+    _applyHardwareZoom(
+      _currentZoomLevel.clamp(_minZoomLevel, _maxZoomLevel),
+      force: true,
+    );
     _scheduleZoomDialCollapse();
   }
 
@@ -3473,6 +3613,51 @@ class _CameraScreenState extends State<CameraScreen>
                       ),
                     ),
                   ),
+                if (_canZoom)
+                  Positioned(
+                    top: toastTopY + (_microToastMessage != null ? 38.0 : 0.0),
+                    left: safeSideLeft + 10,
+                    right: safeSideRight + 10,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: AnimatedOpacity(
+                          opacity: (_isPinchZooming ||
+                                  _isDraggingZoomDial ||
+                                  _zoomGlideAnim.isAnimating)
+                              ? 1.0
+                              : 0.0,
+                          duration: const Duration(milliseconds: 150),
+                          curve: Curves.easeOutCubic,
+                          child: _hudPill(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '${_currentZoomLevel.toStringAsFixed(1)}×',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '${(_baseFocalMm * _currentZoomLevel).round()}mm',
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.72),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 IgnorePointer(
                   child: AnimatedBuilder(
                     animation: _shutterFlashAnim,
@@ -3617,27 +3802,32 @@ class _CameraScreenState extends State<CameraScreen>
     bool isLandscape,
   ) {
     if (_isDemoMode) {
-      return const ColoredBox(
-        color: Color(0xFF141C24),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.photo_camera_outlined,
-                color: Color(0xFF64748B),
-                size: 34,
+      return ClipRect(
+        child: ColoredBox(
+          color: const Color(0xFF141C24),
+          child: Transform.scale(
+            scale: _digitalPreviewScale,
+            child: const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.photo_camera_outlined,
+                    color: Color(0xFF64748B),
+                    size: 34,
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    'Xem trước (Demo)',
+                    style: TextStyle(
+                      color: Color(0xFF94A3B8),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
               ),
-              SizedBox(height: 6),
-              Text(
-                'Xem trước (Demo)',
-                style: TextStyle(
-                  color: Color(0xFF94A3B8),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       );
@@ -3666,6 +3856,14 @@ class _CameraScreenState extends State<CameraScreen>
         child: CameraPreview(_controller!),
       ),
     );
+    if ((_digitalPreviewScale - 1.0).abs() > 0.005) {
+      preview = ClipRect(
+        child: Transform.scale(
+          scale: _digitalPreviewScale,
+          child: preview,
+        ),
+      );
+    }
     final filterMatrix =
         SettingsController.instance.settings.colorFilter.colorMatrix;
     if (filterMatrix != null) {
@@ -4568,9 +4766,16 @@ class _CameraScreenState extends State<CameraScreen>
           onHorizontalDragUpdate: _handleZoomDialDragUpdate,
           onHorizontalDragEnd: _handleZoomDialDragEnd,
           child: AnimatedSwitcher(
-            duration: _snapDur,
-            switchInCurve: _snapCurve,
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
+                child: child,
+              ),
+            ),
             child: _isZoomDialExpanded && _canZoom
                 ? _buildExpandedVernierRuler(
                     colors,
@@ -4594,92 +4799,128 @@ class _CameraScreenState extends State<CameraScreen>
     final t = overlayT.clamp(0.0, 1.0);
     final stops = _getQuickZoomStops();
     final activeIdx = _nearestQuickStopIndex(stops);
-    const double itemW = 46.0;
-    const double pillH = 28.0;
+    const double itemW = 40.0;
+    const double pillH = 32.0;
+    const double padH = 3.0;
+    final glassBg = Color.lerp(
+      colors.bgControl.withValues(alpha: 0.88),
+      Colors.black.withValues(alpha: 0.42),
+      t,
+    )!;
+    final borderCol = Color.lerp(
+      colors.hairline,
+      Colors.white.withValues(alpha: 0.16),
+      t,
+    )!;
+    final activePillColor = Color.lerp(
+      colors.isDark ? Colors.white : colors.ink,
+      Colors.white,
+      t,
+    )!;
+    final activeInkColor = (t > 0.45 || colors.isDark)
+        ? const Color(0xFF0F172A)
+        : Colors.white;
 
     return Center(
       key: const ValueKey('compact_zoom'),
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: Container(
-          width: stops.length * itemW,
-          height: pillH,
-          decoration: t > 0.01
-              ? BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.28 * t),
-                  borderRadius: BorderRadius.circular(14),
-                )
-              : null,
-          child: Stack(
-            alignment: Alignment.centerLeft,
-            children: [
-              AnimatedPositioned(
-                duration: _snapDur,
-                curve: _snapCurve,
-                left: activeIdx * itemW + 3,
-                top: 1,
-                bottom: 1,
-                width: itemW - 6,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Color.lerp(
-                      colors.zoomActiveBg,
-                      Colors.white.withValues(alpha: 0.20),
-                      t,
+          padding: const EdgeInsets.symmetric(horizontal: padH),
+          decoration: BoxDecoration(
+            color: glassBg,
+            borderRadius: BorderRadius.circular(pillH / 2),
+            border: Border.all(color: borderCol, width: 1.0),
+          ),
+          child: SizedBox(
+            width: stops.length * itemW,
+            height: pillH - 2.0,
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  left: activeIdx * itemW,
+                  top: 2,
+                  bottom: 2,
+                  width: itemW,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: activePillColor,
+                      borderRadius: BorderRadius.circular((pillH - 6) / 2),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.14),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ],
                     ),
-                    borderRadius: BorderRadius.circular(13),
                   ),
                 ),
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: List.generate(stops.length, (i) {
-                  final stop = stops[i];
-                  final active = i == activeIdx;
-                  final z = active && (_currentZoomLevel - stop).abs() > 0.08
-                      ? _currentZoomLevel
-                      : stop;
-                  final label =
-                      '${(z - z.roundToDouble()).abs() < 0.05 ? z.round() : z.toStringAsFixed(1)}${active ? '×' : ''}';
-                  final textColor = active
-                      ? Color.lerp(colors.skyText, colors.sky, t)!
-                      : Color.lerp(
-                          colors.muted,
-                          Colors.white.withValues(alpha: 0.85),
-                          t,
-                        )!;
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      if (_canZoom) {
-                        _setZoomLevelLive(stop, expandDial: false, emitTick: true);
-                      }
-                    },
-                    child: SizedBox(
-                      width: itemW,
-                      height: pillH,
-                      child: Center(
-                        child: AnimatedRotation(
-                          turns: iconTurns,
-                          duration: _snapDur,
-                          curve: _snapCurve,
-                          child: Text(
-                            label,
-                            style: TextStyle(
-                              color: textColor,
-                              fontSize: 12.5,
-                              fontWeight:
-                                  active ? FontWeight.w700 : FontWeight.w600,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: List.generate(stops.length, (i) {
+                    final stop = stops[i];
+                    final active = i == activeIdx;
+                    final isExactStop = (_currentZoomLevel - stop).abs() <= 0.08;
+                    final z = active && !isExactStop ? _currentZoomLevel : stop;
+                    final label =
+                        '${(z - z.roundToDouble()).abs() < 0.05 ? z.round() : z.toStringAsFixed(1)}${active ? '×' : ''}';
+                    final textColor = active
+                        ? activeInkColor
+                        : Color.lerp(
+                            colors.ink2,
+                            Colors.white.withValues(alpha: 0.88),
+                            t,
+                          )!;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        if (!_canZoom) return;
+                        if (active && isExactStop) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _isZoomDialExpanded = true);
+                          _scheduleZoomDialCollapse();
+                        } else {
+                          _animateZoomTo(stop, expandDial: false, emitTick: true);
+                        }
+                      },
+                      onLongPress: _canZoom
+                          ? () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _isZoomDialExpanded = true);
+                              _scheduleZoomDialCollapse();
+                            }
+                          : null,
+                      child: SizedBox(
+                        width: itemW,
+                        height: pillH - 2.0,
+                        child: Center(
+                          child: AnimatedRotation(
+                            turns: iconTurns,
+                            duration: _snapDur,
+                            curve: _snapCurve,
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                color: textColor,
+                                fontSize: active ? 11.5 : 12.0,
+                                fontWeight:
+                                    active ? FontWeight.w700 : FontWeight.w600,
+                                letterSpacing: -0.2,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  );
-                }),
-              ),
-            ],
+                    );
+                  }),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -4693,8 +4934,19 @@ class _CameraScreenState extends State<CameraScreen>
   }) {
     final t = overlayT.clamp(0.0, 1.0);
     final focalMm = (_baseFocalMm * _currentZoomLevel).round();
-    final labelH = math.min(16.0, height * 0.40);
-    final rulerH = math.max(18.0, height - labelH - 2.0);
+    final capsuleH = math.min(40.0, math.max(34.0, height - 2.0));
+    final labelH = math.min(14.0, capsuleH * 0.36);
+    final rulerH = math.max(16.0, capsuleH - labelH - 4.0);
+    final capsuleBg = Color.lerp(
+      colors.bgControl.withValues(alpha: 0.92),
+      Colors.black.withValues(alpha: 0.56),
+      t,
+    )!;
+    final capsuleBorder = Color.lerp(
+      colors.hairline,
+      Colors.white.withValues(alpha: 0.18),
+      t,
+    )!;
     final accentColor = Color.lerp(colors.skyDeep, colors.sky, t)!;
     final subColor = Color.lerp(
       colors.muted,
@@ -4702,78 +4954,106 @@ class _CameraScreenState extends State<CameraScreen>
       t,
     )!;
     final majorColor = Color.lerp(
-      colors.ink2.withValues(alpha: 0.72),
-      Colors.white.withValues(alpha: 0.85),
+      colors.ink.withValues(alpha: 0.76),
+      Colors.white.withValues(alpha: 0.88),
       t,
     )!;
     final minorColor = Color.lerp(
       colors.muted.withValues(alpha: 0.48),
-      Colors.white.withValues(alpha: 0.45),
+      Colors.white.withValues(alpha: 0.42),
       t,
     )!;
+    final stops = _getQuickZoomStops();
 
-    return ShaderMask(
+    return Center(
       key: const ValueKey('expanded_vernier'),
-      shaderCallback: (bounds) => const LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
-        colors: [
-          Colors.transparent,
-          Colors.white,
-          Colors.white,
-          Colors.transparent,
-        ],
-        stops: [0.0, 0.14, 0.86, 1.0],
-      ).createShader(bounds),
-      blendMode: BlendMode.dstIn,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          SizedBox(
-            height: labelH,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '${_currentZoomLevel.toStringAsFixed(1)}×',
-                    style: TextStyle(
-                      color: accentColor,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 336.0),
+        child: Container(
+          height: capsuleH,
+          margin: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: capsuleBg,
+            borderRadius: BorderRadius.circular(capsuleH / 2),
+            border: Border.all(color: capsuleBorder, width: 1.0),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _zoomCollapseTimer?.cancel();
+                  setState(() => _isZoomDialExpanded = false);
+                },
+                child: SizedBox(
+                  height: labelH,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '${_currentZoomLevel.toStringAsFixed(1)}×',
+                          style: TextStyle(
+                            color: accentColor,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        Text(
+                          ' · ${focalMm}mm',
+                          style: TextStyle(
+                            color: subColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  Text(
-                    ' • ${focalMm}mm',
-                    style: TextStyle(
-                      color: subColor,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(height: 1),
+              Expanded(
+                child: ShaderMask(
+                  shaderCallback: (bounds) => const LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      Colors.transparent,
+                      Colors.white,
+                      Colors.white,
+                      Colors.transparent,
+                    ],
+                    stops: [0.0, 0.08, 0.92, 1.0],
+                  ).createShader(bounds),
+                  blendMode: BlendMode.dstIn,
+                  child: SizedBox(
+                    height: rulerH,
+                    width: double.infinity,
+                    child: CustomPaint(
+                      painter: _VernierDialPainter(
+                        currentZoom: _currentZoomLevel,
+                        minZoom: _dialMinZoom,
+                        maxZoom: _dialMaxZoom,
+                        trackWidth: _vernierTrackWidth,
+                        anchorStops: stops,
+                        majorTickColor: majorColor,
+                        minorTickColor: minorColor,
+                        needleColor: accentColor,
+                      ),
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
-          const SizedBox(height: 1),
-          SizedBox(
-            height: rulerH,
-            width: double.infinity,
-            child: CustomPaint(
-              painter: _VernierDialPainter(
-                currentZoom: _currentZoomLevel,
-                minZoom: _dialMinZoom,
-                maxZoom: _dialMaxZoom,
-                majorTickColor: majorColor,
-                minorTickColor: minorColor,
-                needleColor: accentColor,
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -6300,6 +6580,8 @@ class _VernierDialPainter extends CustomPainter {
   final double currentZoom;
   final double minZoom;
   final double maxZoom;
+  final double trackWidth;
+  final List<double> anchorStops;
   final Color majorTickColor;
   final Color minorTickColor;
   final Color needleColor;
@@ -6307,6 +6589,8 @@ class _VernierDialPainter extends CustomPainter {
     required this.currentZoom,
     required this.minZoom,
     required this.maxZoom,
+    required this.trackWidth,
+    required this.anchorStops,
     required this.majorTickColor,
     required this.minorTickColor,
     required this.needleColor,
@@ -6317,39 +6601,78 @@ class _VernierDialPainter extends CustomPainter {
     if (maxZoom <= minZoom + 0.01) return;
     final cx = size.width / 2.0;
     final bottomY = size.height - 2.0;
-    final octaves = math.log(maxZoom / minZoom) / math.ln2;
-    final totalTicks = math.max(10, (octaves * 10).round());
+    final octaves = math.max(1.0, math.log(maxZoom / minZoom) / math.ln2);
+    final totalTicks = math.max(24, (octaves * 20).round());
     final denom = math.log(maxZoom / minZoom);
     final currentU =
         (math.log(currentZoom.clamp(minZoom, maxZoom) / minZoom) / denom)
             .clamp(0.0, 1.0);
-    final trackW = octaves * 115.0;
-    final currentTrackX = currentU * trackW;
+    final currentTrackX = currentU * trackWidth;
 
     final minor = Paint()
       ..color = minorTickColor
-      ..strokeWidth = 1.1
+      ..strokeWidth = 1.0
       ..strokeCap = StrokeCap.round;
     final major = Paint()
       ..color = majorTickColor
-      ..strokeWidth = 1.6
+      ..strokeWidth = 1.5
       ..strokeCap = StrokeCap.round;
+
     for (int i = 0; i <= totalTicks; i++) {
-      final x = cx + ((i / totalTicks) * trackW - currentTrackX);
+      final x = cx + ((i / totalTicks) * trackWidth - currentTrackX);
       if (x < -4 || x > size.width + 4) continue;
       final isMajor = i % 5 == 0;
       canvas.drawLine(
-        Offset(x, bottomY - (isMajor ? 13.0 : 7.0)),
+        Offset(x, bottomY - (isMajor ? 9.5 : 5.0)),
         Offset(x, bottomY),
         isMajor ? major : minor,
       );
     }
+
+    final anchorPaint = Paint()
+      ..color = majorTickColor
+      ..strokeWidth = 1.9
+      ..strokeCap = StrokeCap.round;
+    for (final stop in anchorStops) {
+      if (stop < minZoom - 0.01 || stop > maxZoom + 0.01) continue;
+      final u =
+          (math.log(stop.clamp(minZoom, maxZoom) / minZoom) / denom)
+              .clamp(0.0, 1.0);
+      final x = cx + (u * trackWidth - currentTrackX);
+      if (x < -6 || x > size.width + 6) continue;
+      canvas.drawLine(
+        Offset(x, math.max(2.0, bottomY - 12.0)),
+        Offset(x, bottomY),
+        anchorPaint,
+      );
+      if (size.height >= 19.0 && (x - cx).abs() > 14.0) {
+        final isWhole = (stop - stop.roundToDouble()).abs() < 0.05;
+        final text = isWhole ? '${stop.round()}×' : '${stop.toStringAsFixed(1)}×';
+        final tp = TextPainter(
+          text: TextSpan(
+            text: text,
+            style: TextStyle(
+              color: (stop - currentZoom).abs() < 0.08
+                  ? needleColor
+                  : majorTickColor.withValues(alpha: 0.78),
+              fontSize: 8.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(x - tp.width / 2.0, 0.0));
+        tp.dispose();
+      }
+    }
+
+    // Center precision needle
     canvas.drawLine(
-      Offset(cx, 1.5),
+      Offset(cx, 1.0),
       Offset(cx, bottomY),
       Paint()
         ..color = needleColor
-        ..strokeWidth = 2.2
+        ..strokeWidth = 2.4
         ..strokeCap = StrokeCap.round,
     );
   }
@@ -6359,6 +6682,7 @@ class _VernierDialPainter extends CustomPainter {
       old.currentZoom != currentZoom ||
       old.minZoom != minZoom ||
       old.maxZoom != maxZoom ||
+      old.trackWidth != trackWidth ||
       old.majorTickColor != majorTickColor ||
       old.minorTickColor != minorTickColor ||
       old.needleColor != needleColor;

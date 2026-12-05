@@ -2310,5 +2310,65 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'CameraScreen smooth zoom glide, active-stop Vernier dial expand, drag & reset work across 320x568 and 858x396 without overflow',
+      (tester) async {
+        for (final vp in const [Size(320, 568), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() async {
+            await SettingsController.instance.resetToDefaults();
+          });
+          await _pumpAndCheckNoOverflow(
+            tester,
+            CameraScreen(key: UniqueKey()),
+          );
+
+          expect(find.byKey(const ValueKey('compact_zoom')), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('compact_zoom')),
+              matching: find.text('1×'),
+            ),
+            findsOneWidget,
+          );
+
+          // Tap '2' preset -> smoothly glides zoom to 2× without overflow
+          final stop2 = find.descendant(
+            of: find.byKey(const ValueKey('compact_zoom')),
+            matching: find.text('2'),
+          );
+          await tester.tap(stop2);
+          await tester.pump(const Duration(milliseconds: 110));
+          expect(tester.takeException(), isNull);
+          await tester.pump(const Duration(milliseconds: 220));
+          expect(tester.takeException(), isNull);
+          final active2 = find.descendant(
+            of: find.byKey(const ValueKey('compact_zoom')),
+            matching: find.text('2×'),
+          );
+          expect(active2, findsOneWidget);
+
+          // Tap active '2×' preset -> expands modern Vernier precision dial
+          await tester.tap(active2);
+          await tester.pump(const Duration(milliseconds: 260));
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const ValueKey('expanded_vernier')), findsOneWidget);
+
+          // Drag horizontally on Vernier dial -> zoom updates smoothly without overflow
+          await tester.drag(
+            find.byKey(const ValueKey('expanded_vernier')),
+            const Offset(-65, 0),
+          );
+          await tester.pump(const Duration(milliseconds: 120));
+          expect(tester.takeException(), isNull);
+
+          // Auto-collapse after 2.0s returns cleanly to compact zoom pill
+          await tester.pump(const Duration(milliseconds: 2200));
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const ValueKey('compact_zoom')), findsOneWidget);
+        }
+      },
+    );
   });
 }
