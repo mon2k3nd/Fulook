@@ -91,14 +91,7 @@ class _PreparedWatermark {
       );
       canvas.drawRRect(
         rrect,
-        Paint()..color = Colors.black.withValues(alpha: bgOpacity),
-      );
-      canvas.drawRRect(
-        rrect,
-        Paint()
-          ..color = Colors.white.withValues(alpha: 0.22)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0,
+        Paint()..color = const Color(0xFF0F172A).withValues(alpha: bgOpacity),
       );
     }
 
@@ -501,16 +494,24 @@ class WatermarkService {
 
       if (settings.showWatermark) {
         final minDim = math.min(outW.toDouble(), outH.toDouble());
-        final scale = (minDim / 720.0).clamp(0.85, 6.0).toDouble();
-        final margin = (minDim * 0.04).clamp(16.0, 160.0).toDouble();
+        final frameScale =
+            (minDim / FulookWatermarkFormatter.referenceShortEdge)
+                .clamp(0.35, 24.0)
+                .toDouble();
+        final margin = (minDim * FulookWatermarkFormatter.marginFraction)
+            .clamp(8.0, minDim * 0.25)
+            .toDouble();
         final availableTextWidth = math.max(1.0, outW - margin * 2);
-        final maxTextWidth = (outW * 0.80)
-            .clamp(math.min(240.0, availableTextWidth), availableTextWidth)
+        final maxTextWidth = math
+            .min(
+              availableTextWidth,
+              minDim * FulookWatermarkFormatter.maxWidthFraction,
+            )
             .toDouble();
 
         prepared = await _prepareWatermark(
           settings: settings,
-          scale: scale,
+          scale: frameScale,
           maxTextWidth: maxTextWidth,
           position: position,
           address: address,
@@ -637,8 +638,10 @@ class WatermarkService {
 
     final logoImage = showBrand ? await _getLogoImage() : null;
     final now = timestamp ?? DateTime.now();
-    final s = scale;
-    final fs = s * (settings.fontScalePercent.clamp(85.0, 115.0) / 100.0);
+    final clusterScale =
+        settings.fontScalePercent.clamp(60.0, 180.0) / 100.0;
+    final s = scale * clusterScale;
+    final fs = s;
     final styleIndex = settings.watermarkStyle.clamp(0, 4);
     final accentColor = Color(settings.accentBarColorValue);
     final shadows = FulookWatermarkFormatter.shadowsFor(settings.shadowStyle, s);
@@ -646,7 +649,7 @@ class WatermarkService {
 
     final padX = bgOpacity > 0.005 ? 12.0 * s : 0.0;
     final padY = bgOpacity > 0.005 ? 10.0 * s : 0.0;
-    final innerMaxW = math.max(80.0, maxTextWidth - padX * 2);
+    final innerMaxW = math.max(40.0, maxTextWidth - padX * 2);
 
     final isRightAligned =
         settings.watermarkPosition == WatermarkPosition.topRight ||
@@ -726,8 +729,8 @@ class WatermarkService {
                 style: TextStyle(
                   color: const Color(0xFF7DD3FC),
                   fontSize: 11.0 * fs,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.0,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.0 * fs,
                   height: 1.1,
                   shadows: shadows,
                 ),
@@ -749,7 +752,7 @@ class WatermarkService {
                   color: Colors.white,
                   fontSize: 10.5 * fs,
                   fontWeight: FontWeight.w700,
-                  letterSpacing: 0.2,
+                  letterSpacing: 0.2 * fs,
                 ),
               ),
               maxW: math.max(40.0, textColumnMaxW - pillPadX * 2),
@@ -874,10 +877,10 @@ class WatermarkService {
             style: TextStyle(
               color: Colors.white,
               fontSize: clockSize,
-              fontWeight: styleIndex == 2 ? FontWeight.w600 : FontWeight.w400,
+              fontWeight: FontWeight.w700,
               fontFamily: styleIndex == 2 ? 'monospace' : null,
               height: 1.0,
-              letterSpacing: styleIndex == 2 ? 0.0 : -0.8,
+              letterSpacing: styleIndex == 2 ? 0.0 : -0.8 * fs,
               fontFeatures: const [ui.FontFeature.tabularFigures()],
               shadows: shadows,
             ),
@@ -887,7 +890,7 @@ class WatermarkService {
           maxLines: 1,
         );
 
-        final barW = 2.5 * s;
+        final barW = 3.0 * s;
         final barH = (styleIndex == 2 ? 24.0 : (styleIndex == 3 ? 26.0 : 30.0)) * fs;
         final gap = (styleIndex == 0 ? 10.0 : (styleIndex == 3 ? 9.0 : 8.0)) * s;
 
@@ -918,7 +921,7 @@ class WatermarkService {
                   style: TextStyle(
                     color: const Color(0xFFF8FAFC),
                     fontSize: 11.2 * fs,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                     fontFamily: 'monospace',
                     shadows: shadows,
                   ),
@@ -955,7 +958,7 @@ class WatermarkService {
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: (styleIndex == 3 ? 12.0 : 12.5) * fs,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                     height: 1.2,
                     shadows: shadows,
                   ),
@@ -966,7 +969,7 @@ class WatermarkService {
                     style: TextStyle(
                       color: const Color(0xFFF8FAFC),
                       fontSize: (styleIndex == 3 ? 11.0 : 11.5) * fs,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: FontWeight.w600,
                       height: 1.2,
                       shadows: shadows,
                     ),
@@ -1025,7 +1028,7 @@ class WatermarkService {
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: (styleIndex == 1 ? 30.0 : 26.0) * fs,
-                  fontWeight: styleIndex == 1 ? FontWeight.w400 : FontWeight.w500,
+                  fontWeight: FontWeight.w700,
                   height: 1.05,
                   fontFeatures: const [ui.FontFeature.tabularFigures()],
                   shadows: shadows,
@@ -1036,7 +1039,7 @@ class WatermarkService {
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: (styleIndex == 1 ? 12.0 : 11.2) * fs,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                   shadows: shadows,
                 ),
               ),
@@ -1071,10 +1074,10 @@ class WatermarkService {
         TextStyle(
           color: Colors.white,
           fontSize: (styleIndex == 0
-                  ? 12.5
-                  : (styleIndex == 4 ? 11.6 : (styleIndex == 2 ? 11.8 : 12.0))) *
+                  ? 13.0
+                  : (styleIndex == 4 ? 12.0 : (styleIndex == 2 ? 12.2 : 12.5))) *
               fs,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w700,
           height: 1.3,
           shadows: shadows,
         ),
@@ -1176,7 +1179,7 @@ class WatermarkService {
           fontSize: 9.8 * fs,
           fontWeight: FontWeight.w600,
           fontFamily: 'monospace',
-          letterSpacing: 0.2,
+          letterSpacing: 0.2 * fs,
           shadows: shadows,
         ),
         maxLines: 1,
@@ -1259,7 +1262,7 @@ class WatermarkService {
       contentHeight: contentH,
       cardPaddingX: padX,
       cardPaddingY: padY,
-      cardRadius: 14.0 * s,
+      cardRadius: 12.0 * s,
       bgOpacity: bgOpacity,
       totalWidth: contentW + padX * 2,
       totalHeight: contentH + padY * 2,
@@ -1287,13 +1290,24 @@ class WatermarkService {
 
     try {
       final refWidth = width.clamp(240, 3840).toDouble();
-      final scale = (refWidth / 720.0).clamp(0.85, 6.0).toDouble();
-      final maxTextWidth =
-          (refWidth * 0.80).clamp(200.0, refWidth - 32.0).toDouble();
+      final frameScale =
+          (refWidth / FulookWatermarkFormatter.referenceShortEdge)
+              .clamp(0.35, 24.0)
+              .toDouble();
+      final margin = (refWidth * FulookWatermarkFormatter.marginFraction)
+          .clamp(8.0, refWidth * 0.25)
+          .toDouble();
+      final availableTextWidth = math.max(1.0, refWidth - margin * 2);
+      final maxTextWidth = math
+          .min(
+            availableTextWidth,
+            refWidth * FulookWatermarkFormatter.maxWidthFraction,
+          )
+          .toDouble();
 
       prepared = await _prepareWatermark(
         settings: settings,
-        scale: scale,
+        scale: frameScale,
         maxTextWidth: maxTextWidth,
         position: position,
         address: address,

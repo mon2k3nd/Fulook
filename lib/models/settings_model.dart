@@ -221,11 +221,11 @@ class SettingsModel {
     this.showAppName = true,
     this.appName = 'FULOOK',
     this.showDateTime = true,
-    this.showCoordinates = true,
-    this.showAltitude = true,
+    this.showCoordinates = false,
+    this.showAltitude = false,
     this.showAddress = true,
-    this.showHeading = true,
-    this.showAccuracy = true,
+    this.showHeading = false,
+    this.showAccuracy = false,
     this.showGrid = false,
     this.timerSeconds = 0,
     this.showCustomNote = false,
@@ -238,14 +238,14 @@ class SettingsModel {
     this.showSeconds = false,
     this.showWeekday = true,
     this.coordinateFormat = CoordinateFormat.dec,
-    this.showHash = true,
+    this.showHash = false,
     this.showSensorData = false,
     this.showProject = false,
     this.projectName = '',
     this.showInspector = false,
     this.inspectorName = '',
     this.fontScalePercent = 100.0,
-    this.stampBgOpacity = 0.0,
+    this.stampBgOpacity = 0.28,
     this.accentBarColorValue = 0xFF38BDF8,
     this.shadowStyle = WatermarkShadowStyle.soft,
     this.showLevel = true,
@@ -270,6 +270,7 @@ class SettingsModel {
           : (gpsAddress ?? '');
 
   static const String _legacyDemoProjectTag = 'NT-CG26 • Nghiệm thu Cầu Giấy';
+  static const String _keyCleanStampV2Migrated = 'fulook_clean_stamp_v2_migrated';
 
   static const String _keyShowWatermark = 'fulook_show_watermark';
   static const String _keyShowAppName = 'fulook_show_app_name';
@@ -395,8 +396,8 @@ class SettingsModel {
       fontScalePercent: _clampFiniteDouble(
         fontScalePercent,
         this.fontScalePercent,
-        85.0,
-        115.0,
+        60.0,
+        180.0,
       ),
       stampBgOpacity: _clampFiniteDouble(
         stampBgOpacity,
@@ -496,11 +497,11 @@ class SettingsModel {
       showAppName: readBool('showAppName', true),
       appName: readString('appName', 'FULOOK'),
       showDateTime: readBool('showDateTime', true),
-      showCoordinates: readBool('showCoordinates', true),
-      showAltitude: readBool('showAltitude', true),
+      showCoordinates: readBool('showCoordinates', false),
+      showAltitude: readBool('showAltitude', false),
       showAddress: readBool('showAddress', true),
-      showHeading: readBool('showHeading', true),
-      showAccuracy: readBool('showAccuracy', true),
+      showHeading: readBool('showHeading', false),
+      showAccuracy: readBool('showAccuracy', false),
       showGrid: readBool('showGrid', false),
       timerSeconds: readInt('timerSeconds', 0, min: 0, max: 60),
       showCustomNote: readBool('showCustomNote', false),
@@ -525,16 +526,16 @@ class SettingsModel {
         (e) => e.name == map['coordinateFormat'],
         orElse: () => CoordinateFormat.dec,
       ),
-      showHash: readBool('showHash', true),
+      showHash: readBool('showHash', false),
       showSensorData: readBool('showSensorData', false),
       showProject: readBool('showProject', false),
       projectName: readString('projectName', ''),
       showInspector: readBool('showInspector', false),
       inspectorName: readString('inspectorName', ''),
       fontScalePercent:
-          readDouble('fontScalePercent', 100.0, min: 85.0, max: 115.0),
+          readDouble('fontScalePercent', 100.0, min: 60.0, max: 180.0),
       stampBgOpacity:
-          readDouble('stampBgOpacity', 0.0, min: 0.0, max: 0.65),
+          readDouble('stampBgOpacity', 0.28, min: 0.0, max: 0.65),
       accentBarColorValue: readInt('accentBarColorValue', 0xFF38BDF8),
       shadowStyle: WatermarkShadowStyle.values.firstWhere(
         (e) => e.name == map['shadowStyle'],
@@ -608,21 +609,74 @@ class SettingsModel {
         return values.firstWhere((e) => e.name == name, orElse: () => fallback);
       }
 
+      final isCleanV2Migrated = readBool(_keyCleanStampV2Migrated, false);
+
+      final rawShowCoordinates = readBool(_keyShowCoordinates, false);
+      final rawShowAltitude = readBool(_keyShowAltitude, false);
+      final rawShowHeading = readBool(_keyShowHeading, false);
+      final rawShowAccuracy = readBool(_keyShowAccuracy, false);
+      final rawShowHash = readBool(_keyShowHash, false);
       final rawProjectName = readString(_keyProjectName, '');
       final rawShowProject = readBool(_keyShowProject, false);
+      final rawStampBgOpacity =
+          readDouble(_keyStampBgOpacity, 0.28, min: 0.0, max: 0.65);
+
       final isLegacyDemoProject =
           rawProjectName.trim() == _legacyDemoProjectTag;
-      final migratedProjectName = isLegacyDemoProject ? '' : rawProjectName;
-      final migratedShowProject = isLegacyDemoProject ? false : rawShowProject;
 
-      if (isLegacyDemoProject) {
+      final bool migratedShowCoordinates;
+      final bool migratedShowAltitude;
+      final bool migratedShowHeading;
+      final bool migratedShowAccuracy;
+      final bool migratedShowHash;
+      final bool migratedShowProject;
+      final String migratedProjectName;
+      final double migratedStampBgOpacity;
+
+      if (!isCleanV2Migrated) {
+        migratedShowCoordinates = false;
+        migratedShowAltitude = false;
+        migratedShowHeading = false;
+        migratedShowAccuracy = false;
+        migratedShowHash = false;
+        migratedShowProject = false;
+        migratedProjectName = '';
+        migratedStampBgOpacity =
+            rawStampBgOpacity == 0.0 ? 0.28 : rawStampBgOpacity;
         try {
           await Future.wait([
-            prefs.setString(_keyProjectName, ''),
+            prefs.setBool(_keyShowCoordinates, false),
+            prefs.setBool(_keyShowAltitude, false),
+            prefs.setBool(_keyShowHeading, false),
+            prefs.setBool(_keyShowAccuracy, false),
+            prefs.setBool(_keyShowHash, false),
             prefs.setBool(_keyShowProject, false),
+            prefs.setString(_keyProjectName, ''),
+            prefs.setDouble(_keyStampBgOpacity, migratedStampBgOpacity),
+            prefs.setBool(_keyCleanStampV2Migrated, true),
           ]);
         } catch (e) {
-          debugPrint('SettingsModel.load legacy project cleanup error: $e');
+          debugPrint('SettingsModel.load clean-v2 migration error: $e');
+        }
+      } else {
+        migratedShowCoordinates = rawShowCoordinates;
+        migratedShowAltitude = rawShowAltitude;
+        migratedShowHeading = rawShowHeading;
+        migratedShowAccuracy = rawShowAccuracy;
+        migratedShowHash = rawShowHash;
+        migratedProjectName = isLegacyDemoProject ? '' : rawProjectName;
+        migratedShowProject = isLegacyDemoProject ? false : rawShowProject;
+        migratedStampBgOpacity = rawStampBgOpacity;
+
+        if (isLegacyDemoProject) {
+          try {
+            await Future.wait([
+              prefs.setString(_keyProjectName, ''),
+              prefs.setBool(_keyShowProject, false),
+            ]);
+          } catch (e) {
+            debugPrint('SettingsModel.load legacy project cleanup error: $e');
+          }
         }
       }
 
@@ -631,11 +685,11 @@ class SettingsModel {
         showAppName: readBool(_keyShowAppName, true),
         appName: readString(_keyAppName, 'FULOOK'),
         showDateTime: readBool(_keyShowDateTime, true),
-        showCoordinates: readBool(_keyShowCoordinates, true),
-        showAltitude: readBool(_keyShowAltitude, true),
+        showCoordinates: migratedShowCoordinates,
+        showAltitude: migratedShowAltitude,
         showAddress: readBool(_keyShowAddress, true),
-        showHeading: readBool(_keyShowHeading, true),
-        showAccuracy: readBool(_keyShowAccuracy, true),
+        showHeading: migratedShowHeading,
+        showAccuracy: migratedShowAccuracy,
         showGrid: readBool(_keyShowGrid, false),
         timerSeconds: readInt(_keyTimerSeconds, 0, min: 0, max: 60),
         showCustomNote: readBool(_keyShowCustomNote, false),
@@ -664,16 +718,15 @@ class SettingsModel {
           CoordinateFormat.values,
           CoordinateFormat.dec,
         ),
-        showHash: readBool(_keyShowHash, true),
+        showHash: migratedShowHash,
         showSensorData: readBool(_keyShowSensorData, false),
         showProject: migratedShowProject,
         projectName: migratedProjectName,
         showInspector: readBool(_keyShowInspector, false),
         inspectorName: readString(_keyInspectorName, ''),
         fontScalePercent:
-            readDouble(_keyFontScalePercent, 100.0, min: 85.0, max: 115.0),
-        stampBgOpacity:
-            readDouble(_keyStampBgOpacity, 0.0, min: 0.0, max: 0.65),
+            readDouble(_keyFontScalePercent, 100.0, min: 60.0, max: 180.0),
+        stampBgOpacity: migratedStampBgOpacity,
         accentBarColorValue: readInt(_keyAccentBarColorValue, 0xFF38BDF8),
         shadowStyle: readEnum(
           _keyShadowStyle,
@@ -734,7 +787,7 @@ class SettingsModel {
         prefs.setString(_keyInspectorName, inspectorName),
         prefs.setDouble(
           _keyFontScalePercent,
-          fontScalePercent.clamp(85.0, 115.0).toDouble(),
+          fontScalePercent.clamp(60.0, 180.0).toDouble(),
         ),
         prefs.setDouble(
           _keyStampBgOpacity,

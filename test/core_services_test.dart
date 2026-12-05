@@ -9,6 +9,7 @@ import 'package:fulook/services/offline_pdf_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/fulook_watermark_widget.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -58,11 +59,11 @@ void main() {
       expect(settings.showAppName, isTrue);
       expect(settings.appName, 'FULOOK');
       expect(settings.showDateTime, isTrue);
-      expect(settings.showCoordinates, isTrue);
-      expect(settings.showAltitude, isTrue);
+      expect(settings.showCoordinates, isFalse);
+      expect(settings.showAltitude, isFalse);
       expect(settings.showAddress, isTrue);
-      expect(settings.showHeading, isTrue);
-      expect(settings.showAccuracy, isTrue);
+      expect(settings.showHeading, isFalse);
+      expect(settings.showAccuracy, isFalse);
       expect(settings.showGrid, isFalse);
       expect(settings.timerSeconds, 0);
       expect(settings.showCustomNote, isFalse);
@@ -74,14 +75,14 @@ void main() {
       expect(settings.showSeconds, isFalse);
       expect(settings.showWeekday, isTrue);
       expect(settings.coordinateFormat, CoordinateFormat.dec);
-      expect(settings.showHash, isTrue);
+      expect(settings.showHash, isFalse);
       expect(settings.showSensorData, isFalse);
       expect(settings.showProject, isFalse);
       expect(settings.projectName, '');
       expect(settings.showInspector, isFalse);
       expect(settings.inspectorName, '');
       expect(settings.fontScalePercent, 100.0);
-      expect(settings.stampBgOpacity, 0.0);
+      expect(settings.stampBgOpacity, 0.28);
       expect(settings.accentBarColorValue, 0xFF38BDF8);
       expect(settings.shadowStyle, WatermarkShadowStyle.soft);
       expect(settings.showLevel, isTrue);
@@ -116,8 +117,11 @@ void main() {
       expect(updated.showAppName, isTrue);
       expect(updated.themeMode, FulookThemeMode.dark);
       expect(updated.watermarkStyle, 4);
-      expect(updated.fontScalePercent, 115.0);
+      expect(updated.fontScalePercent, 180.0);
       expect(updated.stampBgOpacity, 0.65);
+
+      final lowerBound = settings.copyWith(fontScalePercent: 25.0);
+      expect(lowerBound.fontScalePercent, 60.0);
     });
 
     test('serialization roundtrip preserves all legacy and Pro fields', () {
@@ -257,6 +261,7 @@ void main() {
       expect(negInf.stampBgOpacity, 0.0);
 
       SharedPreferences.setMockInitialValues({
+        'fulook_clean_stamp_v2_migrated': true,
         'fulook_show_watermark': 'invalid_bool',
         'fulook_show_app_name': 'corrupted_string_instead_of_bool',
         'fulook_watermark_style': 'invalid_int',
@@ -279,6 +284,7 @@ void main() {
         '  NT-CG26 • Nghiệm thu Cầu Giấy  ',
       ]) {
         SharedPreferences.setMockInitialValues({
+          'fulook_clean_stamp_v2_migrated': true,
           'fulook_project_name': legacyValue,
           'fulook_show_project': true,
         });
@@ -294,12 +300,75 @@ void main() {
 
       // Non-legacy project tag must remain untouched
       SharedPreferences.setMockInitialValues({
+        'fulook_clean_stamp_v2_migrated': true,
         'fulook_project_name': 'DA-02 • Cầu Nhật Tân',
         'fulook_show_project': true,
       });
       final customLoaded = await SettingsModel.load();
       expect(customLoaded.projectName, 'DA-02 • Cầu Nhật Tân');
       expect(customLoaded.showProject, isTrue);
+    });
+
+    test('SettingsModel.load runs one-time clean-v2 migration and preserves subsequent manual toggles', () async {
+      // Simulate legacy cluttered preferences without fulook_clean_stamp_v2_migrated
+      SharedPreferences.setMockInitialValues({
+        'fulook_show_coordinates': true,
+        'fulook_show_altitude': true,
+        'fulook_show_heading': true,
+        'fulook_show_accuracy': true,
+        'fulook_show_hash': true,
+        'fulook_show_project': true,
+        'fulook_project_name': 'DA-Cũ • Trạm cũ',
+        'fulook_stamp_bg_opacity': 0.0,
+      });
+
+      final migrated = await SettingsModel.load();
+      expect(migrated.showCoordinates, isFalse);
+      expect(migrated.showAltitude, isFalse);
+      expect(migrated.showHeading, isFalse);
+      expect(migrated.showAccuracy, isFalse);
+      expect(migrated.showHash, isFalse);
+      expect(migrated.showProject, isFalse);
+      expect(migrated.projectName, isEmpty);
+      expect(migrated.stampBgOpacity, 0.28);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('fulook_clean_stamp_v2_migrated'), isTrue);
+
+      // Re-enabling flags manually after v2 migration MUST persist across reloads
+      await migrated
+          .copyWith(
+            showCoordinates: true,
+            showAltitude: true,
+            showHeading: true,
+            showAccuracy: true,
+            showHash: true,
+            showProject: true,
+            projectName: 'DA-99 • Cầu Nhật Tân',
+            fontScalePercent: 160.0,
+            stampBgOpacity: 0.42,
+          )
+          .save();
+
+      final reloaded = await SettingsModel.load();
+      expect(reloaded.showCoordinates, isTrue);
+      expect(reloaded.showAltitude, isTrue);
+      expect(reloaded.showHeading, isTrue);
+      expect(reloaded.showAccuracy, isTrue);
+      expect(reloaded.showHash, isTrue);
+      expect(reloaded.showProject, isTrue);
+      expect(reloaded.projectName, 'DA-99 • Cầu Nhật Tân');
+      expect(reloaded.fontScalePercent, 160.0);
+      expect(reloaded.stampBgOpacity, 0.42);
+
+      // Custom non-zero opacity from before v2 migration is preserved
+      SharedPreferences.setMockInitialValues({
+        'fulook_show_coordinates': true,
+        'fulook_stamp_bg_opacity': 0.45,
+      });
+      final customOpacityMigrated = await SettingsModel.load();
+      expect(customOpacityMigrated.showCoordinates, isFalse);
+      expect(customOpacityMigrated.stampBgOpacity, 0.45);
     });
   });
 
@@ -456,6 +525,61 @@ void main() {
         LocationService.lookupOfflineVietnamProvince(48.8566, 2.3522),
         isNull,
       );
+    });
+
+    test('offline Vietnam urban district lookup resolves city districts and rejects out-of-range coords', () {
+      expect(
+        LocationService.lookupOfflineVietnamDistrict(21.0361, 105.7908),
+        'Q. Cầu Giấy, Hà Nội',
+      );
+      expect(
+        LocationService.lookupOfflineVietnamDistrict(10.7769, 106.7009),
+        'Quận 1, TP. Hồ Chí Minh',
+      );
+      expect(
+        LocationService.lookupOfflineVietnamDistrict(16.0604, 108.2165),
+        'Q. Hải Châu, Đà Nẵng',
+      );
+      expect(
+        LocationService.lookupOfflineVietnamDistrict(48.8566, 2.3522),
+        isNull,
+      );
+    });
+
+    test('cacheManualAddress & distance-tiered offline LRU resolution (<=35m / 35..120m / 120..400m / 400..3000m)', () async {
+      final svc = LocationService.instance;
+      // Start at Q. Hải Châu, Đà Nẵng (distinct from Hanoi test coordinates)
+      final initial = await svc.resolveAddress(16.0604, 108.2165);
+      expect(initial, 'Q. Hải Châu, Đà Nẵng');
+
+      const manualAddr = '45 Bạch Đằng, Hải Châu 1, Q. Hải Châu, Đà Nẵng';
+      await svc.cacheManualAddress(manualAddr);
+      expect(svc.currentAddress, manualAddr);
+
+      final prefs = await SharedPreferences.getInstance();
+      final rawLru = prefs.getString('fulook_cached_addr_lru');
+      expect(rawLru, isNotNull);
+      expect(rawLru, contains('45 Bạch Đằng'));
+
+      // <= 35m (~20m north): exact cached address including house number
+      final tierExact = await svc.resolveAddress(16.06058, 108.2165);
+      expect(tierExact, manualAddr);
+
+      // 35m < d <= 120m (~75m north): "Gần 45 Bạch Đằng, ..."
+      final tierNear = await svc.resolveAddress(16.06108, 108.2165);
+      expect(tierNear, 'Gần 45 Bạch Đằng, Hải Châu 1, Q. Hải Châu, Đà Nẵng');
+
+      // 120m < d <= 400m (~250m north): street without house number
+      final tierStreet = await svc.resolveAddress(16.06265, 108.2165);
+      expect(tierStreet, 'Bạch Đằng, Hải Châu 1, Q. Hải Châu, Đà Nẵng');
+
+      // 400m < d <= 3000m (~1200m north): ward/district/province only
+      final tierWard = await svc.resolveAddress(16.07120, 108.2165);
+      expect(tierWard, 'Hải Châu 1, Q. Hải Châu, Đà Nẵng');
+
+      // > 3000m away (Sơn Trà ~4.8km): falls back to urban district lookup
+      final districtFallback = await svc.resolveAddress(16.0910, 108.2489);
+      expect(districtFallback, 'Q. Sơn Trà, Đà Nẵng');
     });
 
     test('DMS and UTM handle edge cases (0/-0, IEEE-754 60" rounding, Southern, Norway/Svalbard, polar, non-finite)', () {
@@ -851,6 +975,95 @@ void main() {
       final topRightPx = decodedStamped.getPixel(600, 40);
       expect(topLeftPx.b, greaterThan(topLeftPx.r));
       expect(topRightPx.r, greaterThan(topRightPx.b));
+    });
+
+    test('FulookWatermarkFormatter.shadowsFor emits downward ambient shadow without negative offsets or black outline halo', () {
+      expect(FulookWatermarkFormatter.referenceShortEdge, 390.0);
+      expect(FulookWatermarkFormatter.marginFraction, 0.036);
+      expect(FulookWatermarkFormatter.maxWidthFraction, 0.88);
+
+      for (final style in WatermarkShadowStyle.values) {
+        for (final scale in const [0.6, 1.0, 1.8, 4.0]) {
+          final shadows = FulookWatermarkFormatter.shadowsFor(style, scale);
+          expect(shadows, hasLength(1), reason: '$style @ $scale');
+          final shadow = shadows.single;
+          expect(shadow.offset.dx, 0.0);
+          expect(shadow.offset.dy, greaterThan(0.0));
+          expect(shadow.blurRadius, greaterThan(0.0));
+          expect(shadow.color.a, lessThan(0.5));
+        }
+      }
+    });
+
+    test('renderWatermarkOverlayPng scales entire cluster proportionally across 60%, 100%, 180% with 1:1 parity', () async {
+      final service = WatermarkService.instance;
+      const baseSettings = SettingsModel(
+        showAppName: true,
+        showDateTime: true,
+        showAddress: true,
+        stampBgOpacity: 0.28,
+      );
+
+      Future<(int w, int h)> renderSize(double scalePct, int frameWidth) async {
+        final file = await service.renderWatermarkOverlayPng(
+          settings: baseSettings.copyWith(fontScalePercent: scalePct),
+          position: _makePosition(),
+          address: '45 Bạch Đằng, Hải Châu, Đà Nẵng',
+          timestamp: DateTime(2026, 12, 5, 10, 15, 0),
+          width: frameWidth,
+        );
+        expect(file, isNotNull);
+        try {
+          final decoded = img.decodePng(await file!.readAsBytes());
+          expect(decoded, isNotNull);
+          return (decoded!.width, decoded.height);
+        } finally {
+          if (file != null && await file.exists()) {
+            await file.delete();
+          }
+        }
+      }
+
+      final (w60, h60) = await renderSize(60.0, 390);
+      final (w100, h100) = await renderSize(100.0, 390);
+      final (w180, h180) = await renderSize(180.0, 390);
+
+      expect(w60, lessThan(w100));
+      expect(w100, lessThan(w180));
+      expect(h60, lessThan(h100));
+      expect(h100, lessThan(h180));
+
+      // Verify 2x frame width (780 vs 390) scales 100% cluster linearly (~2x)
+      final (w100At780, h100At780) = await renderSize(100.0, 780);
+      expect(w100At780 / w100, closeTo(2.0, 0.08));
+      expect(h100At780 / h100, closeTo(2.0, 0.08));
+    });
+
+    test('applyWatermarkToBytes renders clean defaults & 60/100/180% scales cleanly across aspect ratios', () async {
+      final rawJpeg = createSyntheticJpeg(width: 800, height: 600);
+      final service = WatermarkService.instance;
+
+      for (final ratio in CameraAspectRatio.values) {
+        for (final scalePct in const [60.0, 100.0, 180.0]) {
+          final settings = SettingsModel(
+            aspectRatio: ratio,
+            fontScalePercent: scalePct,
+          );
+          final out = await service.applyWatermarkToBytes(
+            imageBytes: rawJpeg,
+            settings: settings,
+            position: _makePosition(),
+            address: 'Q. Cầu Giấy, Hà Nội',
+            timestamp: DateTime(2026, 12, 5, 10, 30, 0),
+          );
+          expect(out, isNotEmpty, reason: '${ratio.name} @ $scalePct%');
+          final decoded = img.decodeImage(out);
+          expect(decoded, isNotNull, reason: '${ratio.name} @ $scalePct%');
+          if (ratio == CameraAspectRatio.ratio1_1) {
+            expect(decoded!.width, decoded.height);
+          }
+        }
+      }
     });
   });
 

@@ -114,38 +114,133 @@ class _VietnamProvinceEntry {
   const _VietnamProvinceEntry(this.name, this.lat, this.lng);
 }
 
+class _VietnamDistrictEntry {
+  final String name;
+  final String province;
+  final double lat;
+  final double lng;
+
+  const _VietnamDistrictEntry(this.name, this.province, this.lat, this.lng);
+}
+
+class _ResolvedAddressCandidate {
+  final String? houseNumber;
+  final String? road;
+  final String? ward;
+  final String? district;
+  final String? province;
+  final String? formatted;
+
+  const _ResolvedAddressCandidate({
+    this.houseNumber,
+    this.road,
+    this.ward,
+    this.district,
+    this.province,
+    this.formatted,
+  });
+
+  bool get hasHouseAndRoad =>
+      houseNumber != null &&
+      houseNumber!.isNotEmpty &&
+      road != null &&
+      road!.isNotEmpty;
+
+  bool get hasRoad => road != null && road!.isNotEmpty;
+
+  bool get hasAnyData =>
+      hasHouseAndRoad ||
+      hasRoad ||
+      (ward != null && ward!.isNotEmpty) ||
+      (district != null && district!.isNotEmpty) ||
+      (province != null && province!.isNotEmpty) ||
+      (formatted != null && formatted!.isNotEmpty);
+}
+
 class _CachedAddressEntry {
   final double lat;
   final double lng;
+  final String? houseNumber;
+  final String? road;
+  final String? ward;
+  final String? district;
+  final String? province;
   final String address;
 
   const _CachedAddressEntry({
     required this.lat,
     required this.lng,
+    this.houseNumber,
+    this.road,
+    this.ward,
+    this.district,
+    this.province,
     required this.address,
   });
+
+  bool get hasStructuredAdmin =>
+      (ward != null && ward!.isNotEmpty) ||
+      (district != null && district!.isNotEmpty) ||
+      (province != null && province!.isNotEmpty);
+
+  bool get hasStructuredLocation =>
+      (road != null && road!.isNotEmpty) || hasStructuredAdmin;
 
   Map<String, dynamic> toMap() => {
         'lat': lat,
         'lng': lng,
-        'addr': address,
+        if (houseNumber != null && houseNumber!.isNotEmpty)
+          'houseNumber': houseNumber,
+        if (road != null && road!.isNotEmpty) 'road': road,
+        if (ward != null && ward!.isNotEmpty) 'ward': ward,
+        if (district != null && district!.isNotEmpty) 'district': district,
+        if (province != null && province!.isNotEmpty) 'province': province,
+        'address': address,
       };
+
+  static String? _cleanOpt(dynamic value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   static _CachedAddressEntry? fromDynamic(dynamic raw) {
     if (raw is! Map) return null;
     final lat = raw['lat'];
     final lng = raw['lng'];
-    final addr = raw['addr'];
+    final addrRaw = raw['address'] ?? raw['addr'];
     if (lat is num &&
         lng is num &&
-        addr is String &&
+        addrRaw is String &&
         lat.toDouble().isFinite &&
         lng.toDouble().isFinite &&
-        addr.trim().isNotEmpty) {
+        addrRaw.trim().isNotEmpty) {
+      final cleanAddr = addrRaw.trim();
+      var houseNumber = _cleanOpt(raw['houseNumber']);
+      var road = _cleanOpt(raw['road']);
+      var ward = _cleanOpt(raw['ward']);
+      var district = _cleanOpt(raw['district']);
+      var province = _cleanOpt(raw['province']);
+      if (road == null &&
+          ward == null &&
+          district == null &&
+          province == null) {
+        final parsed = LocationService._parseAddressComponents(cleanAddr);
+        houseNumber ??= parsed.houseNumber;
+        road ??= parsed.road;
+        ward ??= parsed.ward;
+        district ??= parsed.district;
+        province ??= parsed.province;
+      }
       return _CachedAddressEntry(
         lat: lat.toDouble(),
         lng: lng.toDouble(),
-        address: addr.trim(),
+        houseNumber: houseNumber,
+        road: road,
+        ward: ward,
+        district: district,
+        province: province,
+        address: cleanAddr,
       );
     }
     return null;
@@ -172,6 +267,8 @@ class LocationService {
       EventChannel('com.fulook.fulook/env');
   static const MethodChannel _networkChannel =
       MethodChannel('com.fulook.fulook/network');
+  static const MethodChannel _geocoderChannel =
+      MethodChannel('com.fulook.fulook/geocoder');
 
   static const int offlineVietnamProvinceCount = 63;
   static const List<_VietnamProvinceEntry> _vietnamProvinces = [
@@ -240,6 +337,187 @@ class LocationService {
     _VietnamProvinceEntry('Cà Mau', 9.1768, 105.1524),
   ];
 
+  // Major urban Quận / Huyện / Thành phố centers across Vietnam for 0ms offline
+  // district-level fallback (radius <= 8 km) when no LRU street entry is within 3 km.
+  static const List<_VietnamDistrictEntry> _vietnamDistricts = [
+    // Hà Nội (20 districts/towns)
+    _VietnamDistrictEntry('Q. Ba Đình', 'Hà Nội', 21.0338, 105.8142),
+    _VietnamDistrictEntry('Q. Hoàn Kiếm', 'Hà Nội', 21.0285, 105.8542),
+    _VietnamDistrictEntry('Q. Hai Bà Trưng', 'Hà Nội', 21.0059, 105.8576),
+    _VietnamDistrictEntry('Q. Đống Đa', 'Hà Nội', 21.0169, 105.8278),
+    _VietnamDistrictEntry('Q. Tây Hồ', 'Hà Nội', 21.0715, 105.8195),
+    _VietnamDistrictEntry('Q. Cầu Giấy', 'Hà Nội', 21.0362, 105.7906),
+    _VietnamDistrictEntry('Q. Thanh Xuân', 'Hà Nội', 20.9949, 105.8058),
+    _VietnamDistrictEntry('Q. Hoàng Mai', 'Hà Nội', 20.9756, 105.8547),
+    _VietnamDistrictEntry('Q. Long Biên', 'Hà Nội', 21.0398, 105.8935),
+    _VietnamDistrictEntry('Q. Nam Từ Liêm', 'Hà Nội', 21.0169, 105.7544),
+    _VietnamDistrictEntry('Q. Bắc Từ Liêm', 'Hà Nội', 21.0716, 105.7540),
+    _VietnamDistrictEntry('Q. Hà Đông', 'Hà Nội', 20.9718, 105.7764),
+    _VietnamDistrictEntry('H. Gia Lâm', 'Hà Nội', 21.0189, 105.9442),
+    _VietnamDistrictEntry('H. Đông Anh', 'Hà Nội', 21.1376, 105.8477),
+    _VietnamDistrictEntry('H. Thanh Trì', 'Hà Nội', 20.9411, 105.8453),
+    _VietnamDistrictEntry('H. Sóc Sơn', 'Hà Nội', 21.2572, 105.8492),
+    _VietnamDistrictEntry('H. Hoài Đức', 'Hà Nội', 21.0507, 105.7069),
+    _VietnamDistrictEntry('H. Đan Phượng', 'Hà Nội', 21.0872, 105.6708),
+    _VietnamDistrictEntry('H. Thường Tín', 'Hà Nội', 20.8706, 105.8586),
+    _VietnamDistrictEntry('TX. Sơn Tây', 'Hà Nội', 21.1394, 105.5056),
+
+    // TP. Hồ Chí Minh (22 districts/city)
+    _VietnamDistrictEntry('Quận 1', 'TP. Hồ Chí Minh', 10.7757, 106.7004),
+    _VietnamDistrictEntry('Quận 3', 'TP. Hồ Chí Minh', 10.7843, 106.6844),
+    _VietnamDistrictEntry('Quận 4', 'TP. Hồ Chí Minh', 10.7578, 106.7013),
+    _VietnamDistrictEntry('Quận 5', 'TP. Hồ Chí Minh', 10.7540, 106.6634),
+    _VietnamDistrictEntry('Quận 6', 'TP. Hồ Chí Minh', 10.7481, 106.6352),
+    _VietnamDistrictEntry('Quận 7', 'TP. Hồ Chí Minh', 10.7340, 106.7218),
+    _VietnamDistrictEntry('Quận 8', 'TP. Hồ Chí Minh', 10.7241, 106.6286),
+    _VietnamDistrictEntry('Quận 10', 'TP. Hồ Chí Minh', 10.7746, 106.6674),
+    _VietnamDistrictEntry('Quận 11', 'TP. Hồ Chí Minh', 10.7629, 106.6501),
+    _VietnamDistrictEntry('Quận 12', 'TP. Hồ Chí Minh', 10.8672, 106.6413),
+    _VietnamDistrictEntry('Q. Bình Thạnh', 'TP. Hồ Chí Minh', 10.8106, 106.7091),
+    _VietnamDistrictEntry('Q. Gò Vấp', 'TP. Hồ Chí Minh', 10.8387, 106.6653),
+    _VietnamDistrictEntry('Q. Phú Nhuận', 'TP. Hồ Chí Minh', 10.7992, 106.6803),
+    _VietnamDistrictEntry('Q. Tân Bình', 'TP. Hồ Chí Minh', 10.8015, 106.6526),
+    _VietnamDistrictEntry('Q. Tân Phú', 'TP. Hồ Chí Minh', 10.7901, 106.6282),
+    _VietnamDistrictEntry('Q. Bình Tân', 'TP. Hồ Chí Minh', 10.7652, 106.6038),
+    _VietnamDistrictEntry('TP. Thủ Đức', 'TP. Hồ Chí Minh', 10.8494, 106.7537),
+    _VietnamDistrictEntry('TP. Thủ Đức (Thảo Điền)', 'TP. Hồ Chí Minh', 10.8020, 106.7364),
+    _VietnamDistrictEntry('TP. Thủ Đức (Tăng Nhơn Phú)', 'TP. Hồ Chí Minh', 10.8427, 106.7945),
+    _VietnamDistrictEntry('H. Bình Chánh', 'TP. Hồ Chí Minh', 10.6874, 106.5939),
+    _VietnamDistrictEntry('H. Hóc Môn', 'TP. Hồ Chí Minh', 10.8861, 106.5924),
+    _VietnamDistrictEntry('H. Củ Chi', 'TP. Hồ Chí Minh', 10.9736, 106.4932),
+    _VietnamDistrictEntry('H. Nhà Bè', 'TP. Hồ Chí Minh', 10.6952, 106.7385),
+
+    // Đà Nẵng (7 districts)
+    _VietnamDistrictEntry('Q. Hải Châu', 'Đà Nẵng', 16.0604, 108.2165),
+    _VietnamDistrictEntry('Q. Thanh Khê', 'Đà Nẵng', 16.0637, 108.1873),
+    _VietnamDistrictEntry('Q. Sơn Trà', 'Đà Nẵng', 16.0910, 108.2489),
+    _VietnamDistrictEntry('Q. Ngũ Hành Sơn', 'Đà Nẵng', 16.0067, 108.2535),
+    _VietnamDistrictEntry('Q. Liên Chiểu', 'Đà Nẵng', 16.0772, 108.1419),
+    _VietnamDistrictEntry('Q. Cẩm Lệ', 'Đà Nẵng', 16.0138, 108.1945),
+    _VietnamDistrictEntry('H. Hòa Vang', 'Đà Nẵng', 16.0044, 108.1173),
+
+    // Hải Phòng (9 districts)
+    _VietnamDistrictEntry('Q. Hồng Bàng', 'Hải Phòng', 20.8617, 106.6708),
+    _VietnamDistrictEntry('Q. Ngô Quyền', 'Hải Phòng', 20.8554, 106.6967),
+    _VietnamDistrictEntry('Q. Lê Chân', 'Hải Phòng', 20.8414, 106.6752),
+    _VietnamDistrictEntry('Q. Hải An', 'Hải Phòng', 20.8342, 106.7336),
+    _VietnamDistrictEntry('Q. Kiến An', 'Hải Phòng', 20.8069, 106.6286),
+    _VietnamDistrictEntry('Q. Đồ Sơn', 'Hải Phòng', 20.7278, 106.7745),
+    _VietnamDistrictEntry('Q. Dương Kinh', 'Hải Phòng', 20.7852, 106.7042),
+    _VietnamDistrictEntry('H. Thủy Nguyên', 'Hải Phòng', 20.9293, 106.6739),
+    _VietnamDistrictEntry('H. An Dương', 'Hải Phòng', 20.8639, 106.6056),
+
+    // Cần Thơ (6 districts)
+    _VietnamDistrictEntry('Q. Ninh Kiều', 'Cần Thơ', 10.0342, 105.7720),
+    _VietnamDistrictEntry('Q. Bình Thủy', 'Cần Thơ', 10.0725, 105.7419),
+    _VietnamDistrictEntry('Q. Cái Răng', 'Cần Thơ', 10.0047, 105.7748),
+    _VietnamDistrictEntry('Q. Ô Môn', 'Cần Thơ', 10.1142, 105.6223),
+    _VietnamDistrictEntry('Q. Thốt Nốt', 'Cần Thơ', 10.2683, 105.5356),
+    _VietnamDistrictEntry('H. Phong Điền', 'Cần Thơ', 10.0024, 105.6673),
+
+    // Bình Dương (6 cities/districts)
+    _VietnamDistrictEntry('TP. Thủ Dầu Một', 'Bình Dương', 10.9804, 106.6519),
+    _VietnamDistrictEntry('TP. Dĩ An', 'Bình Dương', 10.9068, 106.7695),
+    _VietnamDistrictEntry('TP. Thuận An', 'Bình Dương', 10.9333, 106.7069),
+    _VietnamDistrictEntry('TP. Tân Uyên', 'Bình Dương', 11.0692, 106.7793),
+    _VietnamDistrictEntry('TP. Bến Cát', 'Bình Dương', 11.1583, 106.5978),
+    _VietnamDistrictEntry('H. Bàu Bàng', 'Bình Dương', 11.2464, 106.6189),
+
+    // Đồng Nai (6 cities/districts)
+    _VietnamDistrictEntry('TP. Biên Hòa', 'Đồng Nai', 10.9574, 106.8427),
+    _VietnamDistrictEntry('TP. Long Khánh', 'Đồng Nai', 10.9358, 107.2422),
+    _VietnamDistrictEntry('H. Long Thành', 'Đồng Nai', 10.7858, 106.9531),
+    _VietnamDistrictEntry('H. Nhơn Trạch', 'Đồng Nai', 10.6975, 106.8858),
+    _VietnamDistrictEntry('H. Trảng Bom', 'Đồng Nai', 10.9536, 107.0056),
+    _VietnamDistrictEntry('H. Vĩnh Cửu', 'Đồng Nai', 11.0564, 106.9936),
+
+    // Bà Rịa - Vũng Tàu
+    _VietnamDistrictEntry('TP. Vũng Tàu', 'Bà Rịa - Vũng Tàu', 10.3460, 107.0843),
+    _VietnamDistrictEntry('TP. Bà Rịa', 'Bà Rịa - Vũng Tàu', 10.4964, 107.1683),
+    _VietnamDistrictEntry('TX. Phú Mỹ', 'Bà Rịa - Vũng Tàu', 10.5892, 107.0539),
+    _VietnamDistrictEntry('H. Long Điền', 'Bà Rịa - Vũng Tàu', 10.4317, 107.2119),
+
+    // Bắc Ninh & Bắc Giang
+    _VietnamDistrictEntry('TP. Bắc Ninh', 'Bắc Ninh', 21.1861, 106.0763),
+    _VietnamDistrictEntry('TP. Từ Sơn', 'Bắc Ninh', 21.1167, 105.9614),
+    _VietnamDistrictEntry('H. Yên Phong', 'Bắc Ninh', 21.2019, 105.9736),
+    _VietnamDistrictEntry('TX. Quế Võ', 'Bắc Ninh', 21.1492, 106.1614),
+    _VietnamDistrictEntry('TP. Bắc Giang', 'Bắc Giang', 21.2731, 106.1946),
+    _VietnamDistrictEntry('TX. Việt Yên', 'Bắc Giang', 21.2739, 106.1014),
+
+    // Quảng Ninh
+    _VietnamDistrictEntry('TP. Hạ Long', 'Quảng Ninh', 20.9599, 107.0425),
+    _VietnamDistrictEntry('TP. Cẩm Phả', 'Quảng Ninh', 21.0106, 107.2856),
+    _VietnamDistrictEntry('TP. Uông Bí', 'Quảng Ninh', 21.0358, 106.7731),
+    _VietnamDistrictEntry('TP. Móng Cái', 'Quảng Ninh', 21.5247, 107.9661),
+
+    // Red River Delta & Northern Midlands
+    _VietnamDistrictEntry('TP. Hải Dương', 'Hải Dương', 20.9373, 106.3146),
+    _VietnamDistrictEntry('TP. Chí Linh', 'Hải Dương', 21.1328, 106.3942),
+    _VietnamDistrictEntry('TP. Hưng Yên', 'Hưng Yên', 20.6464, 106.0511),
+    _VietnamDistrictEntry('TX. Mỹ Hào', 'Hưng Yên', 20.9278, 106.1022),
+    _VietnamDistrictEntry('H. Văn Giang', 'Hưng Yên', 20.9350, 105.9417),
+    _VietnamDistrictEntry('TP. Vĩnh Yên', 'Vĩnh Phúc', 21.3089, 105.6049),
+    _VietnamDistrictEntry('TP. Phúc Yên', 'Vĩnh Phúc', 21.2367, 105.7044),
+    _VietnamDistrictEntry('TP. Thái Nguyên', 'Thái Nguyên', 21.5942, 105.8482),
+    _VietnamDistrictEntry('TP. Phổ Yên', 'Thái Nguyên', 21.4175, 105.8628),
+    _VietnamDistrictEntry('TP. Sông Công', 'Thái Nguyên', 21.4847, 105.8475),
+    _VietnamDistrictEntry('TP. Việt Trì', 'Phú Thọ', 21.3227, 105.4020),
+    _VietnamDistrictEntry('TP. Nam Định', 'Nam Định', 20.4388, 106.1621),
+    _VietnamDistrictEntry('TP. Ninh Bình', 'Ninh Bình', 20.2506, 105.9745),
+    _VietnamDistrictEntry('TP. Tam Điệp', 'Ninh Bình', 20.1603, 105.9258),
+    _VietnamDistrictEntry('TP. Thái Bình', 'Thái Bình', 20.4463, 106.3366),
+    _VietnamDistrictEntry('TP. Phủ Lý', 'Hà Nam', 20.5411, 105.9229),
+    _VietnamDistrictEntry('TP. Hòa Bình', 'Hòa Bình', 20.8133, 105.3383),
+    _VietnamDistrictEntry('TP. Lào Cai', 'Lào Cai', 22.4809, 103.9755),
+    _VietnamDistrictEntry('TX. Sa Pa', 'Lào Cai', 22.3364, 103.8438),
+    _VietnamDistrictEntry('TP. Lạng Sơn', 'Lạng Sơn', 21.8537, 106.7615),
+
+    // North & South Central Coast
+    _VietnamDistrictEntry('TP. Thanh Hóa', 'Thanh Hóa', 19.8067, 105.7852),
+    _VietnamDistrictEntry('TP. Sầm Sơn', 'Thanh Hóa', 19.7444, 105.9017),
+    _VietnamDistrictEntry('TP. Vinh', 'Nghệ An', 18.6796, 105.6813),
+    _VietnamDistrictEntry('TP. Hà Tĩnh', 'Hà Tĩnh', 18.3428, 105.9057),
+    _VietnamDistrictEntry('TP. Đồng Hới', 'Quảng Bình', 17.4689, 106.6223),
+    _VietnamDistrictEntry('TP. Đông Hà', 'Quảng Trị', 16.8163, 107.1003),
+    _VietnamDistrictEntry('TP. Huế', 'Thừa Thiên Huế', 16.4637, 107.5909),
+    _VietnamDistrictEntry('TX. Hương Thủy', 'Thừa Thiên Huế', 16.4044, 107.6844),
+    _VietnamDistrictEntry('TP. Tam Kỳ', 'Quảng Nam', 15.5736, 108.4740),
+    _VietnamDistrictEntry('TP. Hội An', 'Quảng Nam', 15.8801, 108.3380),
+    _VietnamDistrictEntry('TX. Điện Bàn', 'Quảng Nam', 15.8919, 108.2489),
+    _VietnamDistrictEntry('TP. Quảng Ngãi', 'Quảng Ngãi', 15.1214, 108.8044),
+    _VietnamDistrictEntry('TP. Quy Nhơn', 'Bình Định', 13.7830, 109.2197),
+    _VietnamDistrictEntry('TP. Tuy Hòa', 'Phú Yên', 13.0955, 109.3209),
+    _VietnamDistrictEntry('TP. Nha Trang', 'Khánh Hòa', 12.2388, 109.1967),
+    _VietnamDistrictEntry('TP. Cam Ranh', 'Khánh Hòa', 11.9214, 109.1591),
+    _VietnamDistrictEntry('TX. Ninh Hòa', 'Khánh Hòa', 12.4936, 109.1244),
+    _VietnamDistrictEntry('TP. Phan Rang - Tháp Chàm', 'Ninh Thuận', 11.5643, 108.9886),
+    _VietnamDistrictEntry('TP. Phan Thiết', 'Bình Thuận', 10.9289, 108.1021),
+
+    // Central Highlands
+    _VietnamDistrictEntry('TP. Pleiku', 'Gia Lai', 13.9833, 108.0000),
+    _VietnamDistrictEntry('TP. Buôn Ma Thuột', 'Đắk Lắk', 12.6667, 108.0500),
+    _VietnamDistrictEntry('TP. Đà Lạt', 'Lâm Đồng', 11.9404, 108.4583),
+    _VietnamDistrictEntry('TP. Bảo Lộc', 'Lâm Đồng', 11.5480, 107.8077),
+
+    // Mekong Delta & Southeast
+    _VietnamDistrictEntry('TP. Tây Ninh', 'Tây Ninh', 11.3100, 106.0983),
+    _VietnamDistrictEntry('TP. Tân An', 'Long An', 10.5359, 106.4137),
+    _VietnamDistrictEntry('H. Đức Hòa', 'Long An', 10.8739, 106.4339),
+    _VietnamDistrictEntry('H. Bến Lức', 'Long An', 10.6358, 106.4892),
+    _VietnamDistrictEntry('TP. Mỹ Tho', 'Tiền Giang', 10.3600, 106.3600),
+    _VietnamDistrictEntry('TP. Bến Tre', 'Bến Tre', 10.2433, 106.3756),
+    _VietnamDistrictEntry('TP. Vĩnh Long', 'Vĩnh Long', 10.2537, 105.9722),
+    _VietnamDistrictEntry('TP. Cao Lãnh', 'Đồng Tháp', 10.4570, 105.6325),
+    _VietnamDistrictEntry('TP. Long Xuyên', 'An Giang', 10.3864, 105.4352),
+    _VietnamDistrictEntry('TP. Châu Đốc', 'An Giang', 10.7019, 105.1181),
+    _VietnamDistrictEntry('TP. Rạch Giá', 'Kiên Giang', 10.0125, 105.0809),
+    _VietnamDistrictEntry('TP. Phú Quốc', 'Kiên Giang', 10.2175, 103.9597),
+    _VietnamDistrictEntry('TP. Sóc Trăng', 'Sóc Trăng', 9.6037, 105.9800),
+    _VietnamDistrictEntry('TP. Bạc Liêu', 'Bạc Liêu', 9.2941, 105.7278),
+    _VietnamDistrictEntry('TP. Cà Mau', 'Cà Mau', 9.1768, 105.1524),
+  ];
+
   static const String _keyCachedLat = 'fulook_cached_lat';
   static const String _keyCachedLng = 'fulook_cached_lng';
   static const String _keyCachedAlt = 'fulook_cached_alt';
@@ -249,7 +527,7 @@ class LocationService {
   static const String _keyCachedAddrLng = 'fulook_cached_addr_lng';
   static const String _keyCachedAddress = 'fulook_cached_address';
   static const String _keyCachedAddrLru = 'fulook_cached_addr_lru';
-  static const int _maxAddressLruEntries = 20;
+  static const int _maxAddressLruEntries = 500;
 
   /// Approximate global EGM96 geoid undulation N (meters above WGS84 ellipsoid)
   /// sampled every 15° in latitude (+90° down to -90°) and longitude (-180° to +165°).
@@ -293,6 +571,7 @@ class LocationService {
   Future<bool>? _permissionCheckInFlight;
 
   bool _isResolvingAddress = false;
+  bool _hasLiveStreamPosition = false;
   DateTime? _lastOnlineResolvedTime;
   double? _lastOnlineResolvedLat;
   double? _lastOnlineResolvedLng;
@@ -346,12 +625,64 @@ class LocationService {
 
   void _loadOsLastKnownImmediate() {
     if (kIsWeb) return;
+
     Geolocator.getLastKnownPosition().then((last) {
-      if (last != null &&
-          (_currentPosition == null || _isUsingCachedLocation)) {
-        _applyPosition(last, isLive: false);
+      if (last != null) {
+        _applyLastKnownIfBetter(last);
       }
     }).catchError((_) {});
+
+    if (Platform.isAndroid) {
+      _geocoderChannel
+          .invokeMapMethod<String, dynamic>('fastLastKnownLocation')
+          .timeout(const Duration(milliseconds: 500))
+          .then((map) {
+        if (map == null) return;
+        final latRaw = map['latitude'];
+        final lngRaw = map['longitude'];
+        if (latRaw is! num || lngRaw is! num) return;
+        final lat = latRaw.toDouble();
+        final lng = lngRaw.toDouble();
+        if (!lat.isFinite || !lng.isFinite || (lat == 0.0 && lng == 0.0)) {
+          return;
+        }
+        final accRaw = map['accuracy'];
+        final altRaw = map['altitude'];
+        final timeRaw = map['timeMs'];
+        final acc = (accRaw is num && accRaw.toDouble().isFinite && accRaw >= 0)
+            ? accRaw.toDouble()
+            : 0.0;
+        final alt = (altRaw is num && altRaw.toDouble().isFinite)
+            ? altRaw.toDouble()
+            : 0.0;
+        final timeMs = timeRaw is num ? timeRaw.toInt() : 0;
+        final pos = Position(
+          latitude: lat,
+          longitude: lng,
+          timestamp: timeMs > 0
+              ? DateTime.fromMillisecondsSinceEpoch(timeMs)
+              : DateTime.fromMillisecondsSinceEpoch(0),
+          accuracy: acc,
+          altitude: alt,
+          altitudeAccuracy: 0.0,
+          heading: -1.0,
+          headingAccuracy: 0.0,
+          speed: 0.0,
+          speedAccuracy: 0.0,
+        );
+        _applyLastKnownIfBetter(pos);
+      }).catchError((_) {});
+    }
+  }
+
+  void _applyLastKnownIfBetter(Position pos) {
+    if (_hasLiveStreamPosition) return;
+    final current = _currentPosition;
+    if (current == null ||
+        _isUsingCachedLocation ||
+        pos.timestamp.isAfter(current.timestamp)) {
+      _applyPosition(pos, isLive: false);
+    }
   }
 
   StreamSubscription<dynamic>? _listenEventChannel(
@@ -599,7 +930,7 @@ class LocationService {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      // Load 20-entry LRU address cache into memory for 0ms synchronous lookup
+      // Load 500-entry structured LRU address cache into memory for 0ms lookup
       final lruRaw = prefs.getString(_keyCachedAddrLru);
       if (lruRaw != null && lruRaw.isNotEmpty) {
         final decoded = jsonDecode(lruRaw);
@@ -620,10 +951,17 @@ class LocationService {
             legacyLng != null &&
             legacyAddr != null &&
             legacyAddr.trim().isNotEmpty) {
+          final clean = legacyAddr.trim();
+          final parsed = _parseAddressComponents(clean);
           _addressLru.add(_CachedAddressEntry(
             lat: legacyLat,
             lng: legacyLng,
-            address: legacyAddr.trim(),
+            houseNumber: parsed.houseNumber,
+            road: parsed.road,
+            ward: parsed.ward,
+            district: parsed.district,
+            province: parsed.province,
+            address: clean,
           ));
         }
       }
@@ -672,19 +1010,75 @@ class LocationService {
     } catch (_) {}
   }
 
-  /// Synchronously resolve nearest cached street (within 1.5 km) or Vietnam
-  /// province in 0ms from memory so UI & stamps never wait on network.
-  _CachedAddressEntry? _findNearestCachedAddress(double lat, double lng) {
-    _CachedAddressEntry? best;
-    double bestMeters = 1500.0;
+  /// Synchronously resolves a tiered distance-aware address from the in-memory
+  /// 500-entry LRU cache (0ms) so UI & stamps never wait on network:
+  /// - `<= 35m`: exact cached address (includes house number)
+  /// - `35m < d <= 120m`: `"Gần ${house?}$road, $ward..."`
+  /// - `120m < d <= 400m`: street without house number (`"$road, $ward, $district, $province"`)
+  /// - `400m < d <= 3000m`: `"$ward, $district, $province"`
+  String? _findTieredCachedAddress(double lat, double lng) {
+    _CachedAddressEntry? nearest;
+    double bestMeters = 3000.0;
     for (final entry in _addressLru) {
       final meters = Geolocator.distanceBetween(lat, lng, entry.lat, entry.lng);
-      if (meters < bestMeters) {
+      if (meters <= bestMeters) {
         bestMeters = meters;
-        best = entry;
+        nearest = entry;
       }
     }
-    return best;
+    if (nearest == null) return null;
+
+    if (bestMeters <= 35.0) {
+      return nearest.address;
+    }
+
+    if (bestMeters <= 120.0) {
+      if (nearest.road != null && nearest.road!.isNotEmpty) {
+        final nearPrefix = (nearest.houseNumber != null &&
+                nearest.houseNumber!.isNotEmpty)
+            ? 'Gần ${nearest.houseNumber} ${nearest.road}'
+            : 'Gần ${nearest.road}';
+        final formatted = _joinUniqueAddressParts([
+          nearPrefix,
+          nearest.ward,
+          nearest.district,
+          nearest.province,
+        ]);
+        if (formatted != null) return formatted;
+      }
+      if (nearest.hasStructuredAdmin) {
+        final adminOnly = _joinUniqueAddressParts([
+          nearest.ward,
+          nearest.district,
+          nearest.province,
+        ]);
+        if (adminOnly != null) return adminOnly;
+      }
+      return 'Gần ${nearest.address}';
+    }
+
+    if (bestMeters <= 400.0) {
+      if (nearest.hasStructuredLocation) {
+        final streetOrAdmin = _joinUniqueAddressParts([
+          nearest.road,
+          nearest.ward,
+          nearest.district,
+          nearest.province,
+        ]);
+        if (streetOrAdmin != null) return streetOrAdmin;
+      }
+      return null;
+    }
+
+    // 400m < d <= 3000m: ward / district / province only
+    if (nearest.hasStructuredAdmin) {
+      return _joinUniqueAddressParts([
+        nearest.ward,
+        nearest.district,
+        nearest.province,
+      ]);
+    }
+    return null;
   }
 
   void _setAddressAndNotify(String? addr, double? lat, double? lng) {
@@ -701,8 +1095,8 @@ class LocationService {
     }
   }
 
-  /// Applies instant offline address (LRU cache or 63-province lookup) if the
-  /// current address is empty or stale (>= 1.5 km away). Returns true if resolved.
+  /// Applies instant offline address (tiered LRU cache -> 120+ Vietnam districts
+  /// -> 63-province lookup) if current address is empty or moved >= 35m.
   bool _applyInstantOfflineAddress(double lat, double lng) {
     final bool stale = _currentAddress == null ||
         _currentAddressLat == null ||
@@ -713,12 +1107,18 @@ class LocationService {
               _currentAddressLat!,
               _currentAddressLng!,
             ) >=
-            1500;
+            35.0;
     if (!stale) return true;
 
-    final near = _findNearestCachedAddress(lat, lng);
-    if (near != null) {
-      _setAddressAndNotify(near.address, near.lat, near.lng);
+    final tiered = _findTieredCachedAddress(lat, lng);
+    if (tiered != null) {
+      _setAddressAndNotify(tiered, lat, lng);
+      return true;
+    }
+
+    final district = lookupOfflineVietnamDistrict(lat, lng);
+    if (district != null) {
+      _setAddressAndNotify(district, lat, lng);
       return true;
     }
 
@@ -791,6 +1191,7 @@ class LocationService {
     _currentPosition = position;
 
     if (isLive) {
+      _hasLiveStreamPosition = true;
       _isUsingCachedLocation = false;
       _updateStatus(
         (position.accuracy > 0 && position.accuracy <= 100)
@@ -873,17 +1274,82 @@ class LocationService {
     } catch (_) {}
   }
 
-  Future<void> _saveAddressToLru(double lat, double lng, String address) async {
+  /// Saves the user's exact street/house number at the current `(lat, lng)`
+  /// directly into `_addressLru` + `SharedPreferences` for instant offline hits.
+  Future<void> cacheManualAddress(String address) async {
+    final clean = address.trim();
+    if (clean.isEmpty) return;
+
+    double? lat;
+    double? lng;
+    final pos = _currentPosition;
+    if (pos != null &&
+        pos.latitude.isFinite &&
+        pos.longitude.isFinite &&
+        (pos.latitude != 0.0 || pos.longitude != 0.0)) {
+      lat = pos.latitude;
+      lng = pos.longitude;
+    } else if (_currentAddressLat != null &&
+        _currentAddressLng != null &&
+        _currentAddressLat!.isFinite &&
+        _currentAddressLng!.isFinite &&
+        (_currentAddressLat != 0.0 || _currentAddressLng != 0.0)) {
+      lat = _currentAddressLat;
+      lng = _currentAddressLng;
+    }
+
+    if (lat == null || lng == null) {
+      _setAddressAndNotify(clean, null, null);
+      return;
+    }
+
+    _lastOnlineResolvedTime = DateTime.now();
+    _lastOnlineResolvedLat = lat;
+    _lastOnlineResolvedLng = lng;
+    _setAddressAndNotify(clean, lat, lng);
+
+    final parsed = _parseAddressComponents(clean);
+    await _saveAddressToLru(
+      lat,
+      lng,
+      clean,
+      houseNumber: parsed.houseNumber,
+      road: parsed.road,
+      ward: parsed.ward,
+      district: parsed.district,
+      province: parsed.province,
+    );
+  }
+
+  Future<void> _saveAddressToLru(
+    double lat,
+    double lng,
+    String address, {
+    String? houseNumber,
+    String? road,
+    String? ward,
+    String? district,
+    String? province,
+  }) async {
     final clean = address.trim();
     if (clean.isEmpty) return;
 
     _addressLru.removeWhere((e) {
       final d = Geolocator.distanceBetween(lat, lng, e.lat, e.lng);
-      return d < 50.0 || (e.address == clean && d < 300.0);
+      return d < 15.0 || (e.address == clean && d < 100.0);
     });
     _addressLru.insert(
       0,
-      _CachedAddressEntry(lat: lat, lng: lng, address: clean),
+      _CachedAddressEntry(
+        lat: lat,
+        lng: lng,
+        houseNumber: houseNumber,
+        road: road,
+        ward: ward,
+        district: district,
+        province: province,
+        address: clean,
+      ),
     );
     if (_addressLru.length > _maxAddressLruEntries) {
       _addressLru.removeRange(_maxAddressLruEntries, _addressLru.length);
@@ -894,6 +1360,125 @@ class LocationService {
       final encoded = jsonEncode(_addressLru.map((e) => e.toMap()).toList());
       await prefs.setString(_keyCachedAddrLru, encoded);
     } catch (_) {}
+  }
+
+  static final RegExp _plusCodeTokenRegex = RegExp(r'\S*\+\S*');
+  static final RegExp _multiSpaceRegex = RegExp(r'\s+');
+  static final RegExp _houseNumberPrefixRegex = RegExp(
+    r'^(?:Số\s+)?(\d+[A-Za-z0-9/\-]*)\s+(.+)$',
+    caseSensitive: false,
+  );
+
+  static String? _cleanAddressToken(String? raw) {
+    if (raw == null) return null;
+    final segments = raw
+        .split(',')
+        .map((seg) => seg
+            .trim()
+            .replaceAll(_plusCodeTokenRegex, '')
+            .replaceAll(_multiSpaceRegex, ' ')
+            .trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (segments.isEmpty) return null;
+    return segments.join(', ');
+  }
+
+  static bool _isVietnamCountryToken(String token) {
+    final l = token.trim().toLowerCase();
+    return l == 'việt nam' || l == 'viet nam' || l == 'vietnam';
+  }
+
+  static bool _isUnnamedRoadToken(String token) {
+    final l = token.trim().toLowerCase();
+    return l == 'unnamed road' || l == 'đường không tên';
+  }
+
+  static _ResolvedAddressCandidate _parseAddressComponents(String address) {
+    final rawParts = address
+        .split(',')
+        .map((s) => _cleanAddressToken(s))
+        .whereType<String>()
+        .where((s) =>
+            s.isNotEmpty &&
+            !_isVietnamCountryToken(s) &&
+            !_isUnnamedRoadToken(s))
+        .toList();
+
+    if (rawParts.isEmpty) {
+      return const _ResolvedAddressCandidate();
+    }
+
+    String? province;
+    String? district;
+    String? ward;
+    String? road;
+    String? houseNumber;
+
+    if (rawParts.length >= 2) {
+      province = rawParts.last;
+    }
+    if (rawParts.length >= 3) {
+      district = rawParts[rawParts.length - 2];
+    }
+    if (rawParts.length >= 4) {
+      ward = rawParts[rawParts.length - 3];
+    }
+
+    if (rawParts.length >= 2) {
+      final first = rawParts.first;
+      if (first != ward && first != district && first != province) {
+        final match = _houseNumberPrefixRegex.firstMatch(first);
+        if (match != null) {
+          houseNumber = match.group(1)?.trim();
+          road = match.group(2)?.trim();
+        } else {
+          road = first;
+        }
+      }
+    }
+
+    return _ResolvedAddressCandidate(
+      houseNumber: houseNumber,
+      road: road,
+      ward: ward,
+      district: district,
+      province: province,
+      formatted: address,
+    );
+  }
+
+  static String? _joinUniqueAddressParts(
+    List<String?> rawParts, {
+    bool stripVietnamWhenAdminPresent = true,
+  }) {
+    final parts = <String>[];
+    for (final raw in rawParts) {
+      final cleaned = _cleanAddressToken(raw);
+      if (cleaned == null) continue;
+      for (final token in cleaned
+          .split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)) {
+        if (_isUnnamedRoadToken(token)) continue;
+        final lower = token.toLowerCase();
+        final isDuplicate = parts.any((existing) {
+          final exLower = existing.toLowerCase();
+          if (exLower == lower) return true;
+          if (lower.length >= 3 && exLower.contains(lower)) return true;
+          if (exLower.length >= 3 && lower.contains(exLower)) return true;
+          return false;
+        });
+        if (!isDuplicate) parts.add(token);
+      }
+    }
+
+    if (parts.isEmpty) return null;
+    final filtered = (stripVietnamWhenAdminPresent && parts.length >= 2)
+        ? parts.where((p) => !_isVietnamCountryToken(p)).toList()
+        : parts;
+    if (filtered.isEmpty) return null;
+    return filtered.join(', ');
   }
 
   /// Fast <1ms connectivity check via native Android ConnectivityManager.
@@ -910,9 +1495,281 @@ class LocationService {
     }
   }
 
-  /// 0ms offline-first address resolution (20-entry LRU cache + 63 Vietnam
-  /// provinces), enriching online via Geocoding ONLY when native network is
-  /// validated online and capped at a 2s timeout.
+  Future<_ResolvedAddressCandidate?> _resolveViaNativeGeocoder(
+    double latitude,
+    double longitude,
+  ) async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      final raw = await _geocoderChannel
+          .invokeMapMethod<String, dynamic>('reverseGeocode', {
+            'latitude': latitude,
+            'longitude': longitude,
+          })
+          .timeout(const Duration(milliseconds: 2200));
+      if (raw == null) return null;
+
+      final houseNumber = _cleanAddressToken(raw['houseNumber'] as String?);
+      final road = _cleanAddressToken(raw['road'] as String?);
+      final subLocality = _cleanAddressToken(raw['subLocality'] as String?);
+      final locality = _cleanAddressToken(raw['locality'] as String?);
+      final subAdminArea = _cleanAddressToken(raw['subAdminArea'] as String?);
+      final adminArea = _cleanAddressToken(raw['adminArea'] as String?);
+      final formatted = _cleanAddressToken(raw['formatted'] as String?);
+
+      final ward = subLocality;
+      final district = subAdminArea ??
+          ((locality != null && locality != adminArea) ? locality : null);
+      final province = adminArea ?? locality;
+
+      final candidate = _ResolvedAddressCandidate(
+        houseNumber: houseNumber,
+        road: road,
+        ward: ward,
+        district: district,
+        province: province,
+        formatted: formatted,
+      );
+      return candidate.hasAnyData ? candidate : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<_ResolvedAddressCandidate?> _resolveViaNominatim(
+    double latitude,
+    double longitude,
+  ) async {
+    if (kIsWeb) return null;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(milliseconds: 1800);
+    try {
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse'
+        '?format=jsonv2&lat=$latitude&lon=$longitude'
+        '&zoom=18&addressdetails=1&accept-language=vi',
+      );
+      final request = await client.getUrl(uri).timeout(
+            const Duration(milliseconds: 2200),
+          );
+      request.headers.set(HttpHeaders.userAgentHeader, 'FulookCamera/1.0');
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+
+      final response = await request.close().timeout(
+            const Duration(milliseconds: 2200),
+          );
+      if (response.statusCode != HttpStatus.ok) return null;
+
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(milliseconds: 2200));
+      if (body.isEmpty) return null;
+
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+
+      final addr = decoded['address'];
+      String? houseNumber;
+      String? road;
+      String? ward;
+      String? district;
+      String? province;
+
+      if (addr is Map) {
+        houseNumber = _cleanAddressToken(addr['house_number']?.toString());
+        road = _cleanAddressToken(
+          (addr['road'] ??
+                  addr['pedestrian'] ??
+                  addr['footway'] ??
+                  addr['residential'] ??
+                  addr['path'])
+              ?.toString(),
+        );
+        final districtRaw = _cleanAddressToken(
+          (addr['city_district'] ??
+                  addr['district'] ??
+                  addr['county'] ??
+                  addr['town'])
+              ?.toString(),
+        );
+        final quarterRaw = _cleanAddressToken(addr['quarter']?.toString());
+        final suburbRaw = _cleanAddressToken(addr['suburb']?.toString());
+        final villageRaw = _cleanAddressToken(
+          (addr['village'] ?? addr['neighbourhood'] ?? addr['hamlet'])
+              ?.toString(),
+        );
+
+        if (districtRaw == null && quarterRaw != null && suburbRaw != null) {
+          ward = quarterRaw;
+          district = suburbRaw;
+        } else {
+          ward = quarterRaw ?? suburbRaw ?? villageRaw;
+          district = districtRaw;
+        }
+
+        province = _cleanAddressToken(
+          (addr['city'] ?? addr['state'] ?? addr['province'])?.toString(),
+        );
+      }
+
+      final displayName = _cleanAddressToken(decoded['display_name']?.toString());
+      final candidate = _ResolvedAddressCandidate(
+        houseNumber: houseNumber,
+        road: road,
+        ward: ward,
+        district: district,
+        province: province,
+        formatted: displayName,
+      );
+      return candidate.hasAnyData ? candidate : null;
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    }
+  }
+
+  Future<_ResolvedAddressCandidate?> _resolveViaGeocodingPlugin(
+    double latitude,
+    double longitude,
+  ) async {
+    try {
+      final geocoding = Geocoding();
+      final placemarks = await geocoding
+          .placemarkFromCoordinates(latitude, longitude)
+          .timeout(const Duration(seconds: 2));
+      if (placemarks.isEmpty) return null;
+
+      final p = placemarks.first;
+      final subThoroughfare = _cleanAddressToken(p.subThoroughfare);
+      final thoroughfare = _cleanAddressToken(p.thoroughfare);
+      final street = _cleanAddressToken(p.street);
+
+      var houseNumber = subThoroughfare;
+      var road = thoroughfare;
+      if (road == null && street != null) {
+        final match = _houseNumberPrefixRegex.firstMatch(street);
+        if (match != null) {
+          houseNumber ??= match.group(1)?.trim();
+          road = match.group(2)?.trim();
+        } else {
+          road = street;
+        }
+      }
+
+      final ward = _cleanAddressToken(p.subLocality);
+      final district = _cleanAddressToken(p.subAdministrativeArea) ??
+          _cleanAddressToken(p.locality);
+      final province = _cleanAddressToken(p.administrativeArea);
+
+      final formatted = _joinUniqueAddressParts([
+        street,
+        road,
+        ward,
+        p.locality,
+        p.subAdministrativeArea,
+        province,
+        (ward == null && district == null && province == null)
+            ? p.country
+            : null,
+      ]);
+
+      final candidate = _ResolvedAddressCandidate(
+        houseNumber: houseNumber,
+        road: road,
+        ward: ward,
+        district: district,
+        province: province,
+        formatted: formatted,
+      );
+      return candidate.hasAnyData ? candidate : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _CachedAddressEntry? _mergeOnlineCandidates(
+    double latitude,
+    double longitude,
+    List<_ResolvedAddressCandidate?> candidates,
+  ) {
+    final valid =
+        candidates.whereType<_ResolvedAddressCandidate>().where((c) => c.hasAnyData).toList();
+    if (valid.isEmpty) return null;
+
+    // Prefer the candidate with houseNumber + road, else road, else first valid.
+    final streetWinner = valid.firstWhere(
+      (c) => c.hasHouseAndRoad,
+      orElse: () => valid.firstWhere(
+        (c) => c.hasRoad,
+        orElse: () => valid.first,
+      ),
+    );
+
+    String? firstNonEmpty(String? Function(_ResolvedAddressCandidate c) pick) {
+      for (final c in valid) {
+        final val = pick(c);
+        if (val != null && val.isNotEmpty) return val;
+      }
+      return null;
+    }
+
+    final houseNumber = streetWinner.houseNumber;
+    final road = streetWinner.road ?? firstNonEmpty((c) => c.road);
+    final ward = firstNonEmpty((c) => c.ward);
+    final district = firstNonEmpty((c) => c.district);
+    final province = firstNonEmpty((c) => c.province);
+
+    String? streetPart;
+    if (houseNumber != null && road != null) {
+      streetPart = road.toLowerCase().contains(houseNumber.toLowerCase())
+          ? road
+          : '$houseNumber $road';
+    } else {
+      streetPart = road ?? houseNumber;
+    }
+
+    final hasAdmin = (ward != null && ward.isNotEmpty) ||
+        (district != null && district.isNotEmpty) ||
+        (province != null && province.isNotEmpty);
+
+    var formatted = _joinUniqueAddressParts(
+      [streetPart, ward, district, province],
+      stripVietnamWhenAdminPresent: true,
+    );
+
+    if (formatted == null) {
+      final rawFallback = streetWinner.formatted ?? firstNonEmpty((c) => c.formatted);
+      if (rawFallback != null) {
+        formatted = _joinUniqueAddressParts(
+          [rawFallback],
+          stripVietnamWhenAdminPresent: hasAdmin,
+        );
+      }
+    }
+
+    if (formatted == null || formatted.isEmpty) return null;
+    if (hasAdmin && _isVietnamCountryToken(formatted)) return null;
+
+    return _CachedAddressEntry(
+      lat: latitude,
+      lng: longitude,
+      houseNumber: houseNumber,
+      road: road,
+      ward: ward,
+      district: district,
+      province: province,
+      address: formatted,
+    );
+  }
+
+  /// 0ms offline-first address resolution (500-entry tiered LRU cache + 120+
+  /// Vietnam urban districts + 63 provinces), enriching online via Native
+  /// Android Geocoder + OSM Nominatim in parallel (with `geocoding` fallback)
+  /// ONLY when native network is validated online.
   Future<String?> resolveAddress(
     double latitude,
     double longitude, {
@@ -920,7 +1777,7 @@ class LocationService {
   }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
 
-    // 0ms immediate local/province resolution
+    // 0ms immediate local/district/province resolution
     _applyInstantOfflineAddress(latitude, longitude);
 
     if (_isResolvingAddress) {
@@ -955,50 +1812,38 @@ class LocationService {
     _lastOnlineResolvedLng = longitude;
 
     try {
-      final geocoding = Geocoding();
-      final placemarks = await geocoding
-          .placemarkFromCoordinates(latitude, longitude)
-          .timeout(const Duration(seconds: 2));
+      final results = await Future.wait<_ResolvedAddressCandidate?>([
+        _resolveViaNativeGeocoder(latitude, longitude),
+        _resolveViaNominatim(latitude, longitude),
+      ]);
 
-      if (placemarks.isNotEmpty) {
-        final p = placemarks.first;
-        final parts = <String>[];
-
-        void addUniquePart(String? raw) {
-          if (raw == null) return;
-          final trimmed = raw.trim();
-          if (trimmed.isEmpty || trimmed.contains('+')) return;
-
-          for (final token in trimmed
-              .split(',')
-              .map((s) => s.trim())
-              .where((s) => s.isNotEmpty && !s.contains('+'))) {
-            final lower = token.toLowerCase();
-            final isDuplicate = parts.any((existing) {
-              final exLower = existing.toLowerCase();
-              if (exLower == lower) return true;
-              if (lower.length >= 3 && exLower.contains(lower)) return true;
-              if (exLower.length >= 3 && lower.contains(exLower)) return true;
-              return false;
-            });
-            if (!isDuplicate) parts.add(token);
-          }
+      var merged = _mergeOnlineCandidates(latitude, longitude, results);
+      if (merged == null ||
+          (merged.houseNumber == null && merged.road == null)) {
+        final pluginCandidate =
+            await _resolveViaGeocodingPlugin(latitude, longitude);
+        if (pluginCandidate != null) {
+          merged = _mergeOnlineCandidates(
+            latitude,
+            longitude,
+            [...results, pluginCandidate],
+          );
         }
+      }
 
-        addUniquePart(p.street);
-        addUniquePart(p.thoroughfare);
-        addUniquePart(p.subLocality);
-        addUniquePart(p.locality);
-        addUniquePart(p.subAdministrativeArea);
-        addUniquePart(p.administrativeArea);
-        addUniquePart(p.country);
-
-        if (parts.isNotEmpty) {
-          final formatted = parts.join(', ');
-          _setAddressAndNotify(formatted, latitude, longitude);
-          _saveAddressToLru(latitude, longitude, formatted);
-          return formatted;
-        }
+      if (merged != null) {
+        _setAddressAndNotify(merged.address, latitude, longitude);
+        _saveAddressToLru(
+          latitude,
+          longitude,
+          merged.address,
+          houseNumber: merged.houseNumber,
+          road: merged.road,
+          ward: merged.ward,
+          district: merged.district,
+          province: merged.province,
+        );
+        return merged.address;
       }
     } catch (e) {
       debugPrint('LocationService geocoding skipped/timeout: $e');
@@ -1232,6 +2077,35 @@ class LocationService {
         math.cos(rLat1) * math.cos(rLat2) * sinDLng * sinDLng;
     final c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(math.max(0.0, 1.0 - a)));
     return earthRadiusKm * c;
+  }
+
+  /// Offline 120+ urban Vietnam district lookup (`<= 8 km`, e.g. `"Q. Cầu Giấy, Hà Nội"`).
+  static String? lookupOfflineVietnamDistrict(
+    double latitude,
+    double longitude,
+  ) {
+    if (!latitude.isFinite || !longitude.isFinite) return null;
+    if (latitude < 7.0 ||
+        latitude > 24.5 ||
+        longitude < 101.0 ||
+        longitude > 112.0) {
+      return null;
+    }
+
+    _VietnamDistrictEntry? nearest;
+    double bestKm = double.infinity;
+    for (final entry in _vietnamDistricts) {
+      final distKm = _haversineKm(latitude, longitude, entry.lat, entry.lng);
+      if (distKm < bestKm) {
+        bestKm = distKm;
+        nearest = entry;
+      }
+    }
+
+    if (nearest != null && bestKm <= 8.0) {
+      return '${nearest.name}, ${nearest.province}';
+    }
+    return null;
   }
 
   /// Offline 63-province Vietnam lookup (e.g. `"Hà Nội, Việt Nam"`).

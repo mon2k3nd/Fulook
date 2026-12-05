@@ -1884,7 +1884,8 @@ class _CameraScreenState extends State<CameraScreen>
                 'outputPath': tempOutPath,
                 'watermarkPngPath': overlayPng.path,
                 'position': settings.watermarkPosition.name,
-                'marginFraction': 0.04,
+                'marginFraction': FulookWatermarkFormatter.marginFraction,
+                'referenceWidth': 720.0,
               },
             );
             if (resultPath != null && resultPath.isNotEmpty) {
@@ -2396,6 +2397,8 @@ class _CameraScreenState extends State<CameraScreen>
                             ),
                           ),
                           const SizedBox(height: 10),
+                          _buildQuickScaleControl(colors, settings),
+                          const SizedBox(height: 10),
                           Align(
                             alignment: Alignment.centerRight,
                             child: GestureDetector(
@@ -2431,6 +2434,134 @@ class _CameraScreenState extends State<CameraScreen>
               )
             : const SizedBox.shrink(),
       ),
+    );
+  }
+
+  Widget _buildQuickScaleControl(
+    FulookColors colors,
+    SettingsModel settings,
+  ) {
+    final scaleVal = settings.fontScalePercent.clamp(60.0, 180.0);
+    final scalePct = scaleVal.round();
+
+    void applyScale(double next) {
+      final clamped = next.clamp(60.0, 180.0);
+      HapticFeedback.selectionClick();
+      SettingsController.instance.updateSettings(fontScalePercent: clamped);
+    }
+
+    Widget stepButton({
+      required IconData icon,
+      required bool enabled,
+      required VoidCallback onTap,
+    }) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? onTap : null,
+        child: Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: colors.bgControl,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors.hairline),
+          ),
+          child: Icon(
+            icon,
+            size: 15,
+            color: enabled ? colors.ink : colors.muted,
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Text(
+              'Cỡ tem',
+              style: TextStyle(
+                color: colors.ink2,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: colors.skyTint,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                '$scalePct%',
+                style: TextStyle(
+                  color: colors.skyText,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            stepButton(
+              icon: Icons.remove_rounded,
+              enabled: scaleVal > 60.0,
+              onTap: () => applyScale((scaleVal - 5.0).roundToDouble()),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  activeTrackColor: colors.skyDeep,
+                  inactiveTrackColor: colors.bgControl,
+                  thumbColor: colors.skyDeep,
+                  overlayColor: colors.sky.withValues(alpha: 0.16),
+                  trackHeight: 3,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 7,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 13,
+                  ),
+                ),
+                child: Slider(
+                  min: 60,
+                  max: 180,
+                  divisions: 24,
+                  value: scaleVal,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    SettingsController.instance.updateSettings(
+                      fontScalePercent: v,
+                    );
+                  },
+                ),
+              ),
+            ),
+            stepButton(
+              icon: Icons.add_rounded,
+              enabled: scaleVal < 180.0,
+              onTap: () => applyScale((scaleVal + 5.0).roundToDouble()),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final preset in const [75, 100, 130, 160])
+              _drawerChip(
+                colors: colors,
+                label: '$preset%',
+                active: (scalePct - preset).abs() <= 2,
+                onTap: () => applyScale(preset.toDouble()),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -3198,25 +3329,44 @@ class _CameraScreenState extends State<CameraScreen>
       WatermarkPosition.bottomLeft => 3,
     };
     final (isLeft, isTop) = corners[(baseIdx + quarterTurns) % 4];
+    final shortEdge = math.min(vfSize.width, vfSize.height);
+    final margin = (shortEdge * FulookWatermarkFormatter.marginFraction)
+        .clamp(8.0, shortEdge * 0.25);
+    final overlapTop = math.max(0.0, geo.vfInsetTop - _CameraGeometry.wmMargin);
+    final overlapBottom =
+        math.max(0.0, geo.vfInsetBottom - _CameraGeometry.wmMargin);
+    final overlapLeft =
+        math.max(0.0, geo.vfInsetLeft - _CameraGeometry.wmMargin);
+    final overlapRight =
+        math.max(0.0, geo.vfInsetRight - _CameraGeometry.wmMargin);
+
+    final insetTop = overlapTop + margin;
+    final insetBottom = overlapBottom + margin;
+    final insetLeft = overlapLeft + margin;
+    final insetRight = overlapRight + margin;
+
     final hasTopBanner = _ghostEnabled ||
         _cameraMode == CameraMode.compare ||
         _isRecordingVideo ||
         _isProcessingVideo;
-    final topClearance = hasTopBanner
-        ? math.max(geo.vfInsetTop + 42.0, 56.0)
-        : geo.vfInsetTop;
+    final topClearance =
+        hasTopBanner ? math.max(insetTop + 42.0, 56.0) : insetTop;
     final top = isTop ? topClearance : null;
-    final bottom = isTop ? null : geo.vfInsetBottom;
-    final left = isLeft ? geo.vfInsetLeft : null;
-    final right = isLeft ? null : geo.vfInsetRight;
+    final bottom = isTop ? null : insetBottom;
+    final left = isLeft ? insetLeft : null;
+    final right = isLeft ? null : insetRight;
     final isRot = quarterTurns == 1 || quarterTurns == 3;
     final availSpan = math.max(
       100.0,
       isRot
-          ? (vfSize.height -
-              (top ?? geo.vfInsetTop) -
-              (bottom ?? geo.vfInsetBottom))
-          : (vfSize.width - geo.vfInsetLeft - geo.vfInsetRight),
+          ? (vfSize.height - (top ?? insetTop) - (bottom ?? insetBottom))
+          : (vfSize.width - insetLeft - insetRight),
+    );
+    final previewScale =
+        shortEdge / FulookWatermarkFormatter.referenceShortEdge;
+    final maxWidth = math.min(
+      availSpan,
+      shortEdge * FulookWatermarkFormatter.maxWidthFraction,
     );
 
     return Positioned(
@@ -3243,12 +3393,10 @@ class _CameraScreenState extends State<CameraScreen>
                 ? _computePreviewShortHash(
                     settings, _currentPosition, _currentTimestamp)
                 : null,
-            previewScale:
-                (math.min(vfSize.width, vfSize.height) / 390.0).clamp(0.76, 1.08),
+            previewScale: previewScale,
             rightAligned: pos == WatermarkPosition.bottomRight ||
                 pos == WatermarkPosition.topRight,
-            maxWidth:
-                math.min(availSpan, (availSpan * 0.90).clamp(100.0, 340.0)),
+            maxWidth: maxWidth,
           ),
         ),
       ),

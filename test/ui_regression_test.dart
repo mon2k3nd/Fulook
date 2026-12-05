@@ -343,22 +343,40 @@ void main() {
       );
       expect(customAddrField, findsOneWidget);
       await tester.enterText(customAddrField, 'Trạm 110kV Cầu Giấy');
-      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 250));
       expect(
         SettingsController.instance.settings.customAddress,
         'Trạm 110kV Cầu Giấy',
       );
 
+      final saveManualAddrPill = find.text('Lưu số nhà cho vị trí này');
+      expect(saveManualAddrPill, findsOneWidget);
+      await tester.ensureVisible(saveManualAddrPill);
+      await tester.pump();
+      await tester.tap(saveManualAddrPill);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Đã lưu vị trí này'), findsOneWidget);
+
       final resetGpsPill = find.text('Lấy từ GPS');
       await tester.ensureVisible(resetGpsPill);
+      await tester.pump();
       await tester.tap(resetGpsPill);
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 250));
       expect(SettingsController.instance.settings.useCustomAddress, isFalse);
 
       await tester.tap(find.text('Giao diện'));
       await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Tỉ lệ cả cụm tem'), findsOneWidget);
+      final preset160 = find.text('160%');
+      await tester.ensureVisible(preset160);
+      await tester.pump();
+      await tester.tap(preset160);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(SettingsController.instance.settings.fontScalePercent, 160.0);
+
       final topRight = find.text('Phải trên');
       await tester.ensureVisible(topRight);
+      await tester.pump();
       await tester.tap(topRight);
       await tester.pump(const Duration(milliseconds: 250));
 
@@ -903,6 +921,135 @@ void main() {
             final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
             expect(scaffold.backgroundColor, const Color(0xFFEEF4F9));
           }
+        }
+      },
+    );
+
+    testWidgets(
+      'FulookWatermarkWidget scales whole cluster proportionally across 60%, 100%, 180% without overflow',
+      (tester) async {
+        _setViewport(tester, const Size(1200, 900));
+        final pos = _hanoiPosition();
+
+        Future<Size> measureForScale(double pct, {double maxWidth = 1100.0}) async {
+          await _pumpAndCheckNoOverflow(
+            tester,
+            Scaffold(
+              body: Center(
+                child: FulookWatermarkWidget(
+                  settings: SettingsModel(
+                    fontScalePercent: pct,
+                    stampBgOpacity: 0.28,
+                  ),
+                  timestamp: DateTime(2026, 12, 5, 10, 15, 0),
+                  position: pos,
+                  address: 'Q. Cầu Giấy, Hà Nội',
+                  maxWidth: maxWidth,
+                ),
+              ),
+            ),
+          );
+          return tester.getSize(find.byType(FulookWatermarkWidget));
+        }
+
+        final size60 = await measureForScale(60.0);
+        final size100 = await measureForScale(100.0);
+        final size180 = await measureForScale(180.0);
+
+        expect(size60.width, lessThan(size100.width));
+        expect(size100.width, lessThan(size180.width));
+        expect(size60.height, lessThan(size100.height));
+        expect(size100.height, lessThan(size180.height));
+
+        // Phone-width cap (396 * 0.88) at 180% wraps cleanly without overflow
+        _setViewport(tester, const Size(396, 858));
+        final size180Capped = await measureForScale(
+          180.0,
+          maxWidth: 396.0 * FulookWatermarkFormatter.maxWidthFraction,
+        );
+        expect(size180Capped.width,
+            lessThanOrEqualTo(396.0 * FulookWatermarkFormatter.maxWidthFraction));
+        expect(size180Capped.height, greaterThan(size100.height));
+      },
+    );
+
+    testWidgets(
+      'CameraScreen Quick-Tools drawer renders Cỡ tem slider & presets (60%..180%) without overflow',
+      (tester) async {
+        for (final vp in const [
+          Size(320, 568),
+          Size(396, 858),
+          Size(858, 396),
+        ]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() => SettingsController.instance.resetToDefaults());
+          await _pumpAndCheckNoOverflow(
+            tester,
+            CameraScreen(key: UniqueKey()),
+          );
+
+          final toolsBtn = find.byIcon(Icons.tune_rounded);
+          expect(toolsBtn, findsOneWidget);
+          await tester.tap(toolsBtn);
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(find.text('Cỡ tem'), findsOneWidget);
+          expect(find.text('75%'), findsOneWidget);
+          expect(find.text('100%'), findsWidgets);
+          expect(find.text('130%'), findsOneWidget);
+          expect(find.text('160%'), findsOneWidget);
+
+          final preset130 = find.text('130%');
+          await tester.ensureVisible(preset130);
+          await tester.pump();
+          await tester.tap(preset130);
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(SettingsController.instance.settings.fontScalePercent, 130.0);
+
+          final plusBtn = find.byIcon(Icons.add_rounded);
+          await tester.ensureVisible(plusBtn);
+          await tester.pump();
+          await tester.tap(plusBtn);
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(SettingsController.instance.settings.fontScalePercent, 135.0);
+        }
+      },
+    );
+
+    testWidgets(
+      'StampStudioScreen Tab 3 cluster scale presets (60%..180%) render cleanly without overflow across viewports',
+      (tester) async {
+        for (final vp in const [
+          Size(320, 568),
+          Size(396, 858),
+          Size(858, 396),
+        ]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() => SettingsController.instance.resetToDefaults());
+          await _pumpAndCheckNoOverflow(
+            tester,
+            StampStudioScreen(key: UniqueKey()),
+          );
+
+          await tester.tap(find.text('Giao diện'));
+          await tester.pump(const Duration(milliseconds: 250));
+
+          expect(find.text('Tỉ lệ cả cụm tem'), findsOneWidget);
+          for (final label in const ['75%', '100%', '130%', '160%']) {
+            expect(find.text(label), findsOneWidget);
+          }
+
+          final slider = tester.widget<Slider>(find.byType(Slider).first);
+          expect(slider.min, 60.0);
+          expect(slider.max, 180.0);
+          expect(slider.divisions, 24);
+
+          final preset75 = find.text('75%');
+          await tester.ensureVisible(preset75);
+          await tester.pump();
+          await tester.tap(preset75);
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(SettingsController.instance.settings.fontScalePercent, 75.0);
         }
       },
     );

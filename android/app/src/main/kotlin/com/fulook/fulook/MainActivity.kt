@@ -11,7 +11,10 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Address
+import android.location.Geocoder
 import android.location.GnssStatus
+import android.location.Location
 import android.location.LocationManager
 import android.media.AudioManager
 import android.media.MediaActionSound
@@ -51,6 +54,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.ArrayDeque
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,6 +78,7 @@ class MainActivity : FlutterActivity() {
         private const val AUDIO_CHANNEL = "com.fulook.fulook/audio"
         private const val IMAGE_ENCODE_CHANNEL = "com.fulook.fulook/image_encode"
         private const val NETWORK_CHANNEL = "com.fulook.fulook/network"
+        private const val GEOCODER_CHANNEL = "com.fulook.fulook/geocoder"
         private const val VOLUME_SHUTTER_CHANNEL = "com.fulook.fulook/volume_shutter"
         private const val VOLUME_SHUTTER_CTRL_CHANNEL = "com.fulook.fulook/volume_shutter_ctrl"
 
@@ -104,6 +109,10 @@ class MainActivity : FlutterActivity() {
         // Vernier dial micro-tick rate limit & subtle volume.
         private const val AUDIO_TICK_MIN_INTERVAL_MS = 25L
         private const val AUDIO_TICK_VOLUME = 0.35f
+
+        private val PLUS_CODE_TOKEN_REGEX = Regex("\\S*\\+\\S*")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val LEADING_HOUSE_NUMBER_REGEX = Regex("^(?:Số\\s+)?(\\d+[A-Za-z0-9/\\-]*)\\b")
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -147,6 +156,8 @@ class MainActivity : FlutterActivity() {
     private val videoBurnExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     // Dedicated background executor for fast native RGBA -> JPEG compression
     private val imageEncodeExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    // Dedicated background executor for off-main-thread Android Geocoder reverse geocoding
+    private val geocoderExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val burnJobQueue = ArrayDeque<PendingBurnJob>()
     private var activeBurnJob: ActiveBurnJob? = null
     @Volatile
@@ -267,6 +278,15 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        // 9b. Native Android Geocoder & Fast Last-Known Location MethodChannel
+        MethodChannel(messenger, GEOCODER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "reverseGeocode" -> handleReverseGeocode(call, result)
+                "fastLastKnownLocation" -> handleFastLastKnownLocation(result)
+                else -> result.notImplemented()
+            }
+        }
+
         // 10. Hardware Volume Key Shutter EventChannel & Control MethodChannel
         EventChannel(messenger, VOLUME_SHUTTER_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
@@ -345,6 +365,7 @@ class MainActivity : FlutterActivity() {
         cancelAllTransformers()
         videoBurnExecutor.shutdownNow()
         imageEncodeExecutor.shutdownNow()
+        geocoderExecutor.shutdownNow()
         connectivityManager = null
         super.onDestroy()
     }
@@ -736,7 +757,7 @@ class MainActivity : FlutterActivity() {
                 val maxMargin = minDim * 0.25f
                 val minMargin = min(8f, maxMargin)
                 val marginPx = (minDim * marginFraction.toFloat()).coerceIn(minMargin, maxMargin)
-                val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 4.0f)
+                val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 6.0f)
 
                 val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
                 val maxAvailHeight = displayH.toFloat() * 0.45f
@@ -1612,6 +1633,343 @@ class MainActivity : FlutterActivity() {
             false
         }
         result.success(online)
+    }
+
+    // =========================================================================
+    // 10. Native Android Geocoder & Fast Last-Known Location
+    // =========================================================================
+
+    private fun handleReverseGeocode(call: MethodCall, result: MethodChannel.Result) {
+        if (isActivityDestroyed || isDestroyed || isFinishing) {
+            result.success(null)
+            return
+        }
+
+        val lat = call.argument<Number>("latitude")?.toDouble()
+        val lng = call.argument<Number>("longitude")?.toDouble()
+        if (lat == null || lng == null || !lat.isFinite() || !lng.isFinite() ||
+            lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0
+        ) {
+            result.error("INVALID_ARGS", "Valid latitude and longitude are required.", null)
+            return
+        }
+
+        val replied = AtomicBoolean(false)
+        fun replySuccessOnMain(value: Any?) {
+            mainHandler.post {
+                if (replied.compareAndSet(false, true)) {
+                    result.success(value)
+                }
+            }
+        }
+
+        try {
+            if (!Geocoder.isPresent()) {
+                replySuccessOnMain(null)
+                return
+            }
+
+            geocoderExecutor.execute {
+                if (isActivityDestroyed || isDestroyed || isFinishing) {
+                    replySuccessOnMain(null)
+                    return@execute
+                }
+                try {
+                    val geocoder = Geocoder(applicationContext, Locale("vi", "VN"))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        reverseGeocodeApi33(geocoder, lat, lng) { payload ->
+                            replySuccessOnMain(payload)
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val addresses = geocoder.getFromLocation(lat, lng, 3)
+                        replySuccessOnMain(buildBestGeocoderPayload(addresses))
+                    }
+                } catch (_: Exception) {
+                    replySuccessOnMain(null)
+                }
+            }
+        } catch (_: Exception) {
+            replySuccessOnMain(null)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun reverseGeocodeApi33(
+        geocoder: Geocoder,
+        lat: Double,
+        lng: Double,
+        callback: (Map<String, Any?>?) -> Unit
+    ) {
+        try {
+            geocoder.getFromLocation(
+                lat,
+                lng,
+                3,
+                object : Geocoder.GeocodeListener {
+                    override fun onGeocode(addresses: MutableList<Address>) {
+                        callback(buildBestGeocoderPayload(addresses))
+                    }
+
+                    override fun onError(errorMessage: String?) {
+                        callback(null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            callback(null)
+        }
+    }
+
+    private fun buildBestGeocoderPayload(addresses: List<Address>?): Map<String, Any?>? {
+        if (addresses.isNullOrEmpty()) return null
+
+        val best = addresses.firstOrNull { addr ->
+            !cleanGeoToken(addr.subThoroughfare).isNullOrEmpty() &&
+                !cleanGeoToken(addr.thoroughfare).isNullOrEmpty()
+        } ?: addresses.firstOrNull { addr ->
+            !cleanGeoToken(addr.thoroughfare).isNullOrEmpty()
+        } ?: addresses.first()
+
+        var houseNumber = cleanGeoToken(best.subThoroughfare)
+        val road = cleanGeoToken(best.thoroughfare)
+        var subLocality = cleanGeoToken(best.subLocality)
+        val locality = cleanGeoToken(best.locality)
+        val subAdminArea = cleanGeoToken(best.subAdminArea)
+        val adminArea = cleanGeoToken(best.adminArea)
+        val featureName = cleanGeoToken(best.featureName)
+
+        // Extract house number from featureName if Android omitted subThoroughfare
+        if (houseNumber == null && featureName != null &&
+            !featureName.equals(road, ignoreCase = true) &&
+            !featureName.equals(subLocality, ignoreCase = true) &&
+            !featureName.equals(locality, ignoreCase = true) &&
+            !featureName.equals(subAdminArea, ignoreCase = true) &&
+            !featureName.equals(adminArea, ignoreCase = true)
+        ) {
+            val match = LEADING_HOUSE_NUMBER_REGEX.find(featureName)
+            if (match != null && featureName.length <= 24) {
+                houseNumber = match.groupValues[1]
+            }
+        }
+
+        val line0Segments: List<String> = if (best.maxAddressLineIndex >= 0) {
+            cleanGeoToken(best.getAddressLine(0))
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { seg ->
+                    if (seg.isEmpty()) return@filter false
+                    val lower = seg.lowercase(Locale.ROOT)
+                    lower != "việt nam" && lower != "viet nam" && lower != "vietnam" &&
+                        lower != "unnamed road" && lower != "đường không tên"
+                }
+                ?: emptyList()
+        } else {
+            emptyList()
+        }
+
+        // If houseNumber is still null, check if addressLine(0) starts with "<houseNumber> <road>"
+        if (houseNumber == null && road != null && line0Segments.isNotEmpty()) {
+            val firstSeg = line0Segments.first()
+            if (firstSeg.contains(road, ignoreCase = true)) {
+                val match = LEADING_HOUSE_NUMBER_REGEX.find(firstSeg)
+                if (match != null) {
+                    houseNumber = match.groupValues[1]
+                }
+            }
+        }
+
+        // Fill missing subLocality from addressLine(0) when Google formatted line has Ward
+        if (subLocality == null && line0Segments.size >= 4) {
+            val candidate = line0Segments[1]
+            if (!candidate.equals(locality, ignoreCase = true) &&
+                !candidate.equals(subAdminArea, ignoreCase = true) &&
+                !candidate.equals(adminArea, ignoreCase = true)
+            ) {
+                subLocality = candidate
+            }
+        }
+
+        val parts = ArrayList<String>(6)
+        fun addUniquePart(raw: String?) {
+            val cleaned = cleanGeoToken(raw) ?: return
+            for (segment in cleaned.split(',')) {
+                val token = segment.trim()
+                if (token.isEmpty()) continue
+                val lower = token.lowercase(Locale.ROOT)
+                if (lower == "unnamed road" || lower == "đường không tên") continue
+                val dup = parts.any { existing ->
+                    val exLower = existing.lowercase(Locale.ROOT)
+                    exLower == lower ||
+                        (lower.length >= 3 && exLower.contains(lower)) ||
+                        (exLower.length >= 3 && lower.contains(exLower))
+                }
+                if (!dup) parts.add(token)
+            }
+        }
+
+        val streetPart = when {
+            houseNumber != null && road != null -> {
+                if (road.lowercase(Locale.ROOT).contains(houseNumber.lowercase(Locale.ROOT))) {
+                    road
+                } else {
+                    "$houseNumber $road"
+                }
+            }
+            road != null -> road
+            houseNumber != null -> houseNumber
+            else -> null
+        }
+        addUniquePart(streetPart)
+        addUniquePart(subLocality)
+        addUniquePart(locality)
+        addUniquePart(subAdminArea)
+        addUniquePart(adminArea)
+
+        val hasDistrictOrCity = subLocality != null ||
+            locality != null ||
+            subAdminArea != null ||
+            adminArea != null
+
+        if (streetPart == null && line0Segments.isNotEmpty()) {
+            for (seg in line0Segments) {
+                addUniquePart(seg)
+            }
+        }
+
+        if (parts.isEmpty() && featureName != null) {
+            addUniquePart(featureName)
+        }
+
+        val filteredParts = if (hasDistrictOrCity || parts.size >= 2) {
+            parts.filterNot {
+                val l = it.lowercase(Locale.ROOT)
+                l == "việt nam" || l == "viet nam" || l == "vietnam"
+            }
+        } else {
+            parts
+        }
+
+        val formatted = if (filteredParts.isNotEmpty()) {
+            filteredParts.joinToString(", ")
+        } else {
+            cleanGeoToken(best.countryName)
+        }
+
+        if (formatted.isNullOrEmpty() &&
+            houseNumber == null &&
+            road == null &&
+            subLocality == null &&
+            locality == null &&
+            subAdminArea == null &&
+            adminArea == null
+        ) {
+            return null
+        }
+
+        return hashMapOf<String, Any?>(
+            "houseNumber" to houseNumber,
+            "road" to road,
+            "subLocality" to subLocality,
+            "locality" to locality,
+            "subAdminArea" to subAdminArea,
+            "adminArea" to adminArea,
+            "featureName" to featureName,
+            "formatted" to formatted
+        )
+    }
+
+    private fun cleanGeoToken(raw: String?): String? {
+        if (raw == null) return null
+        val cleanedSegments = raw.split(',')
+            .map { seg ->
+                seg.trim()
+                    .replace(PLUS_CODE_TOKEN_REGEX, "")
+                    .replace(WHITESPACE_REGEX, " ")
+                    .trim()
+            }
+            .filter { it.isNotEmpty() }
+        if (cleanedSegments.isEmpty()) return null
+        return cleanedSegments.joinToString(", ")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleFastLastKnownLocation(result: MethodChannel.Result) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val hasFine = applicationContext.checkSelfPermission(
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+                val hasCoarse = applicationContext.checkSelfPermission(
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasFine && !hasCoarse) {
+                    result.success(null)
+                    return
+                }
+            }
+
+            val lm = (locationManager
+                ?: applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
+                .also { locationManager = it }
+            if (lm == null) {
+                result.success(null)
+                return
+            }
+
+            val nowMs = System.currentTimeMillis()
+            val maxAgeMs = 24L * 60L * 60L * 1000L
+            val providers = arrayOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            )
+
+            var best: Location? = null
+            for (provider in providers) {
+                val loc = try {
+                    lm.getLastKnownLocation(provider)
+                } catch (_: SecurityException) {
+                    null
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+
+                if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) continue
+                if (loc.latitude == 0.0 && loc.longitude == 0.0) continue
+                if (loc.time <= 0L) continue
+                val ageMs = nowMs - loc.time
+                if (ageMs < -60_000L || ageMs > maxAgeMs) continue
+
+                val currentBest = best
+                if (currentBest == null ||
+                    loc.time > currentBest.time ||
+                    (loc.time == currentBest.time &&
+                        loc.hasAccuracy() &&
+                        (!currentBest.hasAccuracy() || loc.accuracy < currentBest.accuracy))
+                ) {
+                    best = loc
+                }
+            }
+
+            val chosen = best
+            if (chosen == null) {
+                result.success(null)
+                return
+            }
+
+            result.success(
+                hashMapOf<String, Any>(
+                    "latitude" to chosen.latitude,
+                    "longitude" to chosen.longitude,
+                    "accuracy" to if (chosen.hasAccuracy()) chosen.accuracy.toDouble() else 0.0,
+                    "altitude" to if (chosen.hasAltitude()) chosen.altitude else 0.0,
+                    "timeMs" to chosen.time
+                )
+            )
+        } catch (_: Exception) {
+            result.success(null)
+        }
     }
 
     private data class Quad(val a: Float, val b: Float, val c: Float, val d: Float)
