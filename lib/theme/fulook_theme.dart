@@ -61,10 +61,10 @@ class FulookColors extends ThemeExtension<FulookColors> {
     required this.isDark,
   });
 
-  /// Soft Daylight (default) — `#EEF4F9` calm daylight chrome.
+  /// Soft Daylight (default) — `#EEF4F9` unified calm daylight canvas.
   static const FulookColors soft = FulookColors(
     bgChrome: Color(0xFFEEF4F9),
-    bgElevated: Color(0xFFF7FAFD),
+    bgElevated: Color(0xFFF4F8FC),
     bgCard: Color(0xFFFFFFFF),
     bgControl: Color(0xFFE2ECF5),
     sky: Color(0xFF38BDF8),
@@ -81,7 +81,7 @@ class FulookColors extends ThemeExtension<FulookColors> {
     isDark: false,
   );
 
-  /// Crisp White — `#FFFFFF` pure daylight chrome.
+  /// Crisp White — `#FFFFFF` unified pure daylight canvas.
   static const FulookColors white = FulookColors(
     bgChrome: Color(0xFFFFFFFF),
     bgElevated: Color(0xFFF8FAFC),
@@ -94,17 +94,17 @@ class FulookColors extends ThemeExtension<FulookColors> {
     ink: Color(0xFF0F172A),
     ink2: Color(0xFF475569),
     muted: Color(0xFF94A3B8),
-    hairline: Color(0x120F172A),
+    hairline: Color(0x140F172A),
     shutterCore: Color(0xFFE0F2FE),
     shutterBorder: Color(0xFFBAE6FD),
     dialFade: Color(0xFFFFFFFF),
     isDark: false,
   );
 
-  /// Soft Dark — `#0E141B` refined low-glare dark chrome.
+  /// Soft Dark — `#0E141B` unified low-glare dark canvas.
   static const FulookColors dark = FulookColors(
     bgChrome: Color(0xFF0E141B),
-    bgElevated: Color(0xFF151E28),
+    bgElevated: Color(0xFF131B25),
     bgCard: Color(0xFF1B2633),
     bgControl: Color(0xFF1E293B),
     sky: Color(0xFF38BDF8),

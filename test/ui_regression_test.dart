@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
+import 'package:fulook/screens/camera_screen.dart';
 import 'package:fulook/screens/gallery_screen.dart';
 import 'package:fulook/screens/offline_hub_screen.dart';
 import 'package:fulook/screens/report_modal.dart';
@@ -772,5 +773,138 @@ void main() {
         );
       }
     });
+  });
+
+  group('Responsive Phone & Tablet Layout Regression Tests', () {
+    const responsiveViewports = <String, Size>{
+      'tall_phone_412x915': Size(412, 915),
+      'tablet_portrait_768x1024': Size(768, 1024),
+      'tablet_landscape_1024x768': Size(1024, 768),
+    };
+
+    for (final vp in responsiveViewports.entries) {
+      testWidgets(
+        'GalleryScreen, SettingsScreen & StampStudioScreen render cleanly on ${vp.key}',
+        (tester) async {
+          _setViewport(tester, vp.value);
+
+          await _pumpAndCheckNoOverflow(tester, const GalleryScreen());
+          expect(find.text('Thư viện & Dự án'), findsOneWidget);
+
+          await _pumpAndCheckNoOverflow(tester, const SettingsScreen());
+          expect(find.text('Cài đặt'), findsOneWidget);
+
+          await _pumpAndCheckNoOverflow(tester, const StampStudioScreen());
+          expect(find.text('Studio Chỉnh sửa Ghim'), findsOneWidget);
+
+          await _pumpAndCheckNoOverflow(tester, const OfflineHubScreen());
+          expect(find.text('Trung tâm Offline & Vệ tinh GNSS'), findsOneWidget);
+        },
+      );
+    }
+
+    testWidgets(
+      'GalleryScreen adapts grid columns cleanly across phone & tablet widths (3/4/5/6)',
+      (tester) async {
+        final tempDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('fulook_grid_cols_'),
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (MethodCall methodCall) async {
+            if (methodCall.method == 'getApplicationDocumentsDirectory') {
+              return tempDir!.path;
+            }
+            return null;
+          },
+        );
+        addTearDown(() async {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+          try {
+            if (tempDir != null && tempDir.existsSync()) {
+              tempDir.deleteSync(recursive: true);
+            }
+          } catch (_) {}
+        });
+
+        await tester.runAsync(() async {
+          final imgData = img.Image(width: 40, height: 30);
+          img.fill(imgData, color: img.ColorRgba8(60, 150, 220, 255));
+          final jpgBytes = Uint8List.fromList(img.encodeJpg(imgData));
+          final rawFile = File('${tempDir!.path}/grid_item.jpg');
+          await rawFile.writeAsBytes(jpgBytes);
+          await StorageService.instance.savePhoto(
+            rawFile,
+            metadata: MediaMetadata(
+              timestamp: DateTime(2026, 12, 5, 10, 0, 0),
+              latitude: 21.0361,
+              longitude: 105.7908,
+              address: 'Cầu Giấy, Hà Nội',
+              burnedIn: true,
+            ),
+          );
+        });
+
+        const expectedCols = <(Size, int)>[
+          (Size(412, 915), 3),
+          (Size(768, 1024), 4),
+          (Size(858, 396), 5),
+          (Size(1024, 768), 6),
+        ];
+
+        for (final (vp, cols) in expectedCols) {
+          _setViewport(tester, vp);
+          await _pumpAndCheckNoOverflow(
+            tester,
+            GalleryScreen(key: UniqueKey()),
+          );
+          for (int i = 0;
+              i < 20 &&
+                  find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+              i++) {
+            await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 50)));
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(find.byType(CircularProgressIndicator), findsNothing);
+          final grid = tester.widget<GridView>(find.byType(GridView));
+          final delegate = grid.gridDelegate
+              as SliverGridDelegateWithFixedCrossAxisCount;
+          expect(delegate.crossAxisCount, cols, reason: 'width=${vp.width}');
+        }
+      },
+    );
+
+    testWidgets(
+      'CameraScreen renders unified bgChrome canvas without overflow across all 4 aspect ratios & viewports',
+      (tester) async {
+        const viewports = <Size>[
+          Size(320, 568),
+          Size(396, 858),
+          Size(412, 915),
+          Size(858, 396),
+          Size(1024, 768),
+        ];
+
+        for (final vp in viewports) {
+          _setViewport(tester, vp);
+          for (final ratio in CameraAspectRatio.values) {
+            await tester.runAsync(() => SettingsController.instance
+                .updateSettings(aspectRatio: ratio));
+            await _pumpAndCheckNoOverflow(
+              tester,
+              CameraScreen(key: UniqueKey()),
+            );
+            final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+            expect(scaffold.backgroundColor, const Color(0xFFEEF4F9));
+          }
+        }
+      },
+    );
   });
 }

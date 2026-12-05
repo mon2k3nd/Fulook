@@ -684,6 +684,7 @@ class WatermarkService {
     final colBlocks = <({
       double height,
       double width,
+      double bottomGap,
       void Function(Canvas, double x, double y, double colW) paint,
     })>[];
 
@@ -692,6 +693,7 @@ class WatermarkService {
       TextStyle style, {
       int? maxLines,
       String? ellipsis,
+      double? bottomGap,
     }) {
       final tp = makePainter(
         TextSpan(text: text, style: style),
@@ -702,6 +704,7 @@ class WatermarkService {
       colBlocks.add((
         height: tp.height,
         width: tp.width,
+        bottomGap: bottomGap ?? 2.5 * s,
         paint: (Canvas canvas, double x, double y, double colW) {
           final tx = isRightAligned ? (x + colW - tp.width) : x;
           tp.paint(canvas, Offset(tx, y));
@@ -725,6 +728,7 @@ class WatermarkService {
                   fontSize: 11.0 * fs,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 1.0,
+                  height: 1.1,
                   shadows: shadows,
                 ),
               ),
@@ -777,6 +781,7 @@ class WatermarkService {
       colBlocks.add((
         height: blockH,
         width: blockW,
+        bottomGap: 4.0 * s,
         paint: (Canvas canvas, double x, double y, double colW) {
           void paintBrand(double bx, double by) {
             if (brandTp == null) return;
@@ -869,7 +874,7 @@ class WatermarkService {
             style: TextStyle(
               color: Colors.white,
               fontSize: clockSize,
-              fontWeight: styleIndex == 2 ? FontWeight.w600 : FontWeight.w300,
+              fontWeight: styleIndex == 2 ? FontWeight.w600 : FontWeight.w400,
               fontFamily: styleIndex == 2 ? 'monospace' : null,
               height: 1.0,
               letterSpacing: styleIndex == 2 ? 0.0 : -0.8,
@@ -948,7 +953,7 @@ class WatermarkService {
                 TextSpan(
                   text: subLine.isNotEmpty ? '$dateStr\n' : dateStr,
                   style: TextStyle(
-                    color: const Color(0xFFF8FAFC),
+                    color: Colors.white,
                     fontSize: (styleIndex == 3 ? 12.0 : 12.5) * fs,
                     fontWeight: FontWeight.w600,
                     height: 1.2,
@@ -959,9 +964,9 @@ class WatermarkService {
                   TextSpan(
                     text: subLine,
                     style: TextStyle(
-                      color: const Color(0xFFE2E8F0),
+                      color: const Color(0xFFF8FAFC),
                       fontSize: (styleIndex == 3 ? 11.0 : 11.5) * fs,
-                      fontWeight: FontWeight.w400,
+                      fontWeight: FontWeight.w500,
                       height: 1.2,
                       shadows: shadows,
                     ),
@@ -983,6 +988,7 @@ class WatermarkService {
         colBlocks.add((
           height: rowH,
           width: rowW,
+          bottomGap: 4.0 * s,
           paint: (Canvas canvas, double x, double y, double colW) {
             final startX = isRightAligned ? (x + colW - rowW) : x;
             canvas.save();
@@ -1019,7 +1025,7 @@ class WatermarkService {
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: (styleIndex == 1 ? 30.0 : 26.0) * fs,
-                  fontWeight: styleIndex == 1 ? FontWeight.w300 : FontWeight.w400,
+                  fontWeight: styleIndex == 1 ? FontWeight.w400 : FontWeight.w500,
                   height: 1.05,
                   fontFeatures: const [ui.FontFeature.tabularFigures()],
                   shadows: shadows,
@@ -1028,9 +1034,9 @@ class WatermarkService {
               TextSpan(
                 text: dateMeta,
                 style: TextStyle(
-                  color: const Color(0xFFE2E8F0),
+                  color: Colors.white,
                   fontSize: (styleIndex == 1 ? 12.0 : 11.2) * fs,
-                  fontWeight: FontWeight.w500,
+                  fontWeight: FontWeight.w600,
                   shadows: shadows,
                 ),
               ),
@@ -1041,6 +1047,7 @@ class WatermarkService {
         colBlocks.add((
           height: tp.height,
           width: tp.width,
+          bottomGap: 4.0 * s,
           paint: (Canvas canvas, double x, double y, double colW) {
             tp.paint(canvas, Offset(isRightAligned ? (x + colW - tp.width) : x, y));
           },
@@ -1081,11 +1088,11 @@ class WatermarkService {
       addTextBlock(
         telemetryItems.join(styleIndex == 2 ? ' | ' : ' • '),
         TextStyle(
-          color: styleIndex == 2 ? const Color(0xFFF1F5F9) : const Color(0xFFE2E8F0),
+          color: styleIndex == 2 ? Colors.white : const Color(0xFFF8FAFC),
           fontSize: (styleIndex == 0 ? 11.2 : 10.8) * fs,
           fontFamily: styleIndex == 2 ? 'monospace' : null,
-          fontWeight: FontWeight.w500,
-          height: 1.3,
+          fontWeight: FontWeight.w600,
+          height: 1.28,
           shadows: shadows,
         ),
         maxLines: 3,
@@ -1109,22 +1116,23 @@ class WatermarkService {
           if (showInspector) cleanInspector,
         ].join(' · '),
         TextStyle(
-          color: const Color(0xFFBAE6FD),
+          color: const Color(0xFFE0F2FE),
           fontSize: 10.5 * fs,
-          fontWeight: FontWeight.w500,
+          fontWeight: FontWeight.w600,
           shadows: shadows,
         ),
         maxLines: 1,
         ellipsis: '…',
+        bottomGap: 2.0 * s,
       );
     } else if (styleIndex != 3 && showInspector) {
       addTextBlock(
         styleIndex == 2 ? 'NV: $cleanInspector' : 'Người chụp: $cleanInspector',
         TextStyle(
-          color: const Color(0xFFBAE6FD),
+          color: const Color(0xFFE0F2FE),
           fontSize: 10.8 * fs,
           fontFamily: styleIndex == 2 ? 'monospace' : null,
-          fontWeight: FontWeight.w500,
+          fontWeight: FontWeight.w600,
           shadows: shadows,
         ),
         maxLines: 1,
@@ -1134,7 +1142,7 @@ class WatermarkService {
       addTextBlock(
         'Kiểm định: $cleanInspector',
         TextStyle(
-          color: const Color(0xFFBAE6FD),
+          color: const Color(0xFFE0F2FE),
           fontSize: 11.0 * fs,
           fontWeight: FontWeight.w600,
           shadows: shadows,
@@ -1151,8 +1159,8 @@ class WatermarkService {
           color: const Color(0xFF7DD3FC),
           fontSize: 11.2 * fs,
           fontStyle: FontStyle.italic,
-          fontWeight: FontWeight.w500,
-          height: 1.3,
+          fontWeight: FontWeight.w600,
+          height: 1.28,
           shadows: shadows,
         ),
         maxLines: 2,
@@ -1164,9 +1172,9 @@ class WatermarkService {
       addTextBlock(
         cleanHash,
         TextStyle(
-          color: const Color(0xFFE2E8F0),
+          color: const Color(0xFFF8FAFC),
           fontSize: 9.8 * fs,
-          fontWeight: FontWeight.w500,
+          fontWeight: FontWeight.w600,
           fontFamily: 'monospace',
           letterSpacing: 0.2,
           shadows: shadows,
@@ -1178,13 +1186,12 @@ class WatermarkService {
 
     if (colBlocks.isEmpty) return const _PreparedWatermark.empty();
 
-    final blockGap = 3.2 * s;
     double colW = 0;
     double colH = 0;
     for (int i = 0; i < colBlocks.length; i++) {
       colW = math.max(colW, colBlocks[i].width);
       colH += colBlocks[i].height;
-      if (i < colBlocks.length - 1) colH += blockGap;
+      if (i < colBlocks.length - 1) colH += colBlocks[i].bottomGap;
     }
 
     double contentW = colW;
@@ -1222,17 +1229,19 @@ class WatermarkService {
         final textStartX =
             isRightAligned ? origin.dx : (origin.dx + miniMapSize + miniMapGap);
         double curY = origin.dy + (contentH - colH) / 2.0;
-        for (final b in colBlocks) {
+        for (int i = 0; i < colBlocks.length; i++) {
+          final b = colBlocks[i];
           b.paint(canvas, textStartX, curY, colW);
-          curY += b.height + blockGap;
+          curY += b.height + (i < colBlocks.length - 1 ? b.bottomGap : 0.0);
         }
       });
     } else {
       drawOps.add((Canvas canvas, Offset origin) {
         double curY = origin.dy;
-        for (final b in colBlocks) {
+        for (int i = 0; i < colBlocks.length; i++) {
+          final b = colBlocks[i];
           b.paint(canvas, origin.dx, curY, colW);
-          curY += b.height + blockGap;
+          curY += b.height + (i < colBlocks.length - 1 ? b.bottomGap : 0.0);
         }
       });
     }

@@ -210,15 +210,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         final acc = (_currentPosition != null && _currentPosition!.accuracy > 0)
             ? '±${_currentPosition!.accuracy.round()}m'
             : null;
-        return [
-          'Đã khóa vị trí',
-          ?acc,
-          ?satStr,
-        ].join(' • ');
+        return ['Đã khóa vị trí', ?acc, ?satStr].join(' • ');
       case GpsStatus.searching:
-        return satStr != null
-            ? 'Đang tìm • $satStr'
-            : 'Đang tìm tín hiệu GPS';
+        return satStr != null ? 'Đang tìm • $satStr' : 'Đang tìm tín hiệu GPS';
       case GpsStatus.disabled:
         return 'GPS đang tắt';
       case GpsStatus.denied:
@@ -241,22 +235,24 @@ class _SettingsScreenState extends State<SettingsScreen>
     final c = context.fulook;
     final settings = _controller.settings;
     final safePadding = MediaQuery.paddingOf(context);
+    final size = MediaQuery.sizeOf(context);
+    final isCompactBar = size.height < 460;
     final bottomPad = math.max(safePadding.bottom, 16.0) + 16.0;
 
     return Scaffold(
-      backgroundColor: c.bgElevated,
+      backgroundColor: c.bgChrome,
       body: SafeArea(
         bottom: false,
         child: Column(
           children: [
-            _buildHeader(c),
+            _buildHeader(c, compact: isCompactBar),
             Expanded(
               child: Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 680),
                   child: ListView(
-                    padding: EdgeInsets.fromLTRB(16, 14, 16, bottomPad),
+                    padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
                       _buildGpsStatusCard(c),
                       const SizedBox(height: 16),
@@ -286,13 +282,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Widget _buildHeader(FulookColors c) {
+  Widget _buildHeader(FulookColors c, {bool compact = false}) {
     return Container(
-      height: 48,
-      decoration: BoxDecoration(
-        color: c.bgChrome,
-        border: Border(bottom: BorderSide(color: c.hairline, width: 1)),
-      ),
+      height: compact ? 44 : 48,
+      color: c.bgChrome,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
         children: [
@@ -390,6 +383,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                         children: [
                           Text(
                             'GPS & Vệ tinh',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: c.ink,
                               fontSize: 14.5,
@@ -487,8 +482,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                         _gpsStatus == GpsStatus.disabled
                             ? 'Bật GPS'
                             : (_isRequestingPermission
-                                ? 'Đang mở...'
-                                : 'Cấp quyền'),
+                                  ? 'Đang mở...'
+                                  : 'Cấp quyền'),
                         style: TextStyle(
                           color: c.skyText,
                           fontSize: 12,
@@ -540,6 +535,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                         children: [
                           Text(
                             'Tùy chỉnh tem',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: c.ink,
                               fontSize: 14,
@@ -602,8 +599,16 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Widget _buildThemeSelectorCard(FulookColors c, SettingsModel settings) {
     const items = [
-      (mode: FulookThemeMode.soft, label: 'Sáng dịu', swatch: Color(0xFFEEF4F9)),
-      (mode: FulookThemeMode.white, label: 'Sáng trắng', swatch: Color(0xFFFFFFFF)),
+      (
+        mode: FulookThemeMode.soft,
+        label: 'Sáng dịu',
+        swatch: Color(0xFFEEF4F9),
+      ),
+      (
+        mode: FulookThemeMode.white,
+        label: 'Sáng trắng',
+        swatch: Color(0xFFFFFFFF),
+      ),
       (mode: FulookThemeMode.dark, label: 'Tối dịu', swatch: Color(0xFF0E141B)),
     ];
 
@@ -632,7 +637,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                   _controller.updateSettings(themeMode: item.mode);
                 },
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 10,
+                  ),
                   decoration: BoxDecoration(
                     color: selected ? c.bgCard : Colors.transparent,
                     borderRadius: BorderRadius.circular(9.5),
@@ -670,8 +678,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                           style: TextStyle(
                             color: selected ? c.ink : c.ink2,
                             fontSize: 12,
-                            fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.w500,
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
                           ),
                         ),
                       ],
@@ -834,52 +843,60 @@ class _SettingsScreenState extends State<SettingsScreen>
             ),
           ),
           const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.all(2.5),
-            decoration: BoxDecoration(
-              color: c.bgControl,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: presets.map((preset) {
-                final selected = settings.videoQuality == preset;
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    if (selected) return;
-                    HapticFeedback.selectionClick();
-                    _controller.updateSettings(videoQuality: preset);
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    curve: Curves.easeOutCubic,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected ? c.bgCard : Colors.transparent,
-                      borderRadius: BorderRadius.circular(7.5),
-                      border: selected
-                          ? Border.all(
-                              color: c.skyDeep.withValues(alpha: 0.45),
-                              width: 1,
-                            )
-                          : null,
-                    ),
-                    child: Text(
-                      preset.displayName,
-                      style: TextStyle(
-                        color: selected ? c.ink : c.ink2,
-                        fontSize: 11.5,
-                        fontWeight:
-                            selected ? FontWeight.w700 : FontWeight.w500,
+          Flexible(
+            fit: FlexFit.loose,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Container(
+                padding: const EdgeInsets.all(2.5),
+                decoration: BoxDecoration(
+                  color: c.bgControl,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: presets.map((preset) {
+                    final selected = settings.videoQuality == preset;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        if (selected) return;
+                        HapticFeedback.selectionClick();
+                        _controller.updateSettings(videoQuality: preset);
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        curve: Curves.easeOutCubic,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected ? c.bgCard : Colors.transparent,
+                          borderRadius: BorderRadius.circular(7.5),
+                          border: selected
+                              ? Border.all(
+                                  color: c.skyDeep.withValues(alpha: 0.45),
+                                  width: 1,
+                                )
+                              : null,
+                        ),
+                        child: Text(
+                          preset.displayName,
+                          style: TextStyle(
+                            color: selected ? c.ink : c.ink2,
+                            fontSize: 11.5,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                );
-              }).toList(),
+                    );
+                  }).toList(),
+                ),
+              ),
             ),
           ),
         ],

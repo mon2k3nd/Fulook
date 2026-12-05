@@ -106,21 +106,61 @@ class FulookWatermarkFormatter {
     final s = scale.clamp(0.5, 6.0);
     if (style == WatermarkShadowStyle.crisp) {
       final off = (1.1 * s).clamp(1.0, 4.0);
-      final blur = (1.6 * s).clamp(1.2, 4.5);
+      final blur = (1.4 * s).clamp(1.1, 4.0);
       return [
-        Shadow(color: const Color(0xEB000000), offset: Offset(off, off), blurRadius: blur),
-        Shadow(color: const Color(0xD9000000), offset: Offset(-off * 0.7, -off * 0.7), blurRadius: blur),
-        Shadow(color: const Color(0xCC000000), offset: Offset(off * 0.7, -off * 0.7), blurRadius: blur),
-        Shadow(color: const Color(0xCC000000), offset: Offset(-off * 0.7, off * 0.7), blurRadius: blur),
+        Shadow(
+          color: const Color(0xF2000000),
+          offset: Offset(0, off * 1.15),
+          blurRadius: blur * 1.15,
+        ),
+        Shadow(
+          color: const Color(0xEB000000),
+          offset: Offset(off, off),
+          blurRadius: blur,
+        ),
+        Shadow(
+          color: const Color(0xD9000000),
+          offset: Offset(-off * 0.7, -off * 0.7),
+          blurRadius: blur,
+        ),
+        Shadow(
+          color: const Color(0xCC000000),
+          offset: Offset(off * 0.7, -off * 0.7),
+          blurRadius: blur,
+        ),
+        Shadow(
+          color: const Color(0xCC000000),
+          offset: Offset(-off * 0.7, off * 0.7),
+          blurRadius: blur,
+        ),
       ];
     }
 
-    final sOffset = (1.4 * s).clamp(1.2, 5.5);
-    final sBlur = (4.0 * s).clamp(3.0, 11.0);
+    final closeOff = (0.65 * s).clamp(0.6, 2.5);
+    final closeBlur = (1.7 * s).clamp(1.4, 4.8);
+    final sOffset = (1.35 * s).clamp(1.1, 5.2);
+    final sBlur = (3.4 * s).clamp(2.6, 9.5);
     return [
-      Shadow(color: const Color(0xCC000000), offset: Offset(0, sOffset), blurRadius: sBlur),
-      Shadow(color: const Color(0x99000000), offset: Offset(sOffset * 0.7, sOffset * 0.7), blurRadius: sBlur * 0.9),
-      Shadow(color: const Color(0x88000000), offset: Offset(-sOffset * 0.6, -sOffset * 0.6), blurRadius: sBlur * 0.75),
+      Shadow(
+        color: const Color(0xBF000000),
+        offset: Offset(0, closeOff),
+        blurRadius: closeBlur,
+      ),
+      Shadow(
+        color: const Color(0xD9000000),
+        offset: Offset(0, sOffset),
+        blurRadius: sBlur,
+      ),
+      Shadow(
+        color: const Color(0xA6000000),
+        offset: Offset(sOffset * 0.6, sOffset * 0.6),
+        blurRadius: sBlur * 0.8,
+      ),
+      Shadow(
+        color: const Color(0x99000000),
+        offset: Offset(-sOffset * 0.55, -sOffset * 0.55),
+        blurRadius: sBlur * 0.7,
+      ),
     ];
   }
 }
@@ -382,12 +422,12 @@ class FulookWatermarkWidget extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: isTelemetryStyle
-                    ? const Color(0xFFF1F5F9)
-                    : const Color(0xFFE2E8F0),
+                    ? Colors.white
+                    : const Color(0xFFF8FAFC),
                 fontSize: (styleIndex == 0 ? 11.2 : 10.8) * fs,
                 fontFamily: isTelemetryStyle ? 'monospace' : null,
-                fontWeight: FontWeight.w500,
-                height: 1.3,
+                fontWeight: FontWeight.w600,
+                height: 1.28,
                 shadows: shadows,
               ),
             ),
@@ -400,7 +440,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       children: [
         if (showBrand || showProjectBadge)
           Padding(
-            padding: EdgeInsets.only(bottom: 4 * s),
+            padding: EdgeInsets.only(bottom: 4.0 * s),
             child: Wrap(
               spacing: 6 * s,
               runSpacing: 4 * s,
@@ -419,7 +459,7 @@ class FulookWatermarkWidget extends StatelessWidget {
           ),
         if (settings.showDateTime)
           Padding(
-            padding: EdgeInsets.only(bottom: 4 * s),
+            padding: EdgeInsets.only(bottom: 4.0 * s),
             child: _buildDateTimeBlock(
               styleIndex: styleIndex,
               s: s,
@@ -452,9 +492,9 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: const Color(0xFFBAE6FD),
+                color: const Color(0xFFE0F2FE),
                 fontSize: 10.5 * fs,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w600,
                 shadows: shadows,
               ),
             ),
@@ -468,10 +508,10 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: const Color(0xFFBAE6FD),
+                color: const Color(0xFFE0F2FE),
                 fontSize: 10.8 * fs,
                 fontFamily: isTelemetryStyle ? 'monospace' : null,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w600,
                 shadows: shadows,
               ),
             ),
@@ -485,7 +525,7 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: const Color(0xFFBAE6FD),
+                color: const Color(0xFFE0F2FE),
                 fontSize: 11 * fs,
                 fontWeight: FontWeight.w600,
                 shadows: shadows,
@@ -504,8 +544,8 @@ class FulookWatermarkWidget extends StatelessWidget {
                 color: const Color(0xFF7DD3FC),
                 fontSize: 11.2 * fs,
                 fontStyle: FontStyle.italic,
-                fontWeight: FontWeight.w500,
-                height: 1.3,
+                fontWeight: FontWeight.w600,
+                height: 1.28,
                 shadows: shadows,
               ),
             ),
@@ -517,9 +557,9 @@ class FulookWatermarkWidget extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: const Color(0xFFE2E8F0),
+              color: const Color(0xFFF8FAFC),
               fontSize: 9.8 * fs,
-              fontWeight: FontWeight.w500,
+              fontWeight: FontWeight.w600,
               fontFamily: 'monospace',
               letterSpacing: 0.2,
               shadows: shadows,
@@ -563,6 +603,7 @@ class FulookWatermarkWidget extends StatelessWidget {
               fontSize: 11 * fs,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.0,
+              height: 1.1,
               shadows: shadows,
             ),
           ),
@@ -618,7 +659,7 @@ class FulookWatermarkWidget extends StatelessWidget {
             style: TextStyle(
               color: Colors.white,
               fontSize: (styleIndex == 1 ? 30 : 26) * fs,
-              fontWeight: styleIndex == 1 ? FontWeight.w300 : FontWeight.w400,
+              fontWeight: styleIndex == 1 ? FontWeight.w400 : FontWeight.w500,
               height: 1.05,
               fontFeatures: const [ui.FontFeature.tabularFigures()],
               shadows: shadows,
@@ -627,9 +668,9 @@ class FulookWatermarkWidget extends StatelessWidget {
           Text(
             dateMeta,
             style: TextStyle(
-              color: const Color(0xFFE2E8F0),
+              color: Colors.white,
               fontSize: (styleIndex == 1 ? 12.0 : 11.2) * fs,
-              fontWeight: FontWeight.w500,
+              fontWeight: FontWeight.w600,
               shadows: shadows,
             ),
           ),
@@ -642,7 +683,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       style: TextStyle(
         color: Colors.white,
         fontSize: (styleIndex == 0 ? 38 : (styleIndex == 3 ? 32 : 26)) * fs,
-        fontWeight: styleIndex == 2 ? FontWeight.w600 : FontWeight.w300,
+        fontWeight: styleIndex == 2 ? FontWeight.w600 : FontWeight.w400,
         fontFamily: styleIndex == 2 ? 'monospace' : null,
         height: 1.0,
         letterSpacing: styleIndex == 2 ? 0.0 : -0.8,
@@ -724,7 +765,7 @@ class FulookWatermarkWidget extends StatelessWidget {
             dateStr,
             textAlign: textAlign,
             style: TextStyle(
-              color: const Color(0xFFF8FAFC),
+              color: Colors.white,
               fontSize: (styleIndex == 3 ? 12.0 : 12.5) * fs,
               fontWeight: FontWeight.w600,
               height: 1.2,
@@ -736,9 +777,9 @@ class FulookWatermarkWidget extends StatelessWidget {
               subLine,
               textAlign: textAlign,
               style: TextStyle(
-                color: const Color(0xFFE2E8F0),
+                color: const Color(0xFFF8FAFC),
                 fontSize: (styleIndex == 3 ? 11.0 : 11.5) * fs,
-                fontWeight: FontWeight.w400,
+                fontWeight: FontWeight.w500,
                 height: 1.2,
                 shadows: shadows,
               ),

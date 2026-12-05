@@ -269,6 +269,8 @@ class SettingsModel {
           ? customAddress.trim()
           : (gpsAddress ?? '');
 
+  static const String _legacyDemoProjectTag = 'NT-CG26 • Nghiệm thu Cầu Giấy';
+
   static const String _keyShowWatermark = 'fulook_show_watermark';
   static const String _keyShowAppName = 'fulook_show_app_name';
   static const String _keyAppName = 'fulook_app_name';
@@ -606,6 +608,24 @@ class SettingsModel {
         return values.firstWhere((e) => e.name == name, orElse: () => fallback);
       }
 
+      final rawProjectName = readString(_keyProjectName, '');
+      final rawShowProject = readBool(_keyShowProject, false);
+      final isLegacyDemoProject =
+          rawProjectName.trim() == _legacyDemoProjectTag;
+      final migratedProjectName = isLegacyDemoProject ? '' : rawProjectName;
+      final migratedShowProject = isLegacyDemoProject ? false : rawShowProject;
+
+      if (isLegacyDemoProject) {
+        try {
+          await Future.wait([
+            prefs.setString(_keyProjectName, ''),
+            prefs.setBool(_keyShowProject, false),
+          ]);
+        } catch (e) {
+          debugPrint('SettingsModel.load legacy project cleanup error: $e');
+        }
+      }
+
       return SettingsModel(
         showWatermark: readBool(_keyShowWatermark, true),
         showAppName: readBool(_keyShowAppName, true),
@@ -646,8 +666,8 @@ class SettingsModel {
         ),
         showHash: readBool(_keyShowHash, true),
         showSensorData: readBool(_keyShowSensorData, false),
-        showProject: readBool(_keyShowProject, false),
-        projectName: readString(_keyProjectName, ''),
+        showProject: migratedShowProject,
+        projectName: migratedProjectName,
         showInspector: readBool(_keyShowInspector, false),
         inspectorName: readString(_keyInspectorName, ''),
         fontScalePercent:

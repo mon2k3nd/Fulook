@@ -72,10 +72,7 @@ const List<int> _kAccentSwatches = [
 class StampStudioScreen extends StatefulWidget {
   final File? previewPhotoFile;
 
-  const StampStudioScreen({
-    super.key,
-    this.previewPhotoFile,
-  });
+  const StampStudioScreen({super.key, this.previewPhotoFile});
 
   static String styleShortName(int index) {
     final safeIdx = index.clamp(0, _kStampStyles.length - 1);
@@ -125,8 +122,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _projectController = TextEditingController(text: initial.projectName);
     _inspectorController = TextEditingController(text: initial.inspectorName);
     _noteController = TextEditingController(text: initial.customNote);
-    _customAddressController =
-        TextEditingController(text: initial.customAddress);
+    _customAddressController = TextEditingController(
+      text: initial.customAddress,
+    );
 
     _controller.addListener(_onSettingsChanged);
 
@@ -217,7 +215,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
 
   void _onSettingsChanged() {
     final s = _controller.settings;
-    _syncControllerIfUnfocused(_projectController, _projectFocus, s.projectName);
+    _syncControllerIfUnfocused(
+      _projectController,
+      _projectFocus,
+      s.projectName,
+    );
     _syncControllerIfUnfocused(
       _inspectorController,
       _inspectorFocus,
@@ -266,8 +268,10 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     final isLandscapeSplit = size.width > size.height && size.width >= 560;
     final isKeyboardOpen = media.viewInsets.bottom > 100;
 
+    final isCompactBar = size.height < 460;
+
     return Scaffold(
-      backgroundColor: c.bgElevated,
+      backgroundColor: c.bgChrome,
       resizeToAvoidBottomInset: true,
       body: SafeArea(
         bottom: false,
@@ -276,7 +280,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           onTap: () => FocusScope.of(context).unfocus(),
           child: Column(
             children: [
-              _buildHeader(c),
+              _buildHeader(c, compact: isCompactBar),
               Expanded(
                 child: isLandscapeSplit
                     ? _buildLandscapeBody(c, settings, media)
@@ -289,13 +293,10 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     );
   }
 
-  Widget _buildHeader(FulookColors c) {
+  Widget _buildHeader(FulookColors c, {bool compact = false}) {
     return Container(
-      height: 48,
-      decoration: BoxDecoration(
-        color: c.bgChrome,
-        border: Border(bottom: BorderSide(color: c.hairline, width: 1)),
-      ),
+      height: compact ? 44 : 48,
+      color: c.bgChrome,
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(
         children: [
@@ -389,43 +390,61 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final targetPreview = isKeyboardOpen ? 104.0 : 164.0;
-        final maxAllowedPreview = math.max(0.0, constraints.maxHeight - 140.0);
+        final double targetPreview;
+        if (isKeyboardOpen) {
+          targetPreview = 104.0;
+        } else if (constraints.maxHeight < 540) {
+          targetPreview = 138.0;
+        } else if (constraints.maxHeight >= 760) {
+          targetPreview = (constraints.maxHeight * 0.22).clamp(164.0, 210.0);
+        } else {
+          targetPreview = 164.0;
+        }
+        final maxAllowedPreview = math.max(
+          0.0,
+          constraints.maxHeight - (isKeyboardOpen ? 100.0 : 176.0),
+        );
         final previewHeight = math.min(targetPreview, maxAllowedPreview);
 
-        return Column(
-          children: [
-            if (previewHeight >= 48.0)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  isKeyboardOpen ? 6 : 10,
-                  16,
-                  isKeyboardOpen ? 6 : 8,
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Column(
+              children: [
+                if (previewHeight >= 48.0)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      isKeyboardOpen ? 6 : 8,
+                      16,
+                      isKeyboardOpen ? 6 : 8,
+                    ),
+                    child: SizedBox(
+                      height: previewHeight,
+                      child: _buildLivePreviewCard(c, settings),
+                    ),
+                  ),
+                if (!isKeyboardOpen)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: _buildMasterToggleBar(c, settings),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: _buildSegmentedControl(c),
                 ),
-                child: SizedBox(
-                  height: previewHeight,
-                  child: _buildLivePreviewCard(c, settings),
+                Expanded(
+                  child: ListView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: EdgeInsets.fromLTRB(16, 2, 16, bottomPad),
+                    children: _buildActiveTabChildren(c, settings),
+                  ),
                 ),
-              ),
-            if (!isKeyboardOpen)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: _buildMasterToggleBar(c, settings),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: _buildSegmentedControl(c),
+              ],
             ),
-            Expanded(
-              child: ListView(
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: EdgeInsets.fromLTRB(16, 2, 16, bottomPad),
-                children: _buildActiveTabChildren(c, settings),
-              ),
-            ),
-          ],
+          ),
         );
       },
     );
@@ -437,66 +456,82 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     MediaQueryData media,
   ) {
     final isKeyboardOpen = media.viewInsets.bottom > 100;
-    final leftWidth = (media.size.width * 0.42).clamp(240.0, 340.0);
     final bottomPad = isKeyboardOpen
         ? 10.0
         : math.max(media.padding.bottom, 14.0) + 10.0;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          width: leftWidth,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(14, 10, 8, bottomPad),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final previewHeight = math.min(
-                  176.0,
-                  math.max(40.0, constraints.maxHeight - 58.0),
-                );
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      child: Center(
-                        child: SizedBox(
-                          height: previewHeight,
-                          width: double.infinity,
-                          child: _buildLivePreviewCard(c, settings),
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final availW = math.min(outerConstraints.maxWidth, 980.0);
+        final leftWidth = (availW * 0.42).clamp(240.0, 360.0);
+
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 980),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: leftWidth,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(14, 10, 8, bottomPad),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final reservedBottom = isKeyboardOpen ? 0.0 : 58.0;
+                        final previewHeight = math.min(
+                          200.0,
+                          math.max(0.0, constraints.maxHeight - reservedBottom),
+                        );
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (previewHeight >= 48.0)
+                              Expanded(
+                                child: Center(
+                                  child: SizedBox(
+                                    height: previewHeight,
+                                    width: double.infinity,
+                                    child: _buildLivePreviewCard(c, settings),
+                                  ),
+                                ),
+                              )
+                            else
+                              const Spacer(),
+                            if (!isKeyboardOpen) ...[
+                              const SizedBox(height: 8),
+                              _buildMasterToggleBar(c, settings),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 10, 14, 8),
+                        child: _buildSegmentedControl(c),
+                      ),
+                      Expanded(
+                        child: ListView(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: EdgeInsets.fromLTRB(10, 2, 14, bottomPad),
+                          children: _buildActiveTabChildren(c, settings),
                         ),
                       ),
-                    ),
-                    if (!isKeyboardOpen) ...[
-                      const SizedBox(height: 8),
-                      _buildMasterToggleBar(c, settings),
                     ],
-                  ],
-                );
-              },
+                  ),
+                ),
+              ],
             ),
           ),
-        ),
-        Container(width: 1, color: c.hairline),
-        Expanded(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-                child: _buildSegmentedControl(c),
-              ),
-              Expanded(
-                child: ListView(
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: EdgeInsets.fromLTRB(14, 2, 14, bottomPad),
-                  children: _buildActiveTabChildren(c, settings),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -504,7 +539,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     final pos = settings.watermarkPosition;
     final isTop =
         pos == WatermarkPosition.topLeft || pos == WatermarkPosition.topRight;
-    final isRight = pos == WatermarkPosition.topRight ||
+    final isRight =
+        pos == WatermarkPosition.topRight ||
         pos == WatermarkPosition.bottomRight;
 
     final Alignment cornerAlignment;
@@ -524,8 +560,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     }
 
     final resolvedAddress = settings.effectiveAddress(_currentAddress);
-    final previewAddress =
-        resolvedAddress.isNotEmpty ? resolvedAddress : 'Chưa có địa chỉ GPS';
+    final previewAddress = resolvedAddress.isNotEmpty
+        ? resolvedAddress
+        : 'Chưa có địa chỉ GPS';
 
     final photoFile = !kIsWeb
         ? (widget.previewPhotoFile ?? _fallbackPhotoFile)
@@ -571,10 +608,12 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
-                        begin:
-                            isTop ? Alignment.topCenter : Alignment.bottomCenter,
-                        end:
-                            isTop ? Alignment.bottomCenter : Alignment.topCenter,
+                        begin: isTop
+                            ? Alignment.topCenter
+                            : Alignment.bottomCenter,
+                        end: isTop
+                            ? Alignment.bottomCenter
+                            : Alignment.topCenter,
                         colors: const [
                           Color(0x990B1320),
                           Color(0x380B1320),
@@ -689,15 +728,22 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                     setState(() => _activeTab = i);
                   },
                   child: Center(
-                    child: Text(
-                      labels[i],
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: selected ? c.ink : c.ink2,
-                        fontSize: 13,
-                        fontWeight:
-                            selected ? FontWeight.w600 : FontWeight.w500,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          labels[i],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: selected ? c.ink : c.ink2,
+                            fontSize: 13,
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -785,11 +831,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                     meta.subtitle,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: c.ink2,
-                      fontSize: 12,
-                      height: 1.3,
-                    ),
+                    style: TextStyle(color: c.ink2, fontSize: 12, height: 1.3),
                   ),
                 ],
               ),
@@ -811,8 +853,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 ),
               ),
               child: isSelected
-                  ? const Icon(Icons.check_rounded,
-                      size: 14, color: Colors.white)
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 14,
+                      color: Colors.white,
+                    )
                   : null,
             ),
           ],
@@ -828,8 +873,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   List<Widget> _buildDataTab(FulookColors c, SettingsModel settings) {
     final liveAddress =
         (_currentAddress != null && _currentAddress!.trim().isNotEmpty)
-            ? _currentAddress!.trim()
-            : 'Chưa có địa chỉ GPS';
+        ? _currentAddress!.trim()
+        : 'Chưa có địa chỉ GPS';
 
     final rawAlt = LocationService.formatAltitude(_currentPosition);
     final altSubtitle = (_currentPosition != null && rawAlt != '--')
@@ -838,16 +883,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
 
     final accSubtitle =
         (_currentPosition != null && _currentPosition!.accuracy > 0)
-            ? 'Hiện tại ±${_currentPosition!.accuracy.round()}m'
-            : 'Độ lệch bán kính GPS';
+        ? 'Hiện tại ±${_currentPosition!.accuracy.round()}m'
+        : 'Độ lệch bán kính GPS';
 
     final headingSubtitle = _liveHeading != null
         ? LocationService.formatHeading(_liveHeading)
         : 'Hướng từ la bàn';
 
     final envText = _currentEnv.formatted;
-    final sensorSubtitle =
-        envText.isNotEmpty ? envText : 'Áp suất & nhiệt độ (nếu có cảm biến)';
+    final sensorSubtitle = envText.isNotEmpty
+        ? envText
+        : 'Áp suất & nhiệt độ (nếu có cảm biến)';
 
     return [
       _buildSectionLabel(c, 'THỜI GIAN & VỊ TRÍ'),
@@ -1064,8 +1110,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     final useCustom = settings.useCustomAddress;
     final subtitleText = useCustom
         ? (settings.customAddress.trim().isNotEmpty
-            ? settings.customAddress.trim()
-            : 'Nhập tên phòng, tầng, hoặc công trường')
+              ? settings.customAddress.trim()
+              : 'Nhập tên phòng, tầng, hoặc công trường')
         : liveAddress;
 
     return Padding(
@@ -1344,12 +1390,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     bool compact = false,
   }) {
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        14,
-        compact ? 9 : 11,
-        14,
-        compact ? 9 : 11,
-      ),
+      padding: EdgeInsets.fromLTRB(14, compact ? 9 : 11, 14, compact ? 9 : 11),
       child: Row(
         children: [
           Expanded(
@@ -1483,7 +1524,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                       c,
                       label: 'Trái dưới',
                       position: WatermarkPosition.bottomLeft,
-                      active: settings.watermarkPosition ==
+                      active:
+                          settings.watermarkPosition ==
                           WatermarkPosition.bottomLeft,
                     ),
                   ),
@@ -1493,7 +1535,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                       c,
                       label: 'Phải dưới',
                       position: WatermarkPosition.bottomRight,
-                      active: settings.watermarkPosition ==
+                      active:
+                          settings.watermarkPosition ==
                           WatermarkPosition.bottomRight,
                     ),
                   ),
@@ -1507,7 +1550,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                       c,
                       label: 'Trái trên',
                       position: WatermarkPosition.topLeft,
-                      active: settings.watermarkPosition ==
+                      active:
+                          settings.watermarkPosition ==
                           WatermarkPosition.topLeft,
                     ),
                   ),
@@ -1517,7 +1561,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                       c,
                       label: 'Phải trên',
                       position: WatermarkPosition.topRight,
-                      active: settings.watermarkPosition ==
+                      active:
+                          settings.watermarkPosition ==
                           WatermarkPosition.topRight,
                     ),
                   ),
@@ -1871,10 +1916,7 @@ class _TactilePressScale extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
 
-  const _TactilePressScale({
-    required this.child,
-    required this.onTap,
-  });
+  const _TactilePressScale({required this.child, required this.onTap});
 
   @override
   State<_TactilePressScale> createState() => _TactilePressScaleState();
@@ -2059,10 +2101,7 @@ class _CornerIndicatorGlyph extends StatelessWidget {
   final WatermarkPosition position;
   final Color color;
 
-  const _CornerIndicatorGlyph({
-    required this.position,
-    required this.color,
-  });
+  const _CornerIndicatorGlyph({required this.position, required this.color});
 
   @override
   Widget build(BuildContext context) {

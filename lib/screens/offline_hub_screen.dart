@@ -118,22 +118,24 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   Widget build(BuildContext context) {
     final c = context.fulook;
     final safePadding = MediaQuery.paddingOf(context);
+    final size = MediaQuery.sizeOf(context);
+    final isCompactBar = size.height < 460;
     final bottomPad = math.max(safePadding.bottom, 16.0) + 16.0;
 
     return Scaffold(
-      backgroundColor: c.bgElevated,
+      backgroundColor: c.bgChrome,
       body: SafeArea(
         bottom: false,
         child: Column(
           children: [
-            _buildHeader(c),
+            _buildHeader(c, compact: isCompactBar),
             Expanded(
               child: Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 680),
                   child: ListView(
-                    padding: EdgeInsets.fromLTRB(16, 14, 16, bottomPad),
+                    padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
                       _buildGnssSkyplotCard(c),
                       const SizedBox(height: 14),
@@ -153,13 +155,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     );
   }
 
-  Widget _buildHeader(FulookColors c) {
+  Widget _buildHeader(FulookColors c, {bool compact = false}) {
     return Container(
-      height: 48,
-      decoration: BoxDecoration(
-        color: c.bgChrome,
-        border: Border(bottom: BorderSide(color: c.hairline, width: 1)),
-      ),
+      height: compact ? 44 : 48,
+      color: c.bgChrome,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
         children: [
@@ -341,34 +340,34 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           Row(
             children: [
               Expanded(
-                child: _telemetryPill(
-                  c,
-                  label: 'Sai số',
-                  value: accText,
-                ),
+                child: _telemetryPill(c, label: 'Sai số', value: accText),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _telemetryPill(
-                  c,
-                  label: 'Cao độ MSL',
-                  value: altText,
-                ),
+                child: _telemetryPill(c, label: 'Cao độ MSL', value: altText),
               ),
             ],
           ),
           const SizedBox(height: 14),
           Center(
-            child: SizedBox(
-              width: 188,
-              height: 188,
-              child: CustomPaint(
-                size: const Size(188, 188),
-                painter: _GnssSkyplotPainter(
-                  satellites: _gnss.satellites,
-                  colors: c,
-                ),
-              ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final skySize = math.min(
+                  188.0,
+                  math.max(120.0, constraints.maxWidth),
+                );
+                return SizedBox(
+                  width: skySize,
+                  height: skySize,
+                  child: CustomPaint(
+                    size: Size(skySize, skySize),
+                    painter: _GnssSkyplotPainter(
+                      satellites: _gnss.satellites,
+                      colors: c,
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           if (!hasRawSatellites) ...[
@@ -385,14 +384,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                 _gpsStatus == GpsStatus.disabled
                     ? 'Bật Dịch vụ vị trí (GPS) để thu tín hiệu vệ tinh.'
                     : _gpsStatus == GpsStatus.denied
-                        ? 'Cấp quyền Vị trí để hiển thị vệ tinh thực.'
-                        : 'Chưa nhận tín hiệu GNSS thô (trong nhà hoặc Web). Ra nơi thoáng trên Android để xem vị trí vệ tinh.',
+                    ? 'Cấp quyền Vị trí để hiển thị vệ tinh thực.'
+                    : 'Chưa nhận tín hiệu GNSS thô (trong nhà hoặc Web). Ra nơi thoáng trên Android để xem vị trí vệ tinh.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: c.ink2,
-                  fontSize: 11.5,
-                  height: 1.35,
-                ),
+                style: TextStyle(color: c.ink2, fontSize: 11.5, height: 1.35),
               ),
             ),
           ],
@@ -403,10 +398,22 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             runSpacing: 6,
             children: [
               _legendChip(c, const Color(0xFF0EA5E9), 'GPS ($gpsCount)'),
-              _legendChip(c, const Color(0xFF10B981), 'GLONASS ($glonassCount)'),
-              _legendChip(c, const Color(0xFFF59E0B), 'Galileo ($galileoCount)'),
+              _legendChip(
+                c,
+                const Color(0xFF10B981),
+                'GLONASS ($glonassCount)',
+              ),
+              _legendChip(
+                c,
+                const Color(0xFFF59E0B),
+                'Galileo ($galileoCount)',
+              ),
               if (beidouCount > 0)
-                _legendChip(c, const Color(0xFF8B5CF6), 'BeiDou ($beidouCount)'),
+                _legendChip(
+                  c,
+                  const Color(0xFF8B5CF6),
+                  'BeiDou ($beidouCount)',
+                ),
             ],
           ),
           const SizedBox(height: 14),
@@ -531,11 +538,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           Expanded(
             child: Text(
               'Hỗ trợ tra cứu 63 tỉnh thành Việt Nam, chuẩn hóa cao độ EGM96, ký số SHA-256 và xuất PDF hoàn toàn ngoại tuyến.',
-              style: TextStyle(
-                color: c.ink2,
-                fontSize: 12,
-                height: 1.4,
-              ),
+              style: TextStyle(color: c.ink2, fontSize: 12, height: 1.4),
             ),
           ),
         ],
@@ -549,8 +552,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     final photos = stats?.photoCount ?? 0;
     final videos = stats?.videoCount ?? 0;
 
-    final sizeText =
-        _loadingStorage ? 'Đang tính...' : _formatStorageSize(totalBytes);
+    final sizeText = _loadingStorage
+        ? 'Đang tính...'
+        : _formatStorageSize(totalBytes);
     final countText = _loadingStorage
         ? 'Đang kiểm tra tệp cục bộ...'
         : '$photos ảnh • $videos video đã lưu trên máy';
@@ -635,10 +639,7 @@ class _GnssSkyplotPainter extends CustomPainter {
   final List<GnssSatellite> satellites;
   final FulookColors colors;
 
-  const _GnssSkyplotPainter({
-    required this.satellites,
-    required this.colors,
-  });
+  const _GnssSkyplotPainter({required this.satellites, required this.colors});
 
   static Color _constellationColor(String constellation) {
     switch (constellation.toLowerCase()) {
@@ -800,11 +801,7 @@ class _GnssSkyplotPainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(
-          color: color,
-          fontSize: fontSize,
-          fontWeight: weight,
-        ),
+        style: TextStyle(color: color, fontSize: fontSize, fontWeight: weight),
       ),
       textDirection: TextDirection.ltr,
     )..layout();

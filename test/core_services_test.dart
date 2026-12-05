@@ -44,6 +44,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     LocationService.instance.debugSetCompassHeading(null);
+    SettingsController.instance.debugResetForTest();
   });
 
   tearDown(() {
@@ -270,6 +271,35 @@ void main() {
       expect(loaded.fontScalePercent, 100.0);
       expect(loaded.projectName, 'DA-01 • Trạm biến áp');
       expect(loaded.saveOriginal, isFalse);
+    });
+
+    test('SettingsModel.load auto-migrates legacy NT-CG26 demo project tag and persists cleanup', () async {
+      for (final legacyValue in const [
+        'NT-CG26 • Nghiệm thu Cầu Giấy',
+        '  NT-CG26 • Nghiệm thu Cầu Giấy  ',
+      ]) {
+        SharedPreferences.setMockInitialValues({
+          'fulook_project_name': legacyValue,
+          'fulook_show_project': true,
+        });
+
+        final loaded = await SettingsModel.load();
+        expect(loaded.projectName, isEmpty);
+        expect(loaded.showProject, isFalse);
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('fulook_project_name'), '');
+        expect(prefs.getBool('fulook_show_project'), isFalse);
+      }
+
+      // Non-legacy project tag must remain untouched
+      SharedPreferences.setMockInitialValues({
+        'fulook_project_name': 'DA-02 • Cầu Nhật Tân',
+        'fulook_show_project': true,
+      });
+      final customLoaded = await SettingsModel.load();
+      expect(customLoaded.projectName, 'DA-02 • Cầu Nhật Tân');
+      expect(customLoaded.showProject, isTrue);
     });
   });
 

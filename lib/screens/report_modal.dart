@@ -98,8 +98,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
         if (item.metadata == null) {
           try {
-            final loaded =
-                await StorageService.instance.loadMediaMetadata(item.file);
+            final loaded = await StorageService.instance.loadMediaMetadata(
+              item.file,
+            );
             if (loaded != null) {
               updated[index] = ReportEvidenceItem(
                 file: item.file,
@@ -142,8 +143,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       final pdfFile = await OfflinePdfService.instance.generateFieldReportPdf(
         projectName: _displayProjectName,
         items: _resolvedItems,
-        inspectorName:
-            _effectiveInspectorName.isNotEmpty ? _effectiveInspectorName : null,
+        inspectorName: _effectiveInspectorName.isNotEmpty
+            ? _effectiveInspectorName
+            : null,
       );
       if (!mounted) return;
       HapticFeedback.lightImpact();
@@ -166,10 +168,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     HapticFeedback.lightImpact();
     try {
       await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(pdfFile.path)],
-          text: _displayProjectName,
-        ),
+        ShareParams(files: [XFile(pdfFile.path)], text: _displayProjectName),
       );
     } catch (e) {
       if (!mounted) return;
@@ -192,6 +191,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     final c = context.fulook;
     final settings = SettingsController.instance.settings;
     final padding = MediaQuery.paddingOf(context);
+    final isCompactBar = MediaQuery.sizeOf(context).height < 460;
     final videoCount = _resolvedItems.where((e) => e.isVideo).length;
     final verifiedCount = _resolvedItems
         .where((e) => (e.metadata?.sha256Hash?.isNotEmpty ?? false))
@@ -206,10 +206,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         backgroundColor: c.bgChrome,
         body: Column(
           children: [
-            _buildHeader(c, padding),
+            _buildHeader(c, padding, compact: isCompactBar),
             Expanded(
-              child: Container(
-                color: c.bgElevated,
+              child: SizedBox(
                 width: double.infinity,
                 child: Align(
                   alignment: Alignment.topCenter,
@@ -218,7 +217,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                     child: ListView(
                       padding: EdgeInsets.fromLTRB(
                         padding.left + 16,
-                        14,
+                        10,
                         padding.right + 16,
                         padding.bottom + 24,
                       ),
@@ -301,15 +300,16 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     );
   }
 
-  Widget _buildHeader(FulookColors c, EdgeInsets padding) {
+  Widget _buildHeader(
+    FulookColors c,
+    EdgeInsets padding, {
+    bool compact = false,
+  }) {
     return Container(
       padding: EdgeInsets.only(top: padding.top),
-      decoration: BoxDecoration(
-        color: c.bgChrome,
-        border: Border(bottom: BorderSide(color: c.hairline, width: 1)),
-      ),
+      color: c.bgChrome,
       child: SizedBox(
-        height: 48,
+        height: compact ? 44 : 48,
         child: Padding(
           padding: EdgeInsets.only(
             left: padding.left + 8,
@@ -393,10 +393,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       decoration: BoxDecoration(
         color: c.emeraldTint,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: c.emerald.withValues(alpha: 0.45),
-          width: 1,
-        ),
+        border: Border.all(color: c.emerald.withValues(alpha: 0.45), width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -445,7 +442,10 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   backgroundColor: c.skyDeep,
                   foregroundColor: Colors.white,
                   elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
@@ -472,7 +472,10 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                 ),
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: c.hairline),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
@@ -642,8 +645,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     final meta = item.metadata;
     final locationTitle =
         (meta?.address != null && meta!.address!.trim().isNotEmpty)
-            ? meta.address!.trim()
-            : _extractFileName(item.file.path);
+        ? meta.address!.trim()
+        : _extractFileName(item.file.path);
 
     final timestamp = meta?.timestamp ?? _fileDateCache[item.file.path];
     final timeStr = timestamp != null
@@ -687,23 +690,29 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                       ),
                     )
                   : kIsWeb
-                      ? Container(
-                          color: c.bgControl,
-                          child: Icon(Icons.photo_outlined,
-                              color: c.muted, size: 22),
-                        )
-                      : Image.file(
-                          item.file,
-                          width: 60,
-                          height: 60,
-                          fit: BoxFit.cover,
-                          cacheWidth: 160,
-                          errorBuilder: (_, _, _) => Container(
-                            color: c.bgControl,
-                            child: Icon(Icons.image_not_supported_outlined,
-                                color: c.muted, size: 20),
-                          ),
+                  ? Container(
+                      color: c.bgControl,
+                      child: Icon(
+                        Icons.photo_outlined,
+                        color: c.muted,
+                        size: 22,
+                      ),
+                    )
+                  : Image.file(
+                      item.file,
+                      width: 60,
+                      height: 60,
+                      fit: BoxFit.cover,
+                      cacheWidth: 160,
+                      errorBuilder: (_, _, _) => Container(
+                        color: c.bgControl,
+                        child: Icon(
+                          Icons.image_not_supported_outlined,
+                          color: c.muted,
+                          size: 20,
                         ),
+                      ),
+                    ),
             ),
           ),
           const SizedBox(width: 12),
