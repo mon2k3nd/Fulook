@@ -219,6 +219,16 @@ class _CameraScreenState extends State<CameraScreen>
     duration: const Duration(milliseconds: 220),
     value: 1.0,
   );
+  late final AnimationController _quickToolsDrawerAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    reverseDuration: const Duration(milliseconds: 220),
+  );
+  late final Animation<double> _quickToolsDrawerCurve = CurvedAnimation(
+    parent: _quickToolsDrawerAnim,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
   _CameraGeometry? _aspectFromGeo;
   _CameraGeometry? _aspectTargetGeo;
   CameraAspectRatio? _lastAspectRatio;
@@ -954,6 +964,7 @@ class _CameraScreenState extends State<CameraScreen>
     _pendingExposureOffset = null;
     _lastLockedCaptureOrientation = null;
     _isQuickToolsOpen = false;
+    _quickToolsDrawerAnim.value = 0.0;
     unawaited(_syncVolumeShutter(forceEnabled: false));
     if (_countdownRemaining > 0) _cancelCountdown();
     if (_isIntervalRunning) _stopIntervalometer(silent: true);
@@ -1020,6 +1031,7 @@ class _CameraScreenState extends State<CameraScreen>
     _aspectAnim.dispose();
     _zoomGlideAnim.dispose();
     _modeSwitchAnim.dispose();
+    _quickToolsDrawerAnim.dispose();
     _controller?.removeListener(_onCameraControllerChanged);
     _controller?.dispose();
     SettingsController.instance.removeListener(_onSettingsChanged);
@@ -1054,8 +1066,10 @@ class _CameraScreenState extends State<CameraScreen>
   // ===========================================================================
 
   void _closeQuickTools() {
-    if (_isQuickToolsOpen && mounted) {
+    if (!mounted) return;
+    if (_isQuickToolsOpen) {
       setState(() => _isQuickToolsOpen = false);
+      _quickToolsDrawerAnim.reverse();
     }
   }
 
@@ -1073,6 +1087,9 @@ class _CameraScreenState extends State<CameraScreen>
       if (_isQuickToolsOpen) {
         _isFilterBarOpen = false;
         _isZoomDialExpanded = false;
+        _quickToolsDrawerAnim.forward();
+      } else {
+        _quickToolsDrawerAnim.reverse();
       }
     });
   }
@@ -1085,6 +1102,7 @@ class _CameraScreenState extends State<CameraScreen>
       if (_isFilterBarOpen) {
         _isQuickToolsOpen = false;
         _isZoomDialExpanded = false;
+        _quickToolsDrawerAnim.reverse();
       }
     });
   }
@@ -1181,17 +1199,6 @@ class _CameraScreenState extends State<CameraScreen>
     _showMicroToast(seconds == 0 ? 'Hẹn giờ: Tắt' : 'Hẹn giờ: ${seconds}s');
   }
 
-  Future<void> _cycleTimerSeconds() async {
-    final current = SettingsController.instance.settings.timerSeconds;
-    final next = switch (current) {
-      0 => 3,
-      3 => 5,
-      5 => 10,
-      _ => 0,
-    };
-    await _setTimerSeconds(next);
-  }
-
   Future<void> _setIntervalSeconds(int seconds) async {
     if (_isRecordingVideo) return;
     if (_isIntervalRunning && seconds != SettingsController.instance.settings.intervalSeconds) {
@@ -1208,16 +1215,6 @@ class _CameraScreenState extends State<CameraScreen>
     HapticFeedback.selectionClick();
     await SettingsController.instance.updateSettings(gridType: type);
     _showMicroToast('Lưới: ${type.displayName}');
-  }
-
-  Future<void> _cycleGridType() async {
-    final current = SettingsController.instance.settings.gridType;
-    final next = switch (current) {
-      GridOverlayType.none => GridOverlayType.thirds,
-      GridOverlayType.thirds => GridOverlayType.crosshair,
-      GridOverlayType.crosshair => GridOverlayType.none,
-    };
-    await _setGridType(next);
   }
 
   Future<void> _setColorFilter(CameraFilterPreset preset) async {
@@ -1341,6 +1338,7 @@ class _CameraScreenState extends State<CameraScreen>
       _showFocusEvOverlay = false;
       _isAeAfLocked = false;
       _isQuickToolsOpen = false;
+      _quickToolsDrawerAnim.reverse();
     });
     _pendingLensSwitchZoom = null;
     if (_frontCameraIndex != null && _mainBackCameraIndex != null) {
@@ -2844,154 +2842,199 @@ class _CameraScreenState extends State<CameraScreen>
                 geo.anyOverT,
               )!;
 
-              return AnnotatedRegion<SystemUiOverlayStyle>(
-                value: overlayStyle,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // Layer 1: Unified studio/cinema canvas transitioning smoothly
-                    Positioned.fill(child: ColoredBox(color: backdropColor)),
+              final drawerW = geo.isLandscape
+                  ? (geo.screenW * 0.48).clamp(260.0, 360.0)
+                  : (geo.screenW * 0.75).clamp(236.0, 340.0);
 
-                    // Layer 2: Synchronized animated viewfinder
-                    Positioned.fromRect(
-                      rect: geo.vfRect,
-                      child: _buildViewfinderStage(
+              final Widget mainCameraCanvas = Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Layer 1: Unified studio/cinema canvas transitioning smoothly
+                  Positioned.fill(child: ColoredBox(color: backdropColor)),
+
+                  // Layer 2: Synchronized animated viewfinder
+                  Positioned.fromRect(
+                    rect: geo.vfRect,
+                    child: _buildViewfinderStage(
+                      colors: colors,
+                      settings: settings,
+                      geo: geo,
+                      quarterTurns: quarterTurns,
+                      iconTurns: iconTurns,
+                    ),
+                  ),
+
+                  // Layer 3: Portrait Top Bar & Bottom Deck OR Landscape Rails
+                  if (!geo.isLandscape) ...[
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: _buildTopBar(colors, settings, geo, iconTurns),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: _buildBottomControlDeck(
                         colors: colors,
-                        settings: settings,
                         geo: geo,
-                        quarterTurns: quarterTurns,
                         iconTurns: iconTurns,
                       ),
                     ),
-
-                    // Layer 3: Portrait Top Bar & Bottom Deck OR Landscape Rails
-                    if (!geo.isLandscape) ...[
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: _buildTopBar(colors, settings, geo, iconTurns),
-                      ),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: _buildBottomControlDeck(
-                          colors: colors,
-                          geo: geo,
-                          iconTurns: iconTurns,
-                        ),
-                      ),
-                    ] else ...[
-                      Positioned(
-                        top: 0,
-                        bottom: 0,
-                        left: 0,
-                        width: geo.leftChromeEnd,
-                        child: _buildLandscapeLeftRail(colors, settings, geo),
-                      ),
-                      Positioned(
-                        left: geo.leftChromeEnd,
-                        right: geo.rightRailTotalW,
-                        bottom: 0,
-                        height: geo.bottomDeckTotalH,
-                        child: _buildLandscapeBottomZoomBar(colors, geo),
-                      ),
-                      Positioned(
-                        top: 0,
-                        bottom: 0,
-                        right: 0,
-                        width: geo.rightRailTotalW,
-                        child: _buildLandscapeRightRail(colors, geo),
-                      ),
-                    ],
-
-                    // Layer 3.5: Rotating Curved Arc Zoom Ring overlay
+                  ] else ...[
                     Positioned(
-                      bottom: geo.isLandscape
-                          ? (geo.safeBottom + 4.0)
-                          : math.max(0.0, geo.bottomDeckTotalH - geo.zoomRowH),
-                      left: geo.isLandscape ? geo.leftChromeEnd : 0.0,
-                      right: geo.isLandscape ? geo.rightRailTotalW : 0.0,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 220),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (child, anim) => FadeTransition(
-                          opacity: anim,
-                          child: ScaleTransition(
-                            scale: Tween<double>(begin: 0.90, end: 1.0)
-                                .animate(anim),
-                            alignment: Alignment.bottomCenter,
-                            child: child,
-                          ),
-                        ),
-                        child: (_isZoomDialExpanded &&
-                                _canZoom &&
-                                !_isQuickToolsOpen)
-                            ? _buildExpandedArcZoomDial(colors, geo)
-                            : const SizedBox.shrink(),
-                      ),
-                    ),
-
-                    // Layer 4: Quick-tools / Filter dismiss scrim & overlays
-                    if (_isQuickToolsOpen || _isFilterBarOpen)
-                      Positioned.fill(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: () {
-                            _closeQuickTools();
-                            _closeFilterBar();
-                          },
-                          child: const SizedBox.expand(),
-                        ),
-                      ),
-                    Positioned(
-                      bottom: geo.isLandscape
-                          ? (geo.safeBottom + 48.0)
-                          : (geo.bottomDeckTotalH + 8.0),
-                      left: geo.isLandscape ? (geo.leftChromeEnd + 10.0) : 12.0,
-                      right:
-                          geo.isLandscape ? (geo.rightRailTotalW + 10.0) : 12.0,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 210),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (child, anim) => FadeTransition(
-                          opacity: anim,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0, 0.14),
-                              end: Offset.zero,
-                            ).animate(anim),
-                            child: child,
-                          ),
-                        ),
-                        child: (_isFilterBarOpen &&
-                                !_isRecordingVideo &&
-                                !_isQuickToolsOpen)
-                            ? _buildFilterPickerBar(settings)
-                            : const SizedBox.shrink(),
-                      ),
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      width: geo.leftChromeEnd,
+                      child: _buildLandscapeLeftRail(colors, settings, geo),
                     ),
                     Positioned(
-                      top: geo.isLandscape ? geo.safeTop + 4 : geo.topChromeEnd,
-                      left: geo.isLandscape ? geo.leftChromeEnd : 0,
-                      right: geo.isLandscape ? geo.rightRailTotalW : 0,
-                      child: _buildQuickToolsDrawer(
-                        colors,
-                        settings,
-                        vfSize: geo.vfRect.size,
-                        isLandscape: geo.isLandscape,
-                        maxHeight: geo.isLandscape
-                            ? math.max(120.0, geo.screenH - geo.safeTop - 52.0)
-                            : math.max(
-                                140.0,
-                                geo.bottomChromeStart - geo.topChromeEnd - 12.0,
-                              ),
-                      ),
+                      left: geo.leftChromeEnd,
+                      right: geo.rightRailTotalW,
+                      bottom: 0,
+                      height: geo.bottomDeckTotalH,
+                      child: _buildLandscapeBottomZoomBar(colors, geo),
+                    ),
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      width: geo.rightRailTotalW,
+                      child: _buildLandscapeRightRail(colors, geo),
                     ),
                   ],
+
+                  // Layer 3.5: Rotating Curved Arc Zoom Ring overlay
+                  Positioned(
+                    bottom: geo.isLandscape
+                        ? (geo.safeBottom + 4.0)
+                        : math.max(0.0, geo.bottomDeckTotalH - geo.zoomRowH),
+                    left: geo.isLandscape ? geo.leftChromeEnd : 0.0,
+                    right: geo.isLandscape ? geo.rightRailTotalW : 0.0,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.90, end: 1.0)
+                              .animate(anim),
+                          alignment: Alignment.bottomCenter,
+                          child: child,
+                        ),
+                      ),
+                      child: (_isZoomDialExpanded &&
+                              _canZoom &&
+                              !_isQuickToolsOpen)
+                          ? _buildExpandedArcZoomDial(colors, geo)
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+
+                  // Layer 4: Floating live Filter Bar dismiss scrim & strip
+                  if (_isFilterBarOpen)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: _closeFilterBar,
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  Positioned(
+                    bottom: geo.isLandscape
+                        ? (geo.safeBottom + 48.0)
+                        : (geo.bottomDeckTotalH + 8.0),
+                    left: geo.isLandscape ? (geo.leftChromeEnd + 10.0) : 12.0,
+                    right: geo.isLandscape ? (geo.rightRailTotalW + 10.0) : 12.0,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 210),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, 0.14),
+                            end: Offset.zero,
+                          ).animate(anim),
+                          child: child,
+                        ),
+                      ),
+                      child: (_isFilterBarOpen &&
+                              !_isRecordingVideo &&
+                              !_isQuickToolsOpen)
+                          ? _buildFilterPickerBar(settings)
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+                ],
+              );
+
+              return AnnotatedRegion<SystemUiOverlayStyle>(
+                value: overlayStyle,
+                child: AnimatedBuilder(
+                  animation: _quickToolsDrawerCurve,
+                  builder: (context, child) {
+                    final openT = _quickToolsDrawerCurve.value;
+                    final showDrawer = openT > 0.001 || _isQuickToolsOpen;
+                    return ClipRect(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Transform.translate(
+                            offset: Offset(drawerW * openT, 0),
+                            child: AbsorbPointer(
+                              absorbing: _isQuickToolsOpen,
+                              child: DecoratedBox(
+                                position: DecorationPosition.foreground,
+                                decoration: BoxDecoration(
+                                  color: openT > 0.01
+                                      ? Colors.black
+                                          .withValues(alpha: 0.36 * openT)
+                                      : Colors.transparent,
+                                ),
+                                child: child!,
+                              ),
+                            ),
+                          ),
+                          if (showDrawer) ...[
+                            Positioned(
+                              top: 0,
+                              bottom: 0,
+                              left: drawerW * openT,
+                              right: 0,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: _closeQuickTools,
+                                onHorizontalDragEnd: (d) {
+                                  if ((d.primaryVelocity ?? 0) < -180) {
+                                    _closeQuickTools();
+                                  }
+                                },
+                                child: const SizedBox.expand(),
+                              ),
+                            ),
+                            Positioned(
+                              top: 0,
+                              bottom: 0,
+                              left: -drawerW * (1.0 - openT),
+                              width: drawerW,
+                              child: _buildQuickToolsDrawer(
+                                colors,
+                                settings,
+                                geo: geo,
+                                drawerWidth: drawerW,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                  child: mainCameraCanvas,
                 ),
               );
             },
@@ -3038,6 +3081,19 @@ class _CameraScreenState extends State<CameraScreen>
 
     return [
       _buildTopIconSlot(
+        tooltip: 'Công cụ nhanh',
+        onTap: _isRecordingVideo ? null : _toggleQuickTools,
+        iconTurns: iconTurns,
+        enabled: !_isRecordingVideo,
+        slotSize: slotSize,
+        child: Icon(
+          Icons.tune_rounded,
+          key: const ValueKey('top_left_tools_btn'),
+          size: 21,
+          color: toolsActive ? activeInk : baseInk,
+        ),
+      ),
+      _buildTopIconSlot(
         tooltip: _isRecordingVideo ? 'Đèn trợ sáng' : 'Đèn Flash',
         onTap: _toggleFlash,
         iconTurns: iconTurns,
@@ -3070,22 +3126,6 @@ class _CameraScreenState extends State<CameraScreen>
                       ),
                     ),
                   )),
-      ),
-      _buildTopIconSlot(
-        tooltip: 'Tỷ lệ khung hình',
-        onTap: _isRecordingVideo ? null : _cycleAspectRatio,
-        iconTurns: iconTurns,
-        enabled: !_isRecordingVideo,
-        slotSize: slotSize,
-        child: Text(
-          ratioLabel,
-          style: TextStyle(
-            color: ratioActive ? activeInk : baseInk,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
       ),
       _buildTopIconSlot(
         tooltip: 'Bộ lọc màu',
@@ -3128,15 +3168,19 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       ),
       _buildTopIconSlot(
-        tooltip: 'Công cụ nhanh',
-        onTap: _isRecordingVideo ? null : _toggleQuickTools,
+        tooltip: 'Tỷ lệ khung hình',
+        onTap: _isRecordingVideo ? null : _cycleAspectRatio,
         iconTurns: iconTurns,
         enabled: !_isRecordingVideo,
         slotSize: slotSize,
-        child: Icon(
-          Icons.tune_rounded,
-          size: 21,
-          color: toolsActive ? activeInk : baseInk,
+        child: Text(
+          ratioLabel,
+          style: TextStyle(
+            color: ratioActive ? activeInk : baseInk,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ),
       _buildTopIconSlot(
@@ -3250,9 +3294,8 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildQuickToolsDrawer(
     FulookColors colors,
     SettingsModel settings, {
-    required Size vfSize,
-    required bool isLandscape,
-    required double maxHeight,
+    required _CameraGeometry geo,
+    required double drawerWidth,
   }) {
     final isTorchOn = _isRecordingVideo
         ? _isVideoTorchOn
@@ -3262,424 +3305,528 @@ class _CameraScreenState extends State<CameraScreen>
             (settings.showProject && settings.projectName.trim().isNotEmpty);
     final hasSavedPlaceActive =
         settings.useCustomAddress || settings.activeSavedPlaceId != null;
+    final modeSubtitle = switch (_cameraMode) {
+      CameraMode.photo =>
+        'Chụp ảnh · ${_currentZoomLevel.toStringAsFixed(1)}×',
+      CameraMode.video =>
+        'Quay video · ${SettingsController.instance.clampVideoQuality(settings.videoQuality).displayName}',
+      CameraMode.compare => 'Đối chiếu trước / sau',
+    };
 
-    return AnimatedSize(
-      duration: _drawerDur,
-      curve: _snapCurve,
-      alignment: Alignment.topCenter,
-      child: AnimatedOpacity(
-        opacity: _isQuickToolsOpen ? 1.0 : 0.0,
-        duration: _drawerDur,
-        curve: Curves.easeOut,
-        child: _isQuickToolsOpen
-            ? Padding(
-                padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
-                child: Material(
-                  color: colors.bgChrome.withValues(alpha: 0.97),
-                  elevation: 4,
-                  shadowColor: Colors.black.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(18),
-                  child: Container(
-                    constraints: BoxConstraints(maxHeight: maxHeight),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: colors.hairline, width: 1.0),
-                    ),
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _drawerSectionHeader(colors, 'CHỤP & QUAY'),
-                          const SizedBox(height: 8),
-                          _drawerRow(
-                            colors: colors,
-                            label: 'Hẹn giờ',
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (final s in const [0, 3, 5, 10])
-                                  _drawerChip(
-                                    colors: colors,
-                                    label: s == 0 ? 'Tắt' : '${s}s',
-                                    active: settings.timerSeconds == s,
-                                    onTap: () => _setTimerSeconds(s),
-                                  ),
-                              ],
+    return GestureDetector(
+      key: const ValueKey('left_push_drawer'),
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragEnd: (details) {
+        if ((details.primaryVelocity ?? 0) < -180) {
+          _closeQuickTools();
+        }
+      },
+      child: Material(
+        color: colors.bgChrome,
+        elevation: 12,
+        shadowColor: Colors.black.withValues(alpha: 0.45),
+        child: Container(
+          width: drawerWidth,
+          decoration: BoxDecoration(
+            border: Border(
+              right: BorderSide(color: colors.hairline, width: 1.0),
+            ),
+          ),
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: math.max(10.0, geo.safeTop + 6.0),
+              bottom: math.max(10.0, geo.safeBottom + 6.0),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 10, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Bảng điều khiển',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.ink,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.2,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          _drawerRow(
-                            colors: colors,
-                            label: 'Tự động',
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (final s in const [0, 3, 5, 10])
-                                  _drawerChip(
-                                    colors: colors,
-                                    label: s == 0 ? 'Tắt' : '${s}s',
-                                    active: settings.intervalSeconds == s,
-                                    onTap: () => _setIntervalSeconds(s),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          if (_cameraMode == CameraMode.video) ...[
-                            const SizedBox(height: 8),
-                            _drawerRow(
-                              colors: colors,
-                              label: 'Chất lượng Video',
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: [
-                                  for (final preset
-                                      in VideoQualityPreset.values) ...[
-                                    _drawerChip(
-                                      colors: colors,
-                                      label: preset.displayName,
-                                      active: settings.videoQuality == preset &&
-                                          SettingsController.instance
-                                              .isVideoQualitySupported(preset),
-                                      enabled: SettingsController.instance
-                                          .isVideoQualitySupported(preset),
-                                      onTap: () => _setVideoQuality(preset),
-                                    ),
-                                  ],
-                                ],
+                            const SizedBox(height: 2),
+                            Text(
+                              modeSubtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.ink2,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                           ],
-                          const SizedBox(height: 8),
-                          Wrap(
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Đóng công cụ',
+                        child: InkWell(
+                          onTap: _closeQuickTools,
+                          borderRadius: BorderRadius.circular(18),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: colors.bgControl,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.chevron_left_rounded,
+                              size: 20,
+                              color: colors.ink,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, thickness: 0.8, color: colors.hairline),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      drawerWidth < 260 ? 12 : 16,
+                      12,
+                      drawerWidth < 260 ? 12 : 16,
+                      14,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _drawerSectionHeader(colors, 'CHỤP & QUAY'),
+                        const SizedBox(height: 10),
+                        _drawerRow(
+                          colors: colors,
+                          label: 'Hẹn giờ',
+                          child: Wrap(
                             spacing: 6,
                             runSpacing: 6,
                             children: [
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.burst_mode_outlined,
-                                label: 'Chụp 3×',
-                                active: settings.burstMode,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  final next = !settings.burstMode;
-                                  SettingsController.instance.updateSettings(
-                                    burstMode: next,
-                                  );
-                                  _showMicroToast(
-                                    next ? 'Chụp 3×: Bật' : 'Chụp 3×: Tắt',
-                                  );
-                                },
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.touch_app_outlined,
-                                label: 'Chạm chụp',
-                                active: settings.touchToCapture,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  final next = !settings.touchToCapture;
-                                  SettingsController.instance.updateSettings(
-                                    touchToCapture: next,
-                                  );
-                                  _showMicroToast(
-                                    next ? 'Chạm chụp: Bật' : 'Chạm chụp: Tắt',
-                                  );
-                                },
-                              ),
+                              for (final s in const [0, 3, 5, 10])
+                                _drawerChip(
+                                  colors: colors,
+                                  label: s == 0 ? 'Tắt' : '${s}s',
+                                  active: settings.timerSeconds == s,
+                                  onTap: () => _setTimerSeconds(s),
+                                ),
                             ],
                           ),
-                          Divider(
-                            height: 16,
-                            thickness: 0.8,
-                            color: colors.hairline,
+                        ),
+                        const SizedBox(height: 10),
+                        _drawerRow(
+                          colors: colors,
+                          label: 'Tự động',
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final s in const [0, 3, 5, 10])
+                                _drawerChip(
+                                  colors: colors,
+                                  label: s == 0 ? 'Tắt' : '${s}s',
+                                  active: settings.intervalSeconds == s,
+                                  onTap: () => _setIntervalSeconds(s),
+                                ),
+                            ],
                           ),
-                          _drawerSectionHeader(colors, 'KHUNG HÌNH & ÁNH SÁNG'),
-                          const SizedBox(height: 8),
+                        ),
+                        if (_cameraMode == CameraMode.video) ...[
+                          const SizedBox(height: 10),
                           _drawerRow(
                             colors: colors,
-                            label: 'Tỷ lệ',
+                            label: 'Chất lượng Video',
                             child: Wrap(
                               spacing: 6,
                               runSpacing: 6,
                               children: [
-                                for (final r in CameraAspectRatio.values)
+                                for (final preset in VideoQualityPreset.values)
                                   _drawerChip(
                                     colors: colors,
-                                    label: r == CameraAspectRatio.ratioFull
-                                        ? 'Full'
-                                        : r.displayName,
-                                    active: settings.aspectRatio == r,
-                                    onTap: () => _setAspectRatio(r),
+                                    label: preset.displayName,
+                                    active: settings.videoQuality == preset &&
+                                        SettingsController.instance
+                                            .isVideoQualitySupported(preset),
+                                    enabled: SettingsController.instance
+                                        .isVideoQualitySupported(preset),
+                                    onTap: () => _setVideoQuality(preset),
                                   ),
                               ],
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          _drawerRow(
-                            colors: colors,
-                            label: 'Lưới',
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (final g in GridOverlayType.values)
-                                  _drawerChip(
-                                    colors: colors,
-                                    icon: g == GridOverlayType.thirds
-                                        ? Icons.grid_3x3_rounded
-                                        : (g == GridOverlayType.crosshair
-                                            ? Icons.center_focus_weak_rounded
-                                            : null),
-                                    label: g.displayName,
-                                    active: settings.gridType == g,
-                                    onTap: () => _setGridType(g),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          _drawerRow(
-                            colors: colors,
-                            label: 'Bộ lọc',
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  for (int i = 0;
-                                      i < CameraFilterPreset.values.length;
-                                      i++) ...[
-                                    if (i > 0) const SizedBox(width: 6),
-                                    _drawerChip(
-                                      colors: colors,
-                                      label: CameraFilterPreset
-                                          .values[i].displayName,
-                                      active: settings.colorFilter ==
-                                          CameraFilterPreset.values[i],
-                                      onTap: () => _setColorFilter(
-                                        CameraFilterPreset.values[i],
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              _drawerChip(
-                                colors: colors,
-                                icon: _isAeAfLocked
-                                    ? Icons.lock_rounded
-                                    : Icons.lock_open_rounded,
-                                label: 'Khóa AE/AF',
-                                active: _isAeAfLocked,
-                                onTap: () => _toggleQuickAeAfLock(
-                                  vfSize,
-                                  isLandscape,
-                                  closeQuickTools: false,
-                                ),
-                              ),
-                              if (_hasFlash)
-                                _drawerChip(
-                                  colors: colors,
-                                  icon: isTorchOn
-                                      ? Icons.flashlight_on_rounded
-                                      : Icons.flashlight_off_rounded,
-                                  label: 'Đèn pin',
-                                  active: isTorchOn,
-                                  onTap: _togglePreviewTorch,
-                                ),
-                              if (_isFrontCameraActive)
-                                _drawerChip(
-                                  colors: colors,
-                                  icon: Icons.wb_incandescent_outlined,
-                                  label: 'Đèn selfie',
-                                  active: _selfieFillLight,
-                                  onTap: _toggleSelfieFillLight,
-                                ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.straighten_rounded,
-                                label: 'Thước cân',
-                                active: settings.showLevel,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  SettingsController.instance.updateSettings(
-                                    showLevel: !settings.showLevel,
-                                  );
-                                },
-                              ),
-                            ],
-                          ),
-                          Divider(
-                            height: 16,
-                            thickness: 0.8,
-                            color: colors.hairline,
-                          ),
-                          _drawerSectionHeader(colors, 'TEM & THỰC ĐỊA'),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              _drawerChip(
-                                colors: colors,
-                                icon: settings.showWatermark
-                                    ? Icons.location_on_outlined
-                                    : Icons.location_off_outlined,
-                                label: 'Tem ảnh',
-                                active: settings.showWatermark,
-                                onTap: _toggleWatermark,
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.my_location_rounded,
-                                label: 'Tọa độ',
-                                active: settings.showCoordinates,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  final next = !settings.showCoordinates;
-                                  SettingsController.instance.updateSettings(
-                                    showCoordinates: next,
-                                  );
-                                  _showMicroToast(
-                                    next ? 'Tọa độ: Bật' : 'Tọa độ: Tắt',
-                                  );
-                                },
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.explore_outlined,
-                                label: 'La bàn nổi',
-                                active: settings.showCompassHud,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  final next = !settings.showCompassHud;
-                                  SettingsController.instance.updateSettings(
-                                    showCompassHud: next,
-                                  );
-                                  _showMicroToast(
-                                    next
-                                        ? 'La bàn nổi: Bật'
-                                        : 'La bàn nổi: Tắt',
-                                  );
-                                },
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.format_list_numbered_rounded,
-                                label: 'Đếm #001',
-                                active: settings.showCounter,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  final next = !settings.showCounter;
-                                  SettingsController.instance.updateSettings(
-                                    showCounter: next,
-                                  );
-                                  _showMicroToast(
-                                    next ? 'Đếm #001: Bật' : 'Đếm #001: Tắt',
-                                  );
-                                },
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.straighten_outlined,
-                                label: 'Đo mốc 0m',
-                                active: settings.showAnchorDistance,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  final next = !settings.showAnchorDistance;
-                                  SettingsController.instance.updateSettings(
-                                    showAnchorDistance: next,
-                                  );
-                                  _showMicroToast(
-                                    next
-                                        ? 'Đo mốc 0m: Bật'
-                                        : 'Đo mốc 0m: Tắt',
-                                  );
-                                },
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.pin_drop_outlined,
-                                label: 'Đặt mốc 0m',
-                                active:
-                                    LocationService.instance.hasDistanceAnchor,
-                                onTap: _handleSetDistanceAnchor,
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.edit_note_rounded,
-                                label: 'Ghi chú / Dự án',
-                                active: hasQuickNote,
-                                onTap: () {
-                                  _closeQuickTools();
-                                  _openQuickSurveyNoteSheet();
-                                },
-                              ),
-                              _drawerChip(
-                                colors: colors,
-                                icon: hasSavedPlaceActive
-                                    ? Icons.bookmark_rounded
-                                    : Icons.bookmark_border_rounded,
-                                label: 'Địa điểm',
-                                active: hasSavedPlaceActive,
-                                onTap: () {
-                                  _closeQuickTools();
-                                  _openSavedPlacesQuickPicker();
-                                },
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          _buildQuickScaleControl(colors, settings),
-                          const SizedBox(height: 10),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: GestureDetector(
-                              onTap: () {
-                                _closeQuickTools();
-                                _openStampStudio();
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: colors.bgControl,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: colors.hairline,
-                                    width: 1.0,
-                                  ),
-                                ),
-                                child: Text(
-                                  'Sửa mẫu tem →',
-                                  style: TextStyle(
-                                    color: colors.ink,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
                             ),
                           ),
                         ],
-                      ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.burst_mode_outlined,
+                              label: 'Chụp 3×',
+                              active: settings.burstMode,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = !settings.burstMode;
+                                SettingsController.instance.updateSettings(
+                                  burstMode: next,
+                                );
+                                _showMicroToast(
+                                  next ? 'Chụp 3×: Bật' : 'Chụp 3×: Tắt',
+                                );
+                              },
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.touch_app_outlined,
+                              label: 'Chạm chụp',
+                              active: settings.touchToCapture,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = !settings.touchToCapture;
+                                SettingsController.instance.updateSettings(
+                                  touchToCapture: next,
+                                );
+                                _showMicroToast(
+                                  next ? 'Chạm chụp: Bật' : 'Chạm chụp: Tắt',
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                        Divider(
+                          height: 22,
+                          thickness: 0.8,
+                          color: colors.hairline,
+                        ),
+                        _drawerSectionHeader(colors, 'KHUNG HÌNH & ÁNH SÁNG'),
+                        const SizedBox(height: 10),
+                        _drawerRow(
+                          colors: colors,
+                          label: 'Tỷ lệ',
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final r in CameraAspectRatio.values)
+                                _drawerChip(
+                                  colors: colors,
+                                  label: r == CameraAspectRatio.ratioFull
+                                      ? 'Full'
+                                      : r.displayName,
+                                  active: settings.aspectRatio == r,
+                                  onTap: () => _setAspectRatio(r),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _drawerRow(
+                          colors: colors,
+                          label: 'Lưới',
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final g in GridOverlayType.values)
+                                _drawerChip(
+                                  colors: colors,
+                                  icon: g == GridOverlayType.thirds
+                                      ? Icons.grid_3x3_rounded
+                                      : (g == GridOverlayType.crosshair
+                                          ? Icons.center_focus_weak_rounded
+                                          : null),
+                                  label: g.displayName,
+                                  active: settings.gridType == g,
+                                  onTap: () => _setGridType(g),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _drawerRow(
+                          colors: colors,
+                          label: 'Bộ lọc',
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final preset in CameraFilterPreset.values)
+                                _drawerChip(
+                                  colors: colors,
+                                  label: preset.displayName,
+                                  active: settings.colorFilter == preset,
+                                  onTap: () => _setColorFilter(preset),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _drawerChip(
+                              colors: colors,
+                              icon: _isAeAfLocked
+                                  ? Icons.lock_rounded
+                                  : Icons.lock_open_rounded,
+                              label: 'Khóa AE/AF',
+                              active: _isAeAfLocked,
+                              onTap: () => _toggleQuickAeAfLock(
+                                geo.vfRect.size,
+                                geo.isLandscape,
+                                closeQuickTools: false,
+                              ),
+                            ),
+                            if (_hasFlash)
+                              _drawerChip(
+                                colors: colors,
+                                icon: isTorchOn
+                                    ? Icons.flashlight_on_rounded
+                                    : Icons.flashlight_off_rounded,
+                                label: 'Đèn pin',
+                                active: isTorchOn,
+                                onTap: _togglePreviewTorch,
+                              ),
+                            if (_isFrontCameraActive)
+                              _drawerChip(
+                                colors: colors,
+                                icon: Icons.wb_incandescent_outlined,
+                                label: 'Đèn selfie',
+                                active: _selfieFillLight,
+                                onTap: _toggleSelfieFillLight,
+                              ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.straighten_rounded,
+                              label: 'Thước cân',
+                              active: settings.showLevel,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                SettingsController.instance.updateSettings(
+                                  showLevel: !settings.showLevel,
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                        Divider(
+                          height: 22,
+                          thickness: 0.8,
+                          color: colors.hairline,
+                        ),
+                        _drawerSectionHeader(colors, 'TEM & THỰC ĐỊA'),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _drawerChip(
+                              colors: colors,
+                              icon: settings.showWatermark
+                                  ? Icons.location_on_outlined
+                                  : Icons.location_off_outlined,
+                              label: 'Tem ảnh',
+                              active: settings.showWatermark,
+                              onTap: _toggleWatermark,
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.my_location_rounded,
+                              label: 'Tọa độ',
+                              active: settings.showCoordinates,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = !settings.showCoordinates;
+                                SettingsController.instance.updateSettings(
+                                  showCoordinates: next,
+                                );
+                                _showMicroToast(
+                                  next ? 'Tọa độ: Bật' : 'Tọa độ: Tắt',
+                                );
+                              },
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.explore_outlined,
+                              label: 'La bàn nổi',
+                              active: settings.showCompassHud,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = !settings.showCompassHud;
+                                SettingsController.instance.updateSettings(
+                                  showCompassHud: next,
+                                );
+                                _showMicroToast(
+                                  next
+                                      ? 'La bàn nổi: Bật'
+                                      : 'La bàn nổi: Tắt',
+                                );
+                              },
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.format_list_numbered_rounded,
+                              label: 'Đếm #001',
+                              active: settings.showCounter,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = !settings.showCounter;
+                                SettingsController.instance.updateSettings(
+                                  showCounter: next,
+                                );
+                                _showMicroToast(
+                                  next ? 'Đếm #001: Bật' : 'Đếm #001: Tắt',
+                                );
+                              },
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.straighten_outlined,
+                              label: 'Đo mốc 0m',
+                              active: settings.showAnchorDistance,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                final next = !settings.showAnchorDistance;
+                                SettingsController.instance.updateSettings(
+                                  showAnchorDistance: next,
+                                );
+                                _showMicroToast(
+                                  next
+                                      ? 'Đo mốc 0m: Bật'
+                                      : 'Đo mốc 0m: Tắt',
+                                );
+                              },
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.pin_drop_outlined,
+                              label: 'Đặt mốc 0m',
+                              active: LocationService.instance.hasDistanceAnchor,
+                              onTap: _handleSetDistanceAnchor,
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: Icons.edit_note_rounded,
+                              label: 'Ghi chú / Dự án',
+                              active: hasQuickNote,
+                              onTap: () {
+                                _closeQuickTools();
+                                _openQuickSurveyNoteSheet();
+                              },
+                            ),
+                            _drawerChip(
+                              colors: colors,
+                              icon: hasSavedPlaceActive
+                                  ? Icons.bookmark_rounded
+                                  : Icons.bookmark_border_rounded,
+                              label: 'Địa điểm',
+                              active: hasSavedPlaceActive,
+                              onTap: () {
+                                _closeQuickTools();
+                                _openSavedPlacesQuickPicker();
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        _buildQuickScaleControl(colors, settings),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  _closeQuickTools();
+                                  _openStampStudio();
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 9,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.bgControl,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: colors.hairline,
+                                      width: 1.0,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'Sửa mẫu tem →',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: colors.ink,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: () {
+                                  _closeQuickTools();
+                                  _openSettings();
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 9,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.bgControl,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: colors.hairline,
+                                      width: 1.0,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'Cài đặt →',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: colors.ink,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 ),
-              )
-            : const SizedBox.shrink(),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -3933,21 +4080,20 @@ class _CameraScreenState extends State<CameraScreen>
     required String label,
     required Widget child,
   }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(
-          width: 104,
-          child: Text(
-            label,
-            style: TextStyle(
-              color: colors.ink2,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
+        Text(
+          label,
+          style: TextStyle(
+            color: colors.ink2,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
           ),
         ),
-        Expanded(child: child),
+        const SizedBox(height: 6),
+        child,
       ],
     );
   }
@@ -3984,12 +4130,17 @@ class _CameraScreenState extends State<CameraScreen>
                 ),
                 const SizedBox(width: 5),
               ],
-              Text(
-                label,
-                style: TextStyle(
-                  color: isActive ? colors.onAccent : colors.ink,
-                  fontSize: 11.5,
-                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+              Flexible(
+                fit: FlexFit.loose,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isActive ? colors.onAccent : colors.ink,
+                    fontSize: 11.5,
+                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                  ),
                 ),
               ),
             ],
@@ -4045,14 +4196,6 @@ class _CameraScreenState extends State<CameraScreen>
                 settings.showCompassHud ? nextTopY : null;
             if (compassTopY != null) nextTopY += 34.0;
             final double toastTopY = nextTopY;
-            final railTop = safeTopInVf + (wmIsLeft && wmIsTop ? 88.0 : 48.0);
-            final railBottom =
-                geo.vfInsetBottom + (wmIsLeft && !wmIsTop ? 92.0 : 24.0);
-            final showPortraitLeftRail = !geo.isLandscape &&
-                !_isRecordingVideo &&
-                _countdownRemaining == 0 &&
-                !_isQuickToolsOpen &&
-                (vfSize.height - railTop - railBottom) >= 84.0;
 
             return Stack(
               fit: StackFit.expand,
@@ -4315,163 +4458,12 @@ class _CameraScreenState extends State<CameraScreen>
                           ),
                   ),
                 ),
-                if (showPortraitLeftRail)
-                  Positioned(
-                    left: math.max(8.0, geo.vfInsetLeft - 6.0),
-                    top: railTop,
-                    bottom: railBottom,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: _buildPortraitLeftRail(
-                          colors,
-                          settings,
-                          vfSize,
-                          geo.isLandscape,
-                        ),
-                      ),
-                    ),
-                  ),
                 if (_countdownRemaining > 0)
                   _buildCountdownOverlay(iconTurns),
               ],
             );
           },
         ),
-      ),
-    );
-  }
-
-  Widget _buildPortraitLeftRail(
-    FulookColors colors,
-    SettingsModel settings,
-    Size vfSize,
-    bool isLandscape,
-  ) {
-    final hasQuickNote =
-        (settings.showCustomNote && settings.customNote.trim().isNotEmpty) ||
-            (settings.showProject && settings.projectName.trim().isNotEmpty);
-    final gridIcon = switch (settings.gridType) {
-      GridOverlayType.thirds => Icons.grid_3x3_rounded,
-      GridOverlayType.crosshair => Icons.center_focus_weak_rounded,
-      GridOverlayType.none => Icons.grid_off_rounded,
-    };
-
-    Widget slot({
-      required String tooltip,
-      required bool active,
-      required VoidCallback onTap,
-      required Widget child,
-    }) {
-      return Tooltip(
-        message: tooltip,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: _snapDur,
-            curve: _snapCurve,
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: active ? Colors.white : Colors.transparent,
-              shape: BoxShape.circle,
-            ),
-            child: Center(
-              child: FittedBox(fit: BoxFit.scaleDown, child: child),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      key: const ValueKey('portrait_left_rail'),
-      width: 38.0,
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      decoration: BoxDecoration(
-        color: const Color(0x990F172A),
-        borderRadius: BorderRadius.circular(19),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.16),
-          width: 0.9,
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          slot(
-            tooltip: 'Khóa nhanh AE/AF',
-            active: _isAeAfLocked,
-            onTap: () => _toggleQuickAeAfLock(vfSize, isLandscape),
-            child: Icon(
-              _isAeAfLocked ? Icons.lock_rounded : Icons.lock_open_rounded,
-              size: 17,
-              color: _isAeAfLocked
-                  ? const Color(0xFF0F172A)
-                  : Colors.white.withValues(alpha: 0.92),
-            ),
-          ),
-          const SizedBox(height: 4),
-          slot(
-            tooltip: 'Lưới nhanh',
-            active: settings.gridType != GridOverlayType.none,
-            onTap: _cycleGridType,
-            child: Icon(
-              gridIcon,
-              size: 17,
-              color: settings.gridType != GridOverlayType.none
-                  ? const Color(0xFF0F172A)
-                  : Colors.white.withValues(alpha: 0.92),
-            ),
-          ),
-          const SizedBox(height: 4),
-          slot(
-            tooltip: 'Hẹn giờ nhanh',
-            active: settings.timerSeconds > 0,
-            onTap: _cycleTimerSeconds,
-            child: settings.timerSeconds > 0
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.timer_outlined,
-                        size: 14,
-                        color: Color(0xFF0F172A),
-                      ),
-                      Text(
-                        '${settings.timerSeconds}s',
-                        style: const TextStyle(
-                          color: Color(0xFF0F172A),
-                          fontSize: 8.5,
-                          height: 1.0,
-                          fontWeight: FontWeight.w800,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  )
-                : Icon(
-                    Icons.timer_off_outlined,
-                    size: 17,
-                    color: Colors.white.withValues(alpha: 0.92),
-                  ),
-          ),
-          const SizedBox(height: 4),
-          slot(
-            tooltip: 'Ghi chú nhanh',
-            active: hasQuickNote,
-            onTap: _openQuickSurveyNoteSheet,
-            child: Icon(
-              Icons.edit_note_rounded,
-              size: 18,
-              color: hasQuickNote
-                  ? const Color(0xFF0F172A)
-                  : Colors.white.withValues(alpha: 0.92),
-            ),
-          ),
-        ],
       ),
     );
   }

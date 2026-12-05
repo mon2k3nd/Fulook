@@ -1064,6 +1064,7 @@ void main() {
           final toolsBtn = find.byIcon(Icons.tune_rounded);
           expect(toolsBtn, findsOneWidget);
           await tester.tap(toolsBtn);
+          await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
 
           expect(find.text('Cỡ tem'), findsOneWidget);
@@ -1230,6 +1231,7 @@ void main() {
             );
 
             await tester.tap(find.byIcon(Icons.tune_rounded));
+            await tester.pump();
             await tester.pump(const Duration(milliseconds: 300));
 
             for (final header in const [
@@ -1647,6 +1649,7 @@ void main() {
             );
 
             await tester.tap(find.byIcon(Icons.tune_rounded));
+            await tester.pump();
             await tester.pump(const Duration(milliseconds: 300));
 
             expect(find.text('Bộ lọc'), findsOneWidget);
@@ -2292,6 +2295,7 @@ void main() {
           }
 
           await tester.tap(find.byIcon(Icons.tune_rounded));
+          await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
           expect(find.text('Tỷ lệ'), findsOneWidget);
           final chip169 = find.text('16:9');
@@ -2463,7 +2467,7 @@ void main() {
     );
 
     testWidgets(
-      'CameraScreen Portrait Left Rail 1-tap controls & Quick Survey Note sheet work across themes & 320x568/396x858 without overflow',
+      'CameraScreen moves tools button to header-left, removes floating left rail & opens 3/4 Left Push Drawer across themes & 320x568/396x858 without overflow',
       (tester) async {
         for (final themeMode in FulookThemeMode.values) {
           for (final vp in const [Size(320, 568), Size(396, 858)]) {
@@ -2480,74 +2484,81 @@ void main() {
               themeMode: themeMode,
             );
 
+            // Floating portrait left rail must be removed so viewfinder stays clean
             expect(
               find.byKey(const ValueKey('portrait_left_rail')),
-              findsOneWidget,
+              findsNothing,
             );
-            for (final tip in const [
-              'Khóa nhanh AE/AF',
-              'Lưới nhanh',
-              'Hẹn giờ nhanh',
-              'Ghi chú nhanh',
-            ]) {
-              expect(
-                find.byTooltip(tip),
-                findsOneWidget,
-                reason: '${themeMode.name} @ $vp missing $tip',
-              );
-            }
 
-            // 1. AE/AF lock toggle without touchToCapture side-effect
-            await tester.tap(find.byTooltip('Khóa nhanh AE/AF'));
+            // Tools button (previously 4th slot) sits far-left before center Filter button
+            final toolsBtn = find.byKey(const ValueKey('top_left_tools_btn'));
+            final filterBtn = find.byKey(const ValueKey('top_filter_btn'));
+            expect(toolsBtn, findsOneWidget);
+            expect(filterBtn, findsOneWidget);
+            expect(
+              tester.getCenter(toolsBtn).dx,
+              lessThan(tester.getCenter(filterBtn).dx),
+            );
+
+            // Open 3/4 Left Push Drawer
+            await tester.tap(toolsBtn);
             await tester.pump();
-            await tester.pump(const Duration(milliseconds: 200));
+            await tester.pump(const Duration(milliseconds: 300));
             expect(tester.takeException(), isNull);
-            expect(find.text('Khóa nét/sáng (AE/AF)'), findsWidgets);
-            await tester.tap(find.byTooltip('Khóa nhanh AE/AF'));
+
+            final drawer = find.byKey(const ValueKey('left_push_drawer'));
+            expect(drawer, findsOneWidget);
+            final drawerBox = tester.getRect(drawer);
+            expect(drawerBox.left, closeTo(0.0, 1.0));
+            expect(drawerBox.width, closeTo(vp.width * 0.75, 2.0));
+            expect(find.text('Bảng điều khiển'), findsOneWidget);
+
+            // Tap 'Khóa AE/AF' inside Left Push Drawer
+            final aeAfChip = find.text('Khóa AE/AF');
+            await tester.ensureVisible(aeAfChip);
             await tester.pump();
+            await tester.tap(aeAfChip);
+            await tester.pump(const Duration(milliseconds: 200));
+            expect(find.text('Khóa nét/sáng (AE/AF)'), findsWidgets);
+            await tester.tap(aeAfChip);
             await tester.pump(const Duration(milliseconds: 200));
             expect(find.text('Khóa nét/sáng (AE/AF)'), findsNothing);
 
-            // 2. Grid cycle: none -> thirds -> crosshair -> none
-            await tester.tap(find.byTooltip('Lưới nhanh'));
+            // Grid selection '3×3'
+            final grid3x3 = find.text('3×3');
+            await tester.ensureVisible(grid3x3);
+            await tester.pump();
+            await tester.tap(grid3x3);
             await tester.pump(const Duration(milliseconds: 180));
             expect(
               SettingsController.instance.settings.gridType,
               GridOverlayType.thirds,
             );
-            await tester.tap(find.byTooltip('Lưới nhanh'));
-            await tester.pump(const Duration(milliseconds: 180));
-            expect(
-              SettingsController.instance.settings.gridType,
-              GridOverlayType.crosshair,
-            );
-            await tester.tap(find.byTooltip('Lưới nhanh'));
-            await tester.pump(const Duration(milliseconds: 180));
-            expect(
-              SettingsController.instance.settings.gridType,
-              GridOverlayType.none,
-            );
 
-            // 3. Timer cycle: 0 -> 3 -> 5 -> 10 -> 0
-            for (final expected in const [3, 5, 10, 0]) {
-              await tester.tap(find.byTooltip('Hẹn giờ nhanh'));
-              await tester.pump(const Duration(milliseconds: 180));
-              expect(
-                SettingsController.instance.settings.timerSeconds,
-                expected,
-              );
-            }
+            // Tap pushed right 1/4 edge -> closes Left Push Drawer cleanly
+            await tester.tapAt(Offset(vp.width - 12.0, vp.height * 0.5));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 280));
+            expect(tester.takeException(), isNull);
+            expect(find.byKey(const ValueKey('left_push_drawer')), findsNothing);
           }
         }
 
-        // 4. Quick Survey Note sheet saves project & note cleanly without overflow
+        // Open Quick Survey Note sheet from 3/4 Left Push Drawer & save project + note
         _setViewport(tester, const Size(320, 568));
         await tester.runAsync(() => SettingsController.instance.resetToDefaults());
         await _pumpAndCheckNoOverflow(
           tester,
           CameraScreen(key: UniqueKey()),
         );
-        await tester.tap(find.byTooltip('Ghi chú nhanh'));
+        await tester.tap(find.byKey(const ValueKey('top_left_tools_btn')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final noteChip = find.text('Ghi chú / Dự án');
+        await tester.ensureVisible(noteChip);
+        await tester.pump();
+        await tester.tap(noteChip);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         expect(tester.takeException(), isNull);
@@ -2594,6 +2605,7 @@ void main() {
           await tester.tap(vp.width > vp.height ? find.text('VID') : find.text('VIDEO'));
           await tester.pump(const Duration(milliseconds: 220));
           await tester.tap(find.byIcon(Icons.tune_rounded));
+          await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
           expect(find.text('Chất lượng Video'), findsOneWidget);
           expect(find.text('4K'), findsOneWidget);
@@ -2776,6 +2788,7 @@ void main() {
           await tester.tap(vp.width > vp.height ? find.text('VID') : find.text('VIDEO'));
           await tester.pump(const Duration(milliseconds: 220));
           await tester.tap(find.byIcon(Icons.tune_rounded));
+          await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
           expect(tester.takeException(), isNull);
 
