@@ -2621,5 +2621,87 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'CameraScreen live mechanical compass HUD rotates smoothly across North (355° -> 5°) and toggles compact/expanded dial across 320x568 and 858x396 without overflow',
+      (tester) async {
+        for (final vp in const [Size(320, 568), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() async {
+            LocationService.instance.debugSetCompassHeading(null);
+            await SettingsController.instance.resetToDefaults();
+            await SettingsController.instance.updateSettings(
+              showCompassHud: true,
+              themeMode: vp.width > vp.height
+                  ? FulookThemeMode.dark
+                  : FulookThemeMode.soft,
+            );
+          });
+
+          await _pumpAndCheckNoOverflow(
+            tester,
+            CameraScreen(key: UniqueKey()),
+          );
+
+          expect(find.textContaining('🧭'), findsNothing);
+          expect(find.byKey(const ValueKey('compass_hud_compact')), findsOneWidget);
+          expect(find.text('--°'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('compass_hud_compact')),
+              matching: find.byType(CustomPaint),
+            ),
+            findsOneWidget,
+          );
+
+          // Live heading update to 263° W settles smoothly via SpringSimulation
+          LocationService.instance.debugSetCompassHeading(263.0);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 520));
+          expect(tester.takeException(), isNull);
+          expect(find.text('263°'), findsOneWidget);
+          expect(find.text('W'), findsOneWidget);
+
+          // Shortest-path angular unwrap crossing North (355° -> 5°) must NOT show S
+          LocationService.instance.debugSetCompassHeading(355.0);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 520));
+          expect(find.text('355°'), findsOneWidget);
+
+          LocationService.instance.debugSetCompassHeading(5.0);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 120));
+          expect(find.text('S'), findsNothing);
+          await tester.pump(const Duration(milliseconds: 450));
+          expect(tester.takeException(), isNull);
+          expect(find.text('5°'), findsOneWidget);
+          expect(find.text('N'), findsOneWidget);
+
+          // Tap compact pill -> opens full rotating 360° field compass bezel
+          await tester.tap(find.byKey(const ValueKey('compass_hud_compact')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 280));
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const ValueKey('compass_hud_expanded')), findsOneWidget);
+          expect(find.text('5° N · Bắc'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('compass_hud_expanded')),
+              matching: find.byType(CustomPaint),
+            ),
+            findsOneWidget,
+          );
+
+          // Tap expanded bezel -> collapses cleanly back to compact pill
+          await tester.tap(find.byKey(const ValueKey('compass_hud_expanded')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 280));
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const ValueKey('compass_hud_compact')), findsOneWidget);
+        }
+
+        LocationService.instance.debugSetCompassHeading(null);
+      },
+    );
   });
 }

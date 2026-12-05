@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
@@ -3988,8 +3989,13 @@ class _CameraScreenState extends State<CameraScreen>
                     right: (settings.showWatermark && wmIsTop && !wmIsLeft)
                         ? null
                         : safeSideRight,
-                    child: IgnorePointer(
-                      child: _buildCompassHudPill(colors),
+                    child: _buildCompassHudPill(
+                      colors,
+                      alignLeft: settings.showWatermark && wmIsTop && !wmIsLeft,
+                      maxExpandedHeight: math.max(
+                        96.0,
+                        vfSize.height - compassTopY - 24.0,
+                      ),
                     ),
                   ),
                 if (_microToastMessage != null)
@@ -4530,28 +4536,17 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       );
 
-  Widget _buildCompassHudPill(FulookColors colors) {
+  Widget _buildCompassHudPill(
+    FulookColors colors, {
+    bool alignLeft = false,
+    double maxExpandedHeight = 154.0,
+  }) {
     final raw =
         _compassHeading ?? LocationService.instance.effectiveHeading(_currentPosition);
-    final String label;
-    if (raw != null && raw.isFinite && raw >= 0) {
-      final deg = raw.round() % 360;
-      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-      final dir = dirs[((deg + 22.5) ~/ 45) % 8];
-      label = '🧭 $deg° $dir';
-    } else {
-      label = '🧭 --°';
-    }
-    return _hudPill(
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 11.5,
-          fontWeight: FontWeight.w700,
-          fontFeatures: [FontFeature.tabularFigures()],
-        ),
-      ),
+    return _LiveCompassHud(
+      headingDeg: raw,
+      alignLeft: alignLeft,
+      maxExpandedHeight: maxExpandedHeight,
     );
   }
 
@@ -7940,4 +7935,552 @@ class _QuickSurveyNoteSheetState extends State<_QuickSurveyNoteSheet> {
       ),
     );
   }
+}
+
+class _LiveCompassHud extends StatefulWidget {
+  final double? headingDeg;
+  final bool alignLeft;
+  final double maxExpandedHeight;
+
+  const _LiveCompassHud({
+    required this.headingDeg,
+    this.alignLeft = false,
+    this.maxExpandedHeight = 154.0,
+  });
+
+  @override
+  State<_LiveCompassHud> createState() => _LiveCompassHudState();
+}
+
+class _LiveCompassHudState extends State<_LiveCompassHud>
+    with SingleTickerProviderStateMixin {
+  static const SpringDescription _compassSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 185.0,
+    damping: 24.0,
+  );
+  static const List<String> _dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  static const Map<String, String> _dirVi = {
+    'N': 'Bắc',
+    'NE': 'Đông Bắc',
+    'E': 'Đông',
+    'SE': 'Đông Nam',
+    'S': 'Nam',
+    'SW': 'Tây Nam',
+    'W': 'Tây',
+    'NW': 'Tây Bắc',
+  };
+
+  late final AnimationController _dialCtrl;
+  bool _expanded = false;
+  bool _hasInitialized = false;
+  double _targetUnwrappedDeg = 0.0;
+  double? _manualPreviewDeg;
+
+  double? get _validWidgetHeading {
+    final raw = widget.headingDeg;
+    if (raw == null || !raw.isFinite || raw < 0) return null;
+    return ((raw % 360.0) + 360.0) % 360.0;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = _validWidgetHeading ?? 0.0;
+    _hasInitialized = _validWidgetHeading != null;
+    _targetUnwrappedDeg = initial;
+    _dialCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: initial,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveCompassHud oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextHeading = _validWidgetHeading;
+    if (nextHeading != null) {
+      _manualPreviewDeg = null;
+      _animateToHeading(nextHeading);
+    }
+  }
+
+  void _animateToHeading(double normalizedDeg) {
+    final double norm = ((normalizedDeg % 360.0) + 360.0) % 360.0;
+    if (!_hasInitialized) {
+      _hasInitialized = true;
+      _targetUnwrappedDeg = 0.0;
+    }
+    final double delta =
+        (((norm - _targetUnwrappedDeg) % 360.0) + 540.0) % 360.0 - 180.0;
+    if (delta.abs() < 0.02) return;
+    _targetUnwrappedDeg += delta;
+    final SpringSimulation sim = SpringSimulation(
+      _compassSpring,
+      _dialCtrl.value,
+      _targetUnwrappedDeg,
+      _dialCtrl.velocity,
+      tolerance: const Tolerance(distance: 0.04, velocity: 0.4),
+    );
+    _dialCtrl.animateWith(sim);
+  }
+
+  void _toggleExpanded() {
+    HapticFeedback.selectionClick();
+    setState(() => _expanded = !_expanded);
+  }
+
+  void _onDialDragUpdate(DragUpdateDetails details) {
+    if (_validWidgetHeading != null) return;
+    final double base = _manualPreviewDeg ?? _targetUnwrappedDeg;
+    final double next = (((base - details.delta.dx * 1.35) % 360.0) + 360.0) % 360.0;
+    setState(() => _manualPreviewDeg = next);
+    _animateToHeading(next);
+  }
+
+  @override
+  void dispose() {
+    _dialCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool hasSensor = _validWidgetHeading != null;
+    final bool hasValue = hasSensor || _manualPreviewDeg != null;
+    final double dialSize =
+        (widget.maxExpandedHeight - 32.0).clamp(72.0, 118.0);
+    final AlignmentGeometry alignment =
+        widget.alignLeft ? Alignment.topLeft : Alignment.topRight;
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      alignment: alignment,
+      child: AnimatedBuilder(
+        animation: _dialCtrl,
+        builder: (context, _) {
+          final double animDeg = _dialCtrl.value;
+          final int displayDeg =
+              (((animDeg.round() % 360) + 360) % 360);
+          final String dir = _dirs[((displayDeg + 22.5) ~/ 45) % 8];
+          final bool isNorth = dir == 'N';
+
+          if (!_expanded) {
+            return Semantics(
+              button: true,
+              label: hasValue ? 'La bàn $displayDeg độ $dir' : 'La bàn chờ cảm biến',
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const ValueKey('compass_hud_compact'),
+                  onTap: _toggleExpanded,
+                  borderRadius: BorderRadius.circular(18),
+                  child: Ink(
+                    padding: const EdgeInsets.fromLTRB(6, 4, 9, 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xCC0F172A),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CustomPaint(
+                            painter: _CompassDialPainter(
+                              unwrappedHeadingDeg: animDeg,
+                              hasHeading: hasValue,
+                              compact: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          hasValue ? '$displayDeg°' : '--°',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        if (hasValue) ...[
+                          const SizedBox(width: 3),
+                          Text(
+                            dir,
+                            style: TextStyle(
+                              color: isNorth
+                                  ? const Color(0xFFF87171)
+                                  : Colors.white.withValues(alpha: 0.78),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.open_in_full_rounded,
+                          size: 11,
+                          color: Colors.white.withValues(alpha: 0.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return Semantics(
+            button: true,
+            label: hasValue
+                ? 'La bàn mở rộng $displayDeg độ ${_dirVi[dir] ?? dir}'
+                : 'La bàn mở rộng chờ cảm biến',
+            child: GestureDetector(
+              key: const ValueKey('compass_hud_expanded'),
+              behavior: HitTestBehavior.opaque,
+              onTap: _toggleExpanded,
+              onHorizontalDragUpdate: _onDialDragUpdate,
+              child: Container(
+                width: dialSize + 18,
+                padding: const EdgeInsets.fromLTRB(9, 8, 9, 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xD90B1120),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.18),
+                    width: 1.0,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: dialSize,
+                      height: dialSize,
+                      child: CustomPaint(
+                        painter: _CompassDialPainter(
+                          unwrappedHeadingDeg: animDeg,
+                          hasHeading: hasValue,
+                          compact: false,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            hasValue
+                                ? '$displayDeg° $dir · ${_dirVi[dir] ?? dir}'
+                                : '--°',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.close_fullscreen_rounded,
+                          size: 11,
+                          color: Colors.white.withValues(alpha: 0.55),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _CompassDialPainter extends CustomPainter {
+  final double unwrappedHeadingDeg;
+  final bool hasHeading;
+  final bool compact;
+
+  const _CompassDialPainter({
+    required this.unwrappedHeadingDeg,
+    required this.hasHeading,
+    required this.compact,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double side = math.min(size.width, size.height);
+    if (side <= 6) return;
+    final Offset center = Offset(size.width / 2.0, size.height / 2.0);
+    final double r = side / 2.0;
+    final double dialRad = -unwrappedHeadingDeg * math.pi / 180.0;
+
+    // 1. Matte dark compass well & metallic outer rim
+    canvas.drawCircle(
+      center,
+      r - 0.5,
+      Paint()..color = const Color(0xFF0A0F1A),
+    );
+    canvas.drawCircle(
+      center,
+      r - 0.75,
+      Paint()
+        ..color = Colors.white.withValues(alpha: compact ? 0.28 : 0.24)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = compact ? 1.0 : 1.2,
+    );
+
+    if (compact) {
+      // Stationary 12-o'clock camera lubber notch
+      canvas.drawLine(
+        Offset(center.dx, center.dy - r + 1.0),
+        Offset(center.dx, center.dy - r + 3.6),
+        Paint()
+          ..color = Colors.white
+          ..strokeWidth = 1.5
+          ..strokeCap = StrokeCap.round,
+      );
+
+      // Rotating ring + precision crimson/white magnetic needle
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(dialRad);
+
+      final double rTick = r - 2.2;
+      for (int i = 0; i < 12; i++) {
+        final double a = i * (math.pi / 6.0);
+        final bool isCard = i % 3 == 0;
+        final bool isNorthTick = i == 0;
+        final double len = isCard ? 2.4 : 1.3;
+        final double sinA = math.sin(a);
+        final double cosA = math.cos(a);
+        canvas.drawLine(
+          Offset(rTick * sinA, -rTick * cosA),
+          Offset((rTick - len) * sinA, -(rTick - len) * cosA),
+          Paint()
+            ..color = isNorthTick
+                ? const Color(0xFFEF4444)
+                : Colors.white.withValues(alpha: isCard ? 0.85 : 0.35)
+            ..strokeWidth = isCard ? 1.2 : 0.8
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+
+      _drawDiamondNeedle(
+        canvas,
+        northLen: r * 0.62,
+        southLen: r * 0.56,
+        halfWidth: math.max(1.8, r * 0.21),
+        muted: !hasHeading,
+      );
+      canvas.restore();
+      return;
+    }
+
+    // Expanded liquid-card precision compass bezel
+    canvas.drawCircle(
+      center,
+      r - 12.5,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.1)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8,
+    );
+
+    // Subtle stationary optical crosshair inside bezel
+    final Paint crossPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.14)
+      ..strokeWidth = 0.8;
+    canvas.drawLine(
+      Offset(center.dx - r * 0.26, center.dy),
+      Offset(center.dx + r * 0.26, center.dy),
+      crossPaint,
+    );
+    canvas.drawLine(
+      Offset(center.dx, center.dy - r * 0.26),
+      Offset(center.dx, center.dy + r * 0.26),
+      crossPaint,
+    );
+
+    // Rotating 360-degree rose, ticks & cardinal letters
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(dialRad);
+
+    final double outerTickR = r - 3.0;
+    for (int deg = 0; deg < 360; deg += 5) {
+      final bool isMajor30 = deg % 30 == 0;
+      final bool isMed15 = deg % 15 == 0;
+      final bool isNorth = deg == 0;
+      final double len = isMajor30 ? 7.5 : (isMed15 ? 4.8 : 2.6);
+      final double a = deg * math.pi / 180.0;
+      final double sinA = math.sin(a);
+      final double cosA = math.cos(a);
+      canvas.drawLine(
+        Offset(outerTickR * sinA, -outerTickR * cosA),
+        Offset((outerTickR - len) * sinA, -(outerTickR - len) * cosA),
+        Paint()
+          ..color = isNorth
+              ? const Color(0xFFEF4444)
+              : Colors.white.withValues(
+                  alpha: isMajor30 ? 0.9 : (isMed15 ? 0.55 : 0.24),
+                )
+          ..strokeWidth = isMajor30 ? 1.4 : (isMed15 ? 1.0 : 0.75)
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // Cardinal + intercardinal letters along rotating compass rose
+    const cardinals = <(int, String, bool, bool)>[
+      (0, 'N', true, true),
+      (45, 'NE', false, false),
+      (90, 'E', true, false),
+      (135, 'SE', false, false),
+      (180, 'S', true, false),
+      (225, 'SW', false, false),
+      (270, 'W', true, false),
+      (315, 'NW', false, false),
+    ];
+    final double labelR = r - (r >= 48 ? 19.5 : 14.5);
+    for (final (deg, glyph, isMain, isNorth) in cardinals) {
+      final double a = deg * math.pi / 180.0;
+      final Offset pos = Offset(labelR * math.sin(a), -labelR * math.cos(a));
+      final TextPainter tp = TextPainter(
+        text: TextSpan(
+          text: glyph,
+          style: TextStyle(
+            color: isNorth
+                ? const Color(0xFFEF4444)
+                : Colors.white.withValues(alpha: isMain ? 0.94 : 0.48),
+            fontSize: isMain ? (r >= 48 ? 10.5 : 8.5) : (r >= 48 ? 7.2 : 6.0),
+            fontWeight: isMain ? FontWeight.w800 : FontWeight.w600,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+
+      canvas.save();
+      canvas.translate(pos.dx, pos.dy);
+      canvas.rotate(a);
+      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
+      canvas.restore();
+    }
+
+    _drawDiamondNeedle(
+      canvas,
+      northLen: r * 0.37,
+      southLen: r * 0.34,
+      halfWidth: math.max(3.0, r * 0.085),
+      muted: !hasHeading,
+    );
+    canvas.restore();
+
+    // Stationary 12-o'clock lubber triangle & forward bearing index line
+    final Path lubber = Path()
+      ..moveTo(center.dx, center.dy - r + 7.2)
+      ..lineTo(center.dx - 4.0, center.dy - r + 0.8)
+      ..lineTo(center.dx + 4.0, center.dy - r + 0.8)
+      ..close();
+    canvas.drawPath(
+      lubber,
+      Paint()..color = const Color(0xFFEF4444),
+    );
+    canvas.drawLine(
+      Offset(center.dx, center.dy - r + 7.2),
+      Offset(center.dx, center.dy - r + 13.0),
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.9)
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  void _drawDiamondNeedle(
+    Canvas canvas, {
+    required double northLen,
+    required double southLen,
+    required double halfWidth,
+    required bool muted,
+  }) {
+    final double alpha = muted ? 0.5 : 1.0;
+
+    // North spearhead (left light bevel + right deep crimson bevel)
+    final Path nLeft = Path()
+      ..moveTo(0, -northLen)
+      ..lineTo(-halfWidth, 0)
+      ..lineTo(0, 0)
+      ..close();
+    final Path nRight = Path()
+      ..moveTo(0, -northLen)
+      ..lineTo(halfWidth, 0)
+      ..lineTo(0, 0)
+      ..close();
+    canvas.drawPath(
+      nLeft,
+      Paint()..color = const Color(0xFFF87171).withValues(alpha: alpha),
+    );
+    canvas.drawPath(
+      nRight,
+      Paint()..color = const Color(0xFFDC2626).withValues(alpha: alpha),
+    );
+
+    // South counter-spearhead (left crisp silver + right slate bevel)
+    final Path sLeft = Path()
+      ..moveTo(0, southLen)
+      ..lineTo(-halfWidth, 0)
+      ..lineTo(0, 0)
+      ..close();
+    final Path sRight = Path()
+      ..moveTo(0, southLen)
+      ..lineTo(halfWidth, 0)
+      ..lineTo(0, 0)
+      ..close();
+    canvas.drawPath(
+      sLeft,
+      Paint()..color = const Color(0xFFF8FAFC).withValues(alpha: alpha * 0.95),
+    );
+    canvas.drawPath(
+      sRight,
+      Paint()..color = const Color(0xFF94A3B8).withValues(alpha: alpha * 0.92),
+    );
+
+    // Machined center pivot cap
+    canvas.drawCircle(
+      Offset.zero,
+      math.max(1.8, halfWidth * 0.62),
+      Paint()..color = const Color(0xFFF8FAFC).withValues(alpha: 0.95),
+    );
+    canvas.drawCircle(
+      Offset.zero,
+      math.max(0.8, halfWidth * 0.26),
+      Paint()..color = const Color(0xFF0F172A),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _CompassDialPainter old) =>
+      old.unwrappedHeadingDeg != unwrappedHeadingDeg ||
+      old.hasHeading != hasHeading ||
+      old.compact != compact;
 }
