@@ -930,7 +930,7 @@ void main() {
               CameraScreen(key: UniqueKey()),
             );
             final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
-            expect(scaffold.backgroundColor, const Color(0xFFEEF4F9));
+            expect(scaffold.backgroundColor, const Color(0xFFFFFFFF));
           }
         }
       },

@@ -33,7 +33,9 @@ void main() {
     final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
     final softColors = materialApp.theme?.extension<FulookColors>();
     expect(softColors, isNotNull);
-    expect(softColors!.bgChrome, const Color(0xFFEEF4F9));
+    expect(softColors!.bgChrome, const Color(0xFFFFFFFF));
+    expect(softColors.sky, Colors.white);
+    expect(softColors.shutterCore, Colors.white);
     expect(softColors.isDark, isFalse);
 
     // Live switch to Crisp White (#FFFFFF)
@@ -44,13 +46,14 @@ void main() {
     final whiteApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(whiteApp.theme?.extension<FulookColors>()?.bgChrome, const Color(0xFFFFFFFF));
 
-    // Live switch to Soft Dark (#0E141B)
+    // Live switch to Soft Dark (#0E141B) with crisp white accents
     await tester.runAsync(() => SettingsController.instance.updateSettings(
           themeMode: FulookThemeMode.dark,
         ));
     await tester.pump(const Duration(milliseconds: 100));
     final darkApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(darkApp.theme?.extension<FulookColors>()?.bgChrome, const Color(0xFF0E141B));
+    expect(darkApp.theme?.extension<FulookColors>()?.sky, Colors.white);
     expect(darkApp.theme?.extension<FulookColors>()?.isDark, isTrue);
   });
 }

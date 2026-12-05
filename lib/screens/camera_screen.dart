@@ -3960,12 +3960,12 @@ class _CameraScreenState extends State<CameraScreen>
     final snappedRoll = (isLevel && rawRoll.abs() < 0.35) ? 0.0 : rawRoll;
     final isNearLevel = snappedRoll.abs() <= 8.0;
     final barColor = isLevel
-        ? const Color(0xFF38BDF8)
+        ? Colors.white
         : (isNearLevel
             ? Colors.white.withValues(alpha: 0.90)
             : Colors.white.withValues(alpha: 0.50));
     final refColor = isLevel
-        ? const Color(0xFF38BDF8).withValues(alpha: 0.72)
+        ? Colors.white.withValues(alpha: 0.72)
         : Colors.white.withValues(alpha: 0.30);
 
     return Positioned(
@@ -4022,7 +4022,7 @@ class _CameraScreenState extends State<CameraScreen>
                                 degText,
                                 style: TextStyle(
                                   color: isLevel
-                                      ? const Color(0xFF38BDF8)
+                                      ? Colors.white
                                       : Colors.white.withValues(alpha: 0.88),
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w600,
@@ -4186,7 +4186,7 @@ class _CameraScreenState extends State<CameraScreen>
     final sunTop = (1.0 - normEv) * (sliderH - 22.0);
     final reticleColor = _isAeAfLocked
         ? const Color(0xFFFBBF24)
-        : colors.sky;
+        : Colors.white;
     final evAdjusted = _isDraggingEv || _evValue.abs() >= 0.05;
     final railOpacity = _isDraggingEv ? 1.0 : (evAdjusted ? 0.85 : 0.48);
 
@@ -5058,7 +5058,7 @@ class _CameraScreenState extends State<CameraScreen>
                       height: 19,
                       padding: const EdgeInsets.symmetric(horizontal: 5),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF0EA5E9),
+                        color: Color.lerp(colors.skyDeep, Colors.white, t),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: Color.lerp(
@@ -5072,12 +5072,14 @@ class _CameraScreenState extends State<CameraScreen>
                       child: Center(
                         child: Text(
                           _mediaCount > 99 ? '99+' : '$_mediaCount',
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: (t > 0.5 || colors.isDark)
+                                ? const Color(0xFF0E141B)
+                                : Colors.white,
                             fontSize: 9.5,
                             fontWeight: FontWeight.w700,
                             height: 1.0,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ),
@@ -5121,7 +5123,10 @@ class _CameraScreenState extends State<CameraScreen>
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            border: Border.all(color: const Color(0xFF38BDF8), width: 2.5),
+            border: Border.all(
+              color: Color.lerp(colors.ink, Colors.white, t)!,
+              width: 2.5,
+            ),
           ),
           child: Center(
             child: AnimatedContainer(
@@ -5133,10 +5138,10 @@ class _CameraScreenState extends State<CameraScreen>
                 color: isVideo
                     ? const Color(0xFFEF4444)
                     : (_isIntervalRunning
-                        ? colors.skyDeep
+                        ? Color.lerp(colors.skyDeep, Colors.white, t)
                         : Color.lerp(
                             colors.shutterCore,
-                            Colors.white.withValues(alpha: 0.92),
+                            Colors.white.withValues(alpha: 0.94),
                             t,
                           )),
                 borderRadius: BorderRadius.circular(
@@ -5568,7 +5573,7 @@ class _CameraScreenState extends State<CameraScreen>
                                 },
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: colors.skyDeep,
-                                  foregroundColor: Colors.white,
+                                  foregroundColor: colors.onAccent,
                                   padding:
                                       const EdgeInsets.symmetric(vertical: 14),
                                   shape: RoundedRectangleBorder(

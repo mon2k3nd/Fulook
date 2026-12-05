@@ -1837,7 +1837,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             Icon(
               Icons.place_rounded,
               size: 13,
-              color: active ? Colors.white : c.skyText,
+              color: active ? c.onAccent : c.skyText,
             ),
             const SizedBox(width: 4),
             ConstrainedBox(
@@ -1847,7 +1847,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: active ? Colors.white : c.ink,
+                  color: active ? c.onAccent : c.ink,
                   fontSize: 12,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                 ),
@@ -1862,7 +1862,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 child: Icon(
                   Icons.close_rounded,
                   size: 13,
-                  color: active ? Colors.white70 : c.muted,
+                  color: active ? c.onAccent.withValues(alpha: 0.72) : c.muted,
                 ),
               ),
             ),
@@ -2566,7 +2566,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           children: [
             _CornerIndicatorGlyph(
               position: position,
-              color: active ? Colors.white : c.ink2,
+              color: active ? c.onAccent : c.ink2,
             ),
             const SizedBox(width: 7),
             Flexible(
@@ -2575,7 +2575,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: active ? Colors.white : c.ink,
+                  color: active ? c.onAccent : c.ink,
                   fontSize: 13,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                 ),
@@ -2608,7 +2608,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         child: Text(
           '$percent%',
           style: TextStyle(
-            color: active ? Colors.white : c.ink,
+            color: active ? c.onAccent : c.ink,
             fontSize: 12.5,
             fontWeight: active ? FontWeight.w700 : FontWeight.w500,
           ),

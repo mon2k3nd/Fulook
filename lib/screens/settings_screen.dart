@@ -567,7 +567,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       (
         mode: FulookThemeMode.soft,
         label: 'Sáng dịu',
-        swatch: Color(0xFFEEF4F9),
+        swatch: Color(0xFFFAFAFA),
       ),
       (
         mode: FulookThemeMode.white,

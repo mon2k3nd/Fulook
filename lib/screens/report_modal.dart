@@ -455,7 +455,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: c.skyDeep,
-                  foregroundColor: Colors.white,
+                  foregroundColor: c.onAccent,
                   elevation: 0,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -676,7 +676,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                       color: const Color(0xFF0F172A),
                       child: const Icon(
                         Icons.play_circle_filled_rounded,
-                        color: Color(0xFF38BDF8),
+                        color: Colors.white,
                         size: 26,
                       ),
                     )

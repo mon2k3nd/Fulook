@@ -466,7 +466,7 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: const Color(0xFFE0F2FE),
+                color: const Color(0xFFF8FAFC),
                 fontSize: 10.5 * fs,
                 fontWeight: FontWeight.w600,
                 shadows: shadows,
@@ -482,7 +482,7 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: const Color(0xFFE0F2FE),
+                color: const Color(0xFFF8FAFC),
                 fontSize: 10.8 * fs,
                 fontFamily: isTelemetryStyle ? 'monospace' : null,
                 fontWeight: FontWeight.w600,
@@ -499,7 +499,7 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: const Color(0xFFE0F2FE),
+                color: const Color(0xFFF8FAFC),
                 fontSize: 11 * fs,
                 fontWeight: FontWeight.w600,
                 shadows: shadows,
@@ -515,7 +515,7 @@ class FulookWatermarkWidget extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: const Color(0xFF7DD3FC),
+                color: const Color(0xFFF8FAFC),
                 fontSize: 11.2 * fs,
                 fontStyle: FontStyle.italic,
                 fontWeight: FontWeight.w600,
@@ -562,7 +562,7 @@ class FulookWatermarkWidget extends StatelessWidget {
             errorBuilder: (_, _, _) => Icon(
               Icons.location_on_outlined,
               size: 14 * s,
-              color: const Color(0xFF7DD3FC),
+              color: Colors.white,
             ),
           ),
         ),
@@ -573,7 +573,7 @@ class FulookWatermarkWidget extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: const Color(0xFF7DD3FC),
+              color: Colors.white,
               fontSize: 11 * fs,
               fontWeight: FontWeight.w800,
               letterSpacing: 1.0 * fs,
@@ -713,7 +713,7 @@ class FulookWatermarkWidget extends StatelessWidget {
             gnssLine,
             textAlign: textAlign,
             style: TextStyle(
-              color: const Color(0xFF7DD3FC),
+              color: const Color(0xFFF8FAFC),
               fontSize: 10.5 * fs,
               fontWeight: FontWeight.w600,
               fontFamily: 'monospace',

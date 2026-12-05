@@ -61,62 +61,62 @@ class FulookColors extends ThemeExtension<FulookColors> {
     required this.isDark,
   });
 
-  /// Soft Daylight (default) — `#EEF4F9` unified calm daylight canvas.
+  /// Soft Daylight (default) — clean white monochrome canvas.
   static const FulookColors soft = FulookColors(
-    bgChrome: Color(0xFFEEF4F9),
-    bgElevated: Color(0xFFF4F8FC),
+    bgChrome: Color(0xFFFFFFFF),
+    bgElevated: Color(0xFFFAFAFA),
     bgCard: Color(0xFFFFFFFF),
-    bgControl: Color(0xFFE2ECF5),
-    sky: Color(0xFF38BDF8),
-    skyDeep: Color(0xFF0EA5E9),
-    skyText: Color(0xFF0284C7),
-    skyTint: Color(0xFFE0F2FE),
+    bgControl: Color(0xFFF3F4F6),
+    sky: Color(0xFFFFFFFF),
+    skyDeep: Color(0xFF18181B),
+    skyText: Color(0xFF18181B),
+    skyTint: Color(0xFFF4F4F5),
     ink: Color(0xFF0F172A),
     ink2: Color(0xFF475569),
     muted: Color(0xFF94A3B8),
-    hairline: Color(0x120F172A),
-    shutterCore: Color(0xFFE0F2FE),
-    shutterBorder: Color(0xFFBAE6FD),
-    dialFade: Color(0xFFEEF4F9),
+    hairline: Color(0x140F172A),
+    shutterCore: Color(0xFFFFFFFF),
+    shutterBorder: Color(0xFFD4D4D8),
+    dialFade: Color(0xFFFFFFFF),
     isDark: false,
   );
 
   /// Crisp White — `#FFFFFF` unified pure daylight canvas.
   static const FulookColors white = FulookColors(
     bgChrome: Color(0xFFFFFFFF),
-    bgElevated: Color(0xFFF8FAFC),
+    bgElevated: Color(0xFFFFFFFF),
     bgCard: Color(0xFFFFFFFF),
-    bgControl: Color(0xFFF1F5F9),
-    sky: Color(0xFF38BDF8),
-    skyDeep: Color(0xFF0EA5E9),
-    skyText: Color(0xFF0284C7),
-    skyTint: Color(0xFFE0F2FE),
+    bgControl: Color(0xFFF4F4F5),
+    sky: Color(0xFFFFFFFF),
+    skyDeep: Color(0xFF0F172A),
+    skyText: Color(0xFF0F172A),
+    skyTint: Color(0xFFF4F4F5),
     ink: Color(0xFF0F172A),
     ink2: Color(0xFF475569),
     muted: Color(0xFF94A3B8),
     hairline: Color(0x140F172A),
-    shutterCore: Color(0xFFE0F2FE),
-    shutterBorder: Color(0xFFBAE6FD),
+    shutterCore: Color(0xFFFFFFFF),
+    shutterBorder: Color(0xFFD4D4D8),
     dialFade: Color(0xFFFFFFFF),
     isDark: false,
   );
 
-  /// Soft Dark — `#0E141B` unified low-glare dark canvas.
+  /// Soft Dark — `#0E141B` unified low-glare dark canvas with crisp white accents.
   static const FulookColors dark = FulookColors(
     bgChrome: Color(0xFF0E141B),
     bgElevated: Color(0xFF131B25),
     bgCard: Color(0xFF1B2633),
     bgControl: Color(0xFF1E293B),
-    sky: Color(0xFF38BDF8),
-    skyDeep: Color(0xFF38BDF8),
-    skyText: Color(0xFF7DD3FC),
-    skyTint: Color(0x2938BDF8),
+    sky: Color(0xFFFFFFFF),
+    skyDeep: Color(0xFFFFFFFF),
+    skyText: Color(0xFFFFFFFF),
+    skyTint: Color(0x26FFFFFF),
     ink: Color(0xFFF1F5F9),
     ink2: Color(0xFF94A3B8),
     muted: Color(0xFF64748B),
     hairline: Color(0x14FFFFFF),
-    shutterCore: Color(0x3838BDF8),
-    shutterBorder: Color(0x7338BDF8),
+    shutterCore: Color(0xFFFFFFFF),
+    shutterBorder: Color(0x99FFFFFF),
     dialFade: Color(0xFF0E141B),
     isDark: true,
   );
@@ -134,6 +134,8 @@ class FulookColors extends ThemeExtension<FulookColors> {
   }
 
   /// Convenience semantic aliases derived from the core palette.
+  Color get onAccent =>
+      skyDeep.computeLuminance() > 0.6 ? bgChrome : Colors.white;
   Color get zoomActiveBg => skyTint;
   Color get emerald =>
       isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
@@ -428,7 +430,7 @@ class FulookIosSwitch extends StatelessWidget {
                 height: knobSize,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: Colors.white,
+                  color: (c.isDark && value) ? c.bgChrome : Colors.white,
                   boxShadow: [
                     BoxShadow(
                       color: Colors.black.withValues(alpha: 0.16),

@@ -1338,7 +1338,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
           label,
           maxLines: 1,
           style: TextStyle(
-            color: selected ? Colors.white : c.ink2,
+            color: selected ? c.onAccent : c.ink2,
             fontSize: 12,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
@@ -1516,9 +1516,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       : Colors.black.withValues(alpha: 0.48),
                 ),
                 child: isSelected
-                    ? const Icon(
+                    ? Icon(
                         Icons.check_rounded,
-                        color: Colors.white,
+                        color: c.onAccent,
                         size: 14,
                       )
                     : null,
@@ -1615,22 +1615,22 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         color: c.skyDeep,
                         borderRadius: BorderRadius.circular(20),
                       ),
-                      child: const FittedBox(
+                      child: FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
                               Icons.description_outlined,
-                              color: Colors.white,
+                              color: c.onAccent,
                               size: 15,
                             ),
-                            SizedBox(width: 5),
+                            const SizedBox(width: 5),
                             Text(
                               'Xuất PDF',
                               maxLines: 1,
                               style: TextStyle(
-                                color: Colors.white,
+                                color: c.onAccent,
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -2233,7 +2233,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: isSelected ? Colors.white : c.ink,
+                    color: isSelected ? c.onAccent : c.ink,
                     fontSize: 10,
                     fontWeight: FontWeight.w600,
                   ),
@@ -2284,8 +2284,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                 heightFactor: 1,
                                 child: Text(
                                   '$count',
-                                  style: const TextStyle(
-                                    color: Colors.white,
+                                  style: TextStyle(
+                                    color: c.onAccent,
                                     fontSize: 10,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -2434,7 +2434,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           color: const Color(0xFF0F172A),
                           child: const Icon(
                             Icons.play_circle_filled_rounded,
-                            color: Color(0xFF38BDF8),
+                            color: Colors.white,
                             size: 26,
                           ),
                         )
@@ -2498,7 +2498,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 onPressed: () => _openViewer(filtered, item.filteredIndex),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: c.skyDeep,
-                  foregroundColor: Colors.white,
+                  foregroundColor: c.onAccent,
                   elevation: 0,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -2613,7 +2613,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: c.skyDeep,
-                          foregroundColor: Colors.white,
+                          foregroundColor: c.onAccent,
                           elevation: 0,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 18,
@@ -2789,8 +2789,8 @@ class _CoordinateGridMapPainter extends CustomPainter {
 
     // Primary Lat/Lng graticule + coordinate labels
     final gridPaint = Paint()
-      ..color = (isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7))
-          .withValues(alpha: 0.16)
+      ..color = (isDark ? Colors.white : const Color(0xFF0F172A))
+          .withValues(alpha: 0.14)
       ..strokeWidth = 0.85;
 
     final labelStyle = TextStyle(
@@ -3000,7 +3000,7 @@ class _VideoGridCardState extends State<_VideoGridCard> {
                     durationLabel,
                     maxLines: 1,
                     style: const TextStyle(
-                      color: Color(0xFF7DD3FC),
+                      color: Colors.white,
                       fontSize: 9,
                       fontWeight: FontWeight.w700,
                       fontFamily: 'monospace',
@@ -4183,7 +4183,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                 onPressed: _isSavingNote ? null : _saveFieldNote,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: c.skyDeep,
-                  foregroundColor: Colors.white,
+                  foregroundColor: c.onAccent,
                   elevation: 0,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
@@ -4195,12 +4195,12 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                   ),
                 ),
                 child: _isSavingNote
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 15,
                         height: 15,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: Colors.white,
+                          color: c.onAccent,
                         ),
                       )
                     : const Text(

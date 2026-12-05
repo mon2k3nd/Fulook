@@ -1133,7 +1133,7 @@ class WatermarkService {
           if (showInspector) cleanInspector,
         ].join(' · '),
         TextStyle(
-          color: const Color(0xFFE0F2FE),
+          color: const Color(0xFFF8FAFC),
           fontSize: 10.5 * fs,
           fontWeight: FontWeight.w600,
           shadows: shadows,
@@ -1146,7 +1146,7 @@ class WatermarkService {
       addTextBlock(
         styleIndex == 2 ? 'NV: $cleanInspector' : 'Người chụp: $cleanInspector',
         TextStyle(
-          color: const Color(0xFFE0F2FE),
+          color: const Color(0xFFF8FAFC),
           fontSize: 10.8 * fs,
           fontFamily: styleIndex == 2 ? 'monospace' : null,
           fontWeight: FontWeight.w600,
@@ -1159,7 +1159,7 @@ class WatermarkService {
       addTextBlock(
         'Kiểm định: $cleanInspector',
         TextStyle(
-          color: const Color(0xFFE0F2FE),
+          color: const Color(0xFFF8FAFC),
           fontSize: 11.0 * fs,
           fontWeight: FontWeight.w600,
           shadows: shadows,
@@ -1173,7 +1173,7 @@ class WatermarkService {
       addTextBlock(
         styleIndex == 2 ? 'NOTE: $cleanNote' : '“$cleanNote”',
         TextStyle(
-          color: const Color(0xFF7DD3FC),
+          color: const Color(0xFFF8FAFC),
           fontSize: 11.2 * fs,
           fontStyle: FontStyle.italic,
           fontWeight: FontWeight.w600,

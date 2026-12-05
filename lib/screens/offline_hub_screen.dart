@@ -1139,7 +1139,7 @@ class _GnssSkyplotPainter extends CustomPainter {
     final discPaint = Paint()
       ..color = colors.isDark
           ? const Color(0xFF0E1621)
-          : const Color(0xFFF1F7FC);
+          : const Color(0xFFF4F4F5);
     canvas.drawCircle(center, outerRadius, discPaint);
 
     final ringPaint = Paint()
