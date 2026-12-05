@@ -89,7 +89,7 @@ void main() {
       expect(settings.stampBgOpacity, 0.28);
       expect(settings.accentBarColorValue, 0xFFFFFFFF);
       expect(settings.shadowStyle, WatermarkShadowStyle.soft);
-      expect(settings.showLevel, isTrue);
+      expect(settings.showLevel, isFalse);
       expect(settings.saveOriginal, isTrue);
       expect(settings.shutterSound, isTrue);
       expect(settings.offlineMode, isTrue);
@@ -339,7 +339,9 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('fulook_clean_stamp_v2_migrated'), isTrue);
       expect(prefs.getBool('fulook_white_accent_v3_migrated'), isTrue);
+      expect(prefs.getBool('fulook_clean_level_v4_migrated'), isTrue);
       expect(migrated.accentBarColorValue, 0xFFFFFFFF);
+      expect(migrated.showLevel, isFalse);
 
       // Re-enabling flags manually after v2 migration MUST persist across reloads
       await migrated

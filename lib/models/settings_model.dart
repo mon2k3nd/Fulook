@@ -341,7 +341,7 @@ class SettingsModel {
     this.stampBgOpacity = 0.28,
     this.accentBarColorValue = 0xFFFFFFFF,
     this.shadowStyle = WatermarkShadowStyle.soft,
-    this.showLevel = true,
+    this.showLevel = false,
     this.saveOriginal = true,
     this.shutterSound = true,
     this.offlineMode = true,
@@ -372,6 +372,7 @@ class SettingsModel {
   static const String _legacyDemoProjectTag = 'NT-CG26 • Nghiệm thu Cầu Giấy';
   static const String _keyCleanStampV2Migrated = 'fulook_clean_stamp_v2_migrated';
   static const String _keyWhiteAccentV3Migrated = 'fulook_white_accent_v3_migrated';
+  static const String _keyCleanLevelV4Migrated = 'fulook_clean_level_v4_migrated';
 
   static const String _keyShowWatermark = 'fulook_show_watermark';
   static const String _keyShowAppName = 'fulook_show_app_name';
@@ -711,7 +712,7 @@ class SettingsModel {
         (e) => e.name == map['shadowStyle'],
         orElse: () => WatermarkShadowStyle.soft,
       ),
-      showLevel: readBool('showLevel', true),
+      showLevel: readBool('showLevel', false),
       saveOriginal: readBool('saveOriginal', true),
       shutterSound: readBool('shutterSound', true),
       offlineMode: readBool('offlineMode', true),
@@ -876,6 +877,22 @@ class SettingsModel {
         migratedAccentBarColorValue = rawAccentBarColorValue;
       }
 
+      final isCleanLevelV4Migrated = readBool(_keyCleanLevelV4Migrated, false);
+      final bool migratedShowLevel;
+      if (!isCleanLevelV4Migrated) {
+        migratedShowLevel = false;
+        try {
+          await Future.wait([
+            prefs.setBool(_keyShowLevel, false),
+            prefs.setBool(_keyCleanLevelV4Migrated, true),
+          ]);
+        } catch (e) {
+          debugPrint('SettingsModel.load clean-level-v4 migration error: $e');
+        }
+      } else {
+        migratedShowLevel = readBool(_keyShowLevel, false);
+      }
+
       final rawGridTypeName = readString(_keyGridType, '');
       final GridOverlayType loadedGridType;
       if (rawGridTypeName.isNotEmpty &&
@@ -951,7 +968,7 @@ class SettingsModel {
           WatermarkShadowStyle.values,
           WatermarkShadowStyle.soft,
         ),
-        showLevel: readBool(_keyShowLevel, true),
+        showLevel: migratedShowLevel,
         saveOriginal: readBool(_keySaveOriginal, true),
         shutterSound: readBool(_keyShutterSound, true),
         offlineMode: readBool(_keyOfflineMode, true),

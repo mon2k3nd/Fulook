@@ -201,6 +201,11 @@ class _CameraScreenState extends State<CameraScreen>
     vsync: this,
     duration: const Duration(milliseconds: 240),
   );
+  late final AnimationController _modeSwitchAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    value: 1.0,
+  );
   _CameraGeometry? _aspectFromGeo;
   _CameraGeometry? _aspectTargetGeo;
   CameraAspectRatio? _lastAspectRatio;
@@ -237,6 +242,11 @@ class _CameraScreenState extends State<CameraScreen>
   int _lastVernierTickIndex = -1;
   DateTime _lastTickAudioTime = DateTime.fromMillisecondsSinceEpoch(0);
   int _activeGesturePointers = 0;
+  int _viewfinderSwipeAxis = 0; // 0 = undecided, 1 = vertical EV, 2 = horizontal mode
+  double _viewfinderSwipeDx = 0.0;
+  double _viewfinderSwipeDy = 0.0;
+  bool _viewfinderModeSwiped = false;
+  double _modeBarDragDx = 0.0;
   int _countdownRemaining = 0;
 
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -864,6 +874,7 @@ class _CameraScreenState extends State<CameraScreen>
     _toastAnim.dispose();
     _aspectAnim.dispose();
     _zoomGlideAnim.dispose();
+    _modeSwitchAnim.dispose();
     _controller?.removeListener(_onCameraControllerChanged);
     _controller?.dispose();
     SettingsController.instance.removeListener(_onSettingsChanged);
@@ -1316,7 +1327,8 @@ class _CameraScreenState extends State<CameraScreen>
         nextEv != maxEv) {
       return;
     }
-    if ((_evValue * 10).round() != (nextEv * 10).round()) {
+    if ((_evValue * 10).round() != (nextEv * 10).round() ||
+        (_evValue * nextEv <= 0.0 && _evValue != 0.0)) {
       HapticFeedback.selectionClick();
     }
     setState(() {
@@ -1543,6 +1555,10 @@ class _CameraScreenState extends State<CameraScreen>
     _zoomGlideAnim.stop();
     _activeGesturePointers = details.pointerCount;
     _pinchOccurredInGesture = details.pointerCount >= 2;
+    _viewfinderSwipeAxis = 0;
+    _viewfinderSwipeDx = 0.0;
+    _viewfinderSwipeDy = 0.0;
+    _viewfinderModeSwiped = false;
     _baseScale = _currentZoomLevel;
     _pinchStartScale = 1.0;
     if (details.pointerCount >= 2) {
@@ -1577,23 +1593,53 @@ class _CameraScreenState extends State<CameraScreen>
       return;
     }
     _activeGesturePointers = details.pointerCount;
-    if (!_pinchOccurredInGesture &&
+    if (_pinchOccurredInGesture || details.pointerCount != 1) return;
+
+    _viewfinderSwipeDx += details.focalPointDelta.dx;
+    _viewfinderSwipeDy += details.focalPointDelta.dy;
+
+    if (_viewfinderSwipeAxis == 0) {
+      if (_viewfinderSwipeDy.abs() > 8.0 &&
+          _viewfinderSwipeDy.abs() > _viewfinderSwipeDx.abs() * 1.15 &&
+          _showFocusEvOverlay &&
+          _supportsExposureOffset) {
+        _viewfinderSwipeAxis = 1;
+      } else if (_viewfinderSwipeDx.abs() > 14.0 &&
+          _viewfinderSwipeDx.abs() > _viewfinderSwipeDy.abs() * 1.25 &&
+          !_isRecordingVideo &&
+          !_isCapturing &&
+          !_isBurstRunning) {
+        _viewfinderSwipeAxis = 2;
+      }
+    }
+
+    if (_viewfinderSwipeAxis == 1 &&
         _showFocusEvOverlay &&
         _supportsExposureOffset &&
-        details.pointerCount == 1 &&
-        details.focalPointDelta.dy.abs() > 0.25) {
+        details.focalPointDelta.dy.abs() > 0.2) {
       if (!_isDraggingEv) {
         _focusHideTimer?.cancel();
         setState(() => _isDraggingEv = true);
       }
       _updateEvByDelta(details.focalPointDelta.dy);
+    } else if (_viewfinderSwipeAxis == 2 && !_viewfinderModeSwiped) {
+      if (_viewfinderSwipeDx.abs() >= 44.0) {
+        _viewfinderModeSwiped = true;
+        unawaited(_stepCameraMode(_viewfinderSwipeDx < 0 ? 1 : -1));
+      }
     }
   }
 
   void _handleViewfinderScaleEnd(ScaleEndDetails details) {
     final hadPinch = _pinchOccurredInGesture || _isPinchZooming;
+    final swipeAxis = _viewfinderSwipeAxis;
+    final modeSwiped = _viewfinderModeSwiped;
     _pinchOccurredInGesture = false;
     _activeGesturePointers = 0;
+    _viewfinderSwipeAxis = 0;
+    _viewfinderSwipeDx = 0.0;
+    _viewfinderSwipeDy = 0.0;
+    _viewfinderModeSwiped = false;
     if (_isPinchZooming && mounted) {
       setState(() => _isPinchZooming = false);
     }
@@ -1604,6 +1650,31 @@ class _CameraScreenState extends State<CameraScreen>
       setState(() => _isDraggingEv = false);
       _scheduleFocusAutoHide();
     }
+    if (!hadPinch &&
+        !modeSwiped &&
+        swipeAxis != 1 &&
+        !_isRecordingVideo &&
+        !_isCapturing &&
+        !_isBurstRunning) {
+      final vx = details.velocity.pixelsPerSecond.dx;
+      final vy = details.velocity.pixelsPerSecond.dy;
+      if (vx.abs() >= 380.0 && vx.abs() > vy.abs() * 1.5) {
+        unawaited(_stepCameraMode(vx < 0 ? 1 : -1));
+      }
+    }
+  }
+
+  Future<void> _stepCameraMode(int delta) async {
+    const order = <CameraMode>[
+      CameraMode.photo,
+      CameraMode.video,
+      CameraMode.compare,
+    ];
+    final idx = order.indexOf(_cameraMode);
+    if (idx < 0) return;
+    final nextIdx = (idx + delta).clamp(0, order.length - 1);
+    if (nextIdx == idx) return;
+    await _switchCameraMode(order[nextIdx]);
   }
 
   void _handleZoomDialDragStart(DragStartDetails details) {
@@ -1659,6 +1730,7 @@ class _CameraScreenState extends State<CameraScreen>
       _cameraMode = mode;
       _ghostEnabled = mode == CameraMode.compare;
     });
+    _modeSwitchAnim.forward(from: 0.0);
     if (mode == CameraMode.compare) {
       _showMicroToast((_ghostPhotoPath == null && _latestPhotoOnlyPath == null)
           ? 'Chụp 1 ảnh hoặc chọn từ Thư viện'
@@ -3802,7 +3874,8 @@ class _CameraScreenState extends State<CameraScreen>
     bool isLandscape,
   ) {
     if (_isDemoMode) {
-      return ClipRect(
+      final evGain = (1.0 + _evValue * 0.22).clamp(0.55, 1.55);
+      Widget demoFeed = ClipRect(
         child: ColoredBox(
           color: const Color(0xFF141C24),
           child: Transform.scale(
@@ -3830,6 +3903,25 @@ class _CameraScreenState extends State<CameraScreen>
             ),
           ),
         ),
+      );
+      if ((evGain - 1.0).abs() > 0.02) {
+        demoFeed = ColorFiltered(
+          colorFilter: ColorFilter.matrix([
+            evGain, 0, 0, 0, 0,
+            0, evGain, 0, 0, 0,
+            0, 0, evGain, 0, 0,
+            0, 0, 0, 1, 0,
+          ]),
+          child: demoFeed,
+        );
+      }
+      return AnimatedBuilder(
+        animation: _modeSwitchAnim,
+        builder: (_, child) {
+          final m = Curves.easeOutCubic.transform(_modeSwitchAnim.value);
+          return Opacity(opacity: 0.84 + 0.16 * m, child: child);
+        },
+        child: demoFeed,
       );
     }
     if (!_isCameraInitialized || _controller == null) {
@@ -3872,7 +3964,14 @@ class _CameraScreenState extends State<CameraScreen>
         child: preview,
       );
     }
-    return preview;
+    return AnimatedBuilder(
+      animation: _modeSwitchAnim,
+      builder: (_, child) {
+        final m = Curves.easeOutCubic.transform(_modeSwitchAnim.value);
+        return Opacity(opacity: 0.84 + 0.16 * m, child: child);
+      },
+      child: preview,
+    );
   }
 
   Widget _buildGhostOverlayImage(
@@ -4423,7 +4522,7 @@ class _CameraScreenState extends State<CameraScreen>
               top: sliderTop,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: evAdjusted ? _resetEvToZero : () {},
+                onTap: evAdjusted ? _resetEvToZero : null,
                 onVerticalDragStart: (_) {
                   _focusHideTimer?.cancel();
                   _focusFadeAnim.forward();
@@ -4444,51 +4543,82 @@ class _CameraScreenState extends State<CameraScreen>
                     AnimatedOpacity(
                       opacity: railOpacity,
                       duration: const Duration(milliseconds: 140),
-                      child: SizedBox(
-                        width: sliderW,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        curve: Curves.easeOutCubic,
+                        width: 26,
                         height: sliderH,
+                        decoration: BoxDecoration(
+                          color: (evAdjusted || _isDraggingEv)
+                              ? Colors.black.withValues(alpha: 0.34)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(13),
+                          border: (evAdjusted || _isDraggingEv)
+                              ? Border.all(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                  width: 0.8,
+                                )
+                              : null,
+                        ),
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
                             Container(
                               width: 1.5,
-                              height: sliderH - 14,
+                              height: sliderH - 18,
                               decoration: BoxDecoration(
                                 gradient: LinearGradient(
                                   begin: Alignment.topCenter,
                                   end: Alignment.bottomCenter,
                                   colors: [
                                     Colors.white.withValues(alpha: 0.0),
-                                    Colors.white.withValues(alpha: 0.55),
-                                    Colors.white.withValues(alpha: 0.55),
+                                    Colors.white.withValues(alpha: 0.50),
+                                    Colors.white.withValues(alpha: 0.50),
                                     Colors.white.withValues(alpha: 0.0),
                                   ],
-                                  stops: const [0.0, 0.16, 0.84, 1.0],
+                                  stops: const [0.0, 0.14, 0.86, 1.0],
                                 ),
                                 borderRadius: BorderRadius.circular(1),
                               ),
                             ),
+                            // Zero-EV center tick & subtle +/- end ticks
                             Container(
-                              width: 5,
-                              height: 1,
-                              color: Colors.white.withValues(alpha: 0.45),
+                              width: 6,
+                              height: 1.2,
+                              color: Colors.white.withValues(alpha: 0.55),
+                            ),
+                            Positioned(
+                              top: 10,
+                              child: Container(
+                                width: 4,
+                                height: 1,
+                                color: Colors.white.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            Positioned(
+                              bottom: 10,
+                              child: Container(
+                                width: 4,
+                                height: 1,
+                                color: Colors.white.withValues(alpha: 0.35),
+                              ),
                             ),
                             if (evAdjusted)
                               Positioned(
                                 top: math.min(sliderH / 2, sunTop + 11),
                                 height: ((sliderH / 2) - (sunTop + 11)).abs(),
                                 child: Container(
-                                  width: 2.0,
+                                  width: 2.2,
                                   decoration: BoxDecoration(
                                     color: reticleColor,
-                                    borderRadius: BorderRadius.circular(1.0),
+                                    borderRadius: BorderRadius.circular(1.1),
                                   ),
                                 ),
                               ),
                             Positioned(
                               top: sunTop,
                               child: AnimatedScale(
-                                scale: _isDraggingEv ? 1.24 : 1.0,
+                                scale: _isDraggingEv ? 1.22 : 1.0,
                                 duration: const Duration(milliseconds: 110),
                                 curve: Curves.easeOutCubic,
                                 child: SizedBox(
@@ -4501,7 +4631,7 @@ class _CameraScreenState extends State<CameraScreen>
                                       color: reticleColor,
                                       shadows: const [
                                         Shadow(
-                                          color: Color(0xB8000000),
+                                          color: Color(0xCC000000),
                                           blurRadius: 6,
                                         ),
                                       ],
@@ -4522,14 +4652,18 @@ class _CameraScreenState extends State<CameraScreen>
                         duration: const Duration(milliseconds: 140),
                         curve: Curves.easeOutCubic,
                         child: Container(
-                          margin: const EdgeInsets.only(top: 3),
+                          margin: const EdgeInsets.only(top: 4),
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
+                            horizontal: 7,
+                            vertical: 2.5,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0x880F172A),
-                            borderRadius: BorderRadius.circular(8),
+                            color: Colors.black.withValues(alpha: 0.56),
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                              color: reticleColor.withValues(alpha: 0.28),
+                              width: 0.8,
+                            ),
                           ),
                           child: Text(
                             '${_evValue >= 0 ? '+' : ''}${_evValue.toStringAsFixed(1)} EV',
@@ -5069,73 +5203,122 @@ class _CameraScreenState extends State<CameraScreen>
       (CameraMode.video, 'VIDEO'),
       (CameraMode.compare, 'TRƯỚC-SAU'),
     ];
-    final activeIndex = tabs.indexWhere((t) => t.$1 == _cameraMode);
+    final activeIndex = tabs.indexWhere((tab) => tab.$1 == _cameraMode);
+    const double trackW = 264.0;
+    const double itemW = trackW / 3.0;
+    final capsuleH = math.min(28.0, math.max(24.0, height - 2.0));
+    final capsuleBg = Color.lerp(
+      colors.bgControl.withValues(alpha: 0.72),
+      Colors.black.withValues(alpha: 0.34),
+      t,
+    )!;
+    final capsuleBorder = Color.lerp(
+      colors.hairline,
+      Colors.white.withValues(alpha: 0.14),
+      t,
+    )!;
+    final pillColor = Color.lerp(
+      colors.isDark ? Colors.white : colors.ink,
+      Colors.white,
+      t,
+    )!;
+    final activeInk =
+        (t > 0.45 || colors.isDark) ? const Color(0xFF0F172A) : Colors.white;
 
     return SizedBox(
       height: height,
-      child: Center(
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: AnimatedOpacity(
-            opacity: _isRecordingVideo ? 0.45 : 1.0,
-            duration: _snapDur,
-            child: SizedBox(
-              width: 264,
-              height: height,
-              child: Stack(
-                children: [
-                  Row(
-                    children: List.generate(tabs.length, (i) {
-                      final (mode, label) = tabs[i];
-                      final selected = i == activeIndex;
-                      final textColor = selected
-                          ? Color.lerp(colors.ink, Colors.white, t)!
-                          : Color.lerp(
-                              colors.muted,
-                              Colors.white.withValues(alpha: 0.65),
-                              t,
-                            )!;
-                      return Expanded(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: _isRecordingVideo
-                              ? null
-                              : () => _switchCameraMode(mode),
-                          child: Align(
-                            alignment: const Alignment(0, -0.35),
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              style: TextStyle(
-                                color: textColor,
-                                fontSize: 11.5,
-                                fontWeight: selected
-                                    ? FontWeight.w700
-                                    : FontWeight.w600,
-                                letterSpacing: 1.0,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: (_) => _modeBarDragDx = 0.0,
+        onHorizontalDragUpdate: (d) => _modeBarDragDx += d.delta.dx,
+        onHorizontalDragEnd: (d) {
+          if (_isRecordingVideo || _isCapturing || _isBurstRunning) return;
+          final vx = d.velocity.pixelsPerSecond.dx;
+          if (_modeBarDragDx.abs() >= 22.0) {
+            unawaited(_stepCameraMode(_modeBarDragDx < 0 ? 1 : -1));
+          } else if (vx.abs() >= 260.0) {
+            unawaited(_stepCameraMode(vx < 0 ? 1 : -1));
+          }
+          _modeBarDragDx = 0.0;
+        },
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: AnimatedOpacity(
+              opacity: _isRecordingVideo ? 0.45 : 1.0,
+              duration: _snapDur,
+              child: Container(
+                padding: const EdgeInsets.all(2.5),
+                decoration: BoxDecoration(
+                  color: capsuleBg,
+                  borderRadius: BorderRadius.circular((capsuleH + 4) / 2),
+                  border: Border.all(color: capsuleBorder, width: 0.9),
+                ),
+                child: SizedBox(
+                  width: trackW,
+                  height: capsuleH - 4.0,
+                  child: Stack(
+                    children: [
+                      AnimatedPositioned(
+                        duration: const Duration(milliseconds: 240),
+                        curve: Curves.easeOutCubic,
+                        left: activeIndex * itemW,
+                        top: 0,
+                        bottom: 0,
+                        width: itemW,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: pillColor,
+                            borderRadius:
+                                BorderRadius.circular((capsuleH - 4.0) / 2),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.14),
+                                blurRadius: 4,
+                                offset: const Offset(0, 1),
                               ),
-                            ),
+                            ],
                           ),
                         ),
-                      );
-                    }),
-                  ),
-                  AnimatedPositioned(
-                    duration: _snapDur,
-                    curve: _snapCurve,
-                    bottom: 2,
-                    left: (activeIndex * (264.0 / 3.0)) +
-                        ((264.0 / 3.0) - 4.0) / 2.0,
-                    child: Container(
-                      width: 4,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Color.lerp(colors.skyDeep, colors.sky, t),
-                        shape: BoxShape.circle,
                       ),
-                    ),
+                      Row(
+                        children: List.generate(tabs.length, (i) {
+                          final (mode, label) = tabs[i];
+                          final selected = i == activeIndex;
+                          final textColor = selected
+                              ? activeInk
+                              : Color.lerp(
+                                  colors.ink2,
+                                  Colors.white.withValues(alpha: 0.78),
+                                  t,
+                                )!;
+                          return Expanded(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _isRecordingVideo
+                                  ? null
+                                  : () => _switchCameraMode(mode),
+                              child: Center(
+                                child: Text(
+                                  label,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontSize: 10.5,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

@@ -2374,5 +2374,56 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'CameraScreen defaults showLevel OFF and horizontal viewfinder/mode-bar swipe switches ẢNH <-> VIDEO <-> TRƯỚC-SAU smoothly',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester.runAsync(() async {
+          await SettingsController.instance.resetToDefaults();
+        });
+        expect(SettingsController.instance.settings.showLevel, isFalse);
+
+        await _pumpAndCheckNoOverflow(
+          tester,
+          CameraScreen(key: UniqueKey()),
+        );
+        expect(find.text('0.0°'), findsNothing);
+
+        bool isVideoModeActive() {
+          final videoText = tester.widget<Text>(find.text('VIDEO'));
+          return videoText.style?.fontWeight == FontWeight.w700;
+        }
+
+        // Horizontal swipe left on viewfinder switches ẢNH -> VIDEO -> TRƯỚC-SAU
+        expect(isVideoModeActive(), isFalse);
+        await tester.dragFrom(const Offset(260, 320), const Offset(-120, 0));
+        await tester.pump(const Duration(milliseconds: 280));
+        expect(tester.takeException(), isNull);
+        expect(isVideoModeActive(), isTrue);
+
+        await tester.dragFrom(const Offset(260, 320), const Offset(-120, 0));
+        await tester.pump(const Duration(milliseconds: 280));
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.widget<Text>(find.text('TRƯỚC-SAU')).style?.fontWeight,
+          FontWeight.w700,
+        );
+
+        // Horizontal swipe right on mode bar switches TRƯỚC-SAU -> VIDEO -> ẢNH
+        await tester.drag(find.text('VIDEO'), const Offset(80, 0));
+        await tester.pump(const Duration(milliseconds: 280));
+        expect(tester.takeException(), isNull);
+        expect(isVideoModeActive(), isTrue);
+
+        await tester.drag(find.text('ẢNH'), const Offset(80, 0));
+        await tester.pump(const Duration(milliseconds: 280));
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.widget<Text>(find.text('ẢNH')).style?.fontWeight,
+          FontWeight.w700,
+        );
+      },
+    );
   });
 }
