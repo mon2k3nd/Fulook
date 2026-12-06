@@ -408,8 +408,14 @@ class MainActivity : FlutterActivity() {
                         replyOnMain(valid)
                     }
                 } catch (_: Exception) {
-                    if (replied.compareAndSet(false, true)) {
-                        pending.success(null)
+                    if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                        replied.compareAndSet(false, true)
+                    ) {
+                        try {
+                            pending.success(null)
+                        } catch (_: Exception) {
+                            // Ignore if engine already detached
+                        }
                     }
                 }
                 return
@@ -426,7 +432,7 @@ class MainActivity : FlutterActivity() {
             while (true) {
                 if (isActivityDestroyed) return@use null
                 val read = stream.read(buffer)
-                if (read <= 0) break
+                if (read < 0) break
                 total += read
                 if (total > maxBytes) return@use null
                 out.write(buffer, 0, read)
@@ -848,6 +854,7 @@ class MainActivity : FlutterActivity() {
 
         try {
             videoBurnExecutor.execute {
+                var watermarkBitmap: Bitmap? = null
                 try {
                     if (isActivityDestroyed) {
                         replyErrorOnMain("CANCELLED", "Activity destroyed before watermark burn-in started.")
@@ -871,7 +878,7 @@ class MainActivity : FlutterActivity() {
                     val bitmapOptions = BitmapFactory.Options().apply {
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                     }
-                    val watermarkBitmap: Bitmap = try {
+                    val decodedBitmap: Bitmap = try {
                         BitmapFactory.decodeFile(watermarkFile.absolutePath, bitmapOptions)
                     } catch (_: OutOfMemoryError) {
                         null
@@ -879,9 +886,11 @@ class MainActivity : FlutterActivity() {
                         replyErrorOnMain("DECODE_ERROR", "Failed to decode watermark PNG: $watermarkPngPath")
                         return@execute
                     }
+                    watermarkBitmap = decodedBitmap
 
-                    if (watermarkBitmap.width <= 0 || watermarkBitmap.height <= 0) {
-                        watermarkBitmap.recycle()
+                    if (decodedBitmap.width <= 0 || decodedBitmap.height <= 0) {
+                        decodedBitmap.recycle()
+                        watermarkBitmap = null
                         replyErrorOnMain("DECODE_ERROR", "Decoded watermark bitmap has invalid dimensions.")
                         return@execute
                     }
@@ -900,8 +909,8 @@ class MainActivity : FlutterActivity() {
 
                     val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
                     val maxAvailHeight = displayH.toFloat() * 0.45f
-                    val maxScaleX = maxAvailWidth / watermarkBitmap.width.toFloat()
-                    val maxScaleY = maxAvailHeight / watermarkBitmap.height.toFloat()
+                    val maxScaleX = maxAvailWidth / decodedBitmap.width.toFloat()
+                    val maxScaleY = maxAvailHeight / decodedBitmap.height.toFloat()
                     val finalScale = minOf(targetScale, maxScaleX, maxScaleY).coerceAtLeast(0.05f)
 
                     // Media3 StaticOverlaySettings uses OpenGL NDC [-1, 1]:
@@ -944,16 +953,18 @@ class MainActivity : FlutterActivity() {
                         finalOutputFile = finalOutputFile,
                         workOutputFile = workOutputFile,
                         needsTempSwap = needsTempSwap,
-                        bitmap = watermarkBitmap,
+                        bitmap = decodedBitmap,
                         overlaySettings = overlaySettings,
                         result = result,
                         replied = replied
                     )
+                    // Ownership transferred to PendingBurnJob / main-thread queue
+                    watermarkBitmap = null
 
                     mainHandler.post {
                         if (isActivityDestroyed || isDestroyed || isFinishing) {
-                            if (!watermarkBitmap.isRecycled) {
-                                watermarkBitmap.recycle()
+                            if (!decodedBitmap.isRecycled) {
+                                decodedBitmap.recycle()
                             }
                             if (replied.compareAndSet(false, true)) {
                                 result.error("CANCELLED", "Activity destroyed before watermark export started.", null)
@@ -964,6 +975,11 @@ class MainActivity : FlutterActivity() {
                         startNextBurnJobIfIdle()
                     }
                 } catch (t: Throwable) {
+                    watermarkBitmap?.let { bmp ->
+                        if (!bmp.isRecycled) {
+                            bmp.recycle()
+                        }
+                    }
                     replyErrorOnMain("BURN_PREPARE_ERROR", t.message ?: "Failed to prepare video watermark burn-in.")
                 }
             }
@@ -1073,7 +1089,7 @@ class MainActivity : FlutterActivity() {
                 replied = job.replied
             )
             transformer.start(editedMediaItem, job.workOutputFile.absolutePath)
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             if (activeBurnJob?.transformer === transformerRef) {
                 activeBurnJob = null
             }
@@ -1084,7 +1100,7 @@ class MainActivity : FlutterActivity() {
                 job.workOutputFile.delete()
             }
             if (job.replied.compareAndSet(false, true)) {
-                job.result.error("BURN_INIT_ERROR", e.message ?: "Failed to start video watermark burn-in", null)
+                job.result.error("BURN_INIT_ERROR", t.message ?: "Failed to start video watermark burn-in", null)
             }
             startNextBurnJobIfIdle()
         }
@@ -1109,9 +1125,6 @@ class MainActivity : FlutterActivity() {
                 current.transformer.cancel()
             } catch (_: Exception) {
                 // Ignore cancellation exceptions during teardown
-            }
-            if (!current.bitmap.isRecycled) {
-                current.bitmap.recycle()
             }
             if (current.workOutputFile.exists()) {
                 current.workOutputFile.delete()
@@ -1761,8 +1774,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun handleIsOnline(result: MethodChannel.Result) {
-        val online = try {
+    private fun isDeviceOnline(): Boolean {
+        return try {
             val cm = getOrCreateConnectivityManager()
             if (cm == null) {
                 false
@@ -1781,7 +1794,10 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             false
         }
-        result.success(online)
+    }
+
+    private fun handleIsOnline(result: MethodChannel.Result) {
+        result.success(isDeviceOnline())
     }
 
     // =========================================================================
@@ -1803,6 +1819,12 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        // Never attempt blocking network Geocoder IPC when offline or Geocoder is absent
+        if (!isDeviceOnline() || !Geocoder.isPresent()) {
+            result.success(null)
+            return
+        }
+
         val replied = AtomicBoolean(false)
         lateinit var timeoutRunnable: Runnable
         fun replySuccessOnMain(value: Any?) {
@@ -1816,17 +1838,14 @@ class MainActivity : FlutterActivity() {
             }
         }
         timeoutRunnable = Runnable {
-            if (replied.compareAndSet(false, true)) {
+            if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                replied.compareAndSet(false, true)
+            ) {
                 result.success(null)
             }
         }
 
         try {
-            if (!Geocoder.isPresent()) {
-                replySuccessOnMain(null)
-                return
-            }
-
             mainHandler.postDelayed(timeoutRunnable, GEOCODER_API33_TIMEOUT_MS)
             geocoderExecutor.execute {
                 if (isActivityDestroyed || isDestroyed || isFinishing) {
@@ -1900,12 +1919,14 @@ class MainActivity : FlutterActivity() {
         val featureName = cleanGeoToken(best.featureName)
 
         // Extract house number from featureName if Android omitted subThoroughfare
+        val postalCode = cleanGeoToken(best.postalCode)
         if (houseNumber == null && featureName != null &&
             !featureName.equals(road, ignoreCase = true) &&
             !featureName.equals(subLocality, ignoreCase = true) &&
             !featureName.equals(locality, ignoreCase = true) &&
             !featureName.equals(subAdminArea, ignoreCase = true) &&
-            !featureName.equals(adminArea, ignoreCase = true)
+            !featureName.equals(adminArea, ignoreCase = true) &&
+            !featureName.equals(postalCode, ignoreCase = true)
         ) {
             val match = LEADING_HOUSE_NUMBER_REGEX.find(featureName)
             if (match != null && featureName.length <= 24) {
@@ -2165,11 +2186,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun hasCamcorderQuality(cameraId: String, idInt: Int?, quality: Int): Boolean? {
+    private fun hasCamcorderQuality(
+        cameraId: String,
+        idInt: Int?,
+        quality: Int,
+        minLong: Int,
+        minShort: Int
+    ): Boolean? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val profiles = CamcorderProfile.getAll(cameraId, quality) ?: return false
-                profiles.videoProfiles.isNotEmpty()
+                profiles.videoProfiles.any { vp ->
+                    maxOf(vp.width, vp.height) >= minLong &&
+                        minOf(vp.width, vp.height) >= minShort
+                }
             } else if (idInt != null) {
                 @Suppress("DEPRECATION")
                 CamcorderProfile.hasProfile(idInt, quality)
@@ -2204,26 +2234,10 @@ class MainActivity : FlutterActivity() {
                     }
 
                     val idInt = id.toIntOrNull()
-                    val profile720 = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_720P)
-                    val profile1080 = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_1080P)
-                    val profile4k = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_2160P)
+                    val profile720 = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_720P, 1280, 720)
+                    val profile1080 = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_1080P, 1920, 1080)
+                    val profile4k = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_2160P, 3840, 2160)
                     val hasProfiles = profile720 == true || profile1080 == true || profile4k == true
-
-                    val has720 = if (hasProfiles) {
-                        profile720 == true && (recorderSizes == null || supportsSize(1280, 720))
-                    } else if (recorderSizes != null) {
-                        supportsSize(1280, 720)
-                    } else {
-                        true
-                    }
-
-                    val has1080 = if (hasProfiles) {
-                        profile1080 == true && (recorderSizes == null || supportsSize(1920, 1080))
-                    } else if (recorderSizes != null) {
-                        supportsSize(1920, 1080)
-                    } else {
-                        false
-                    }
 
                     val has4k = if (hasProfiles) {
                         profile4k == true && (recorderSizes == null || supportsSize(3840, 2160))
@@ -2231,6 +2245,22 @@ class MainActivity : FlutterActivity() {
                         supportsSize(3840, 2160)
                     } else {
                         false
+                    }
+
+                    val has1080 = if (hasProfiles) {
+                        (profile1080 == true || has4k) && (recorderSizes == null || supportsSize(1920, 1080))
+                    } else if (recorderSizes != null) {
+                        supportsSize(1920, 1080)
+                    } else {
+                        false
+                    }
+
+                    val has720 = if (hasProfiles) {
+                        (profile720 == true || has1080 || has4k) && (recorderSizes == null || supportsSize(1280, 720))
+                    } else if (recorderSizes != null) {
+                        supportsSize(1280, 720)
+                    } else {
+                        true
                     }
 
                     val caps = mutableListOf<String>()

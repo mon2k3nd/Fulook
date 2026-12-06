@@ -82,6 +82,7 @@ void main() {
     for (final ch in [
       'com.fulook.fulook/compass',
       'com.fulook.fulook/gnss',
+      'com.fulook.fulook/level',
       'com.fulook.fulook/env',
       'com.fulook.fulook/environment',
       'com.fulook.fulook/orientation',
@@ -103,6 +104,7 @@ void main() {
     for (final ch in [
       'com.fulook.fulook/compass',
       'com.fulook.fulook/gnss',
+      'com.fulook.fulook/level',
       'com.fulook.fulook/env',
       'com.fulook.fulook/environment',
       'com.fulook.fulook/orientation',

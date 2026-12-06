@@ -57,6 +57,7 @@ void main() {
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
     StorageService.instance.clearMemoryCacheForTest();
+    SettingsController.instance.debugResetForTest();
   });
 
   group('SettingsModel Tests', () {
@@ -320,6 +321,25 @@ void main() {
       await ctrl.setActiveCameraId('0');
       expect(ctrl.maxSupportedVideoQuality, VideoQualityPreset.fhd1080);
       expect(ctrl.isVideoQualitySupported(VideoQualityPreset.fhd1080), isTrue);
+
+      // Switching back to front lens ('1') clamps down to 720p
+      await ctrl.setActiveCameraId('1');
+      expect(ctrl.settings.videoQuality, VideoQualityPreset.hd720);
+
+      // Empty or failing capability probe leaves probe unset without crashing
+      ctrl.debugResetForTest();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(lensChannel, (call) async => <String, dynamic>{});
+      await ctrl.probeHardwareVideoCapabilitiesIfNeeded();
+      expect(ctrl.hasVideoCapabilityProbe, isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        lensChannel,
+        (call) async => throw PlatformException(code: 'CAMERA_UNAVAILABLE'),
+      );
+      await ctrl.probeHardwareVideoCapabilitiesIfNeeded();
+      expect(ctrl.hasVideoCapabilityProbe, isFalse);
     });
 
     test('pickCustomLogoImageBytes handles valid bytes, empty bytes & PlatformException via media_picker channel', () async {
@@ -1882,6 +1902,11 @@ void main() {
           return null;
         },
       );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.fulook.fulook/network'),
+        (call) async => throw StateError('Network channel forbidden in offlineMode'),
+      );
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
@@ -1891,6 +1916,11 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
           const MethodChannel('com.fulook.fulook/env'),
+          null,
+        );
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('com.fulook.fulook/network'),
           null,
         );
       });

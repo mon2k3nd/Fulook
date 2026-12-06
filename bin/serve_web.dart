@@ -12,7 +12,23 @@ Future<void> main() async {
       ? staticRootCanonical
       : '$staticRootCanonical${Platform.pathSeparator}';
 
-  final server = await HttpServer.bind(InternetAddress.anyIPv4, 8085);
+  const port = 8085;
+  HttpServer server;
+  try {
+    // Dual-stack (IPv6 any + IPv4-mapped) so both http://localhost (::1 on
+    // modern Windows) and http://127.0.0.1 / LAN IPv4 clients connect.
+    server = await HttpServer.bind(InternetAddress.anyIPv6, port, v6Only: false);
+  } on SocketException {
+    try {
+      server = await HttpServer.bind(InternetAddress.anyIPv4, port);
+    } on SocketException catch (e) {
+      stderr.writeln(
+        'Cannot bind port $port: ${e.osError?.message ?? e.message}. '
+        'Is another Fulook server already running?',
+      );
+      exit(1);
+    }
+  }
   stdout.writeln('Fulook Web Server ready at http://localhost:8085/');
 
   final signalSubs = <StreamSubscription<ProcessSignal>>[];
@@ -132,7 +148,8 @@ Future<void> _handleRequest(
         return;
       }
       targetFile = File(resolved);
-    } else if (!_looksLikeStaticAsset(decodedPath)) {
+    } else if (!await Directory('$rootPrefix$relativePath').exists() &&
+        !_looksLikeStaticAsset(decodedPath)) {
       // Extensionless SPA route fallback to index.html
       final indexFile = File('${rootPrefix}index.html');
       if (await indexFile.exists()) {
