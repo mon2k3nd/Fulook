@@ -141,6 +141,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
     setState(() {
       _isGenerating = true;
+      _savedPdfFile = null;
+      _savedPdfBytes = null;
+      _savedPdfName = null;
       _errorMessage = null;
     });
 
@@ -217,12 +220,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Lỗi chia sẻ PDF: $e'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Lỗi chia sẻ PDF: $e'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
     }
   }
 
@@ -439,8 +444,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   }
 
   Widget _buildSuccessBanner(FulookColors c) {
+    final kb = ((_savedPdfBytes?.length ?? 0) / 1024).ceil();
     final displayPath = _savedPdfFile?.path ??
-        '${_savedPdfName ?? 'FULOOK_Report.pdf'} (${((_savedPdfBytes?.length ?? 0) / 1024).toStringAsFixed(0)} KB)';
+        '${_savedPdfName ?? 'FULOOK_Report.pdf'} ($kb KB)';
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -505,14 +511,19 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               ),
               if (_savedPdfFile != null)
                 TextButton.icon(
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: _savedPdfFile!.path));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Đã sao chép đường dẫn PDF'),
-                        duration: Duration(seconds: 2),
-                      ),
-                    );
+                  onPressed: () async {
+                    final path = _savedPdfFile?.path;
+                    if (path == null) return;
+                    await Clipboard.setData(ClipboardData(text: path));
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text('Đã sao chép đường dẫn PDF'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
                   },
                   icon: Icon(Icons.copy_rounded, size: 15, color: c.ink2),
                   label: Text(
@@ -688,10 +699,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         ? DateFormat('HH:mm · dd/MM/yyyy').format(timestamp)
         : 'Không rõ thời gian';
 
-    final hasCoords = meta?.latitude != null && meta?.longitude != null;
+    final hasCoords =
+        meta?.latitude != null &&
+        meta?.longitude != null &&
+        meta!.latitude!.isFinite &&
+        meta.longitude!.isFinite;
     final coordsStr = hasCoords
         ? LocationService.formatCoordinatesFromLatLngWithFormat(
-            meta!.latitude!,
+            meta.latitude!,
             meta.longitude!,
             coordFormat,
           )

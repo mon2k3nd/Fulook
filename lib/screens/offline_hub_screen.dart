@@ -55,6 +55,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
 
     _locationService.startGnssMonitoring();
     _locationService.loadSavedPlaces();
+    _settingsController.addListener(_onSettingsChanged);
 
     _gnssSub = _locationService.gnssStream.listen((snapshot) {
       if (mounted) setState(() => _gnss = snapshot);
@@ -77,12 +78,17 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
 
   @override
   void dispose() {
+    _settingsController.removeListener(_onSettingsChanged);
     _gnssSub?.cancel();
     _positionSub?.cancel();
     _statusSub?.cancel();
     _savedPlacesSub?.cancel();
     _anchorSub?.cancel();
     super.dispose();
+  }
+
+  void _onSettingsChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadStorageStats() async {
@@ -287,9 +293,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     }
 
     final hasRawSatellites = _gnss.totalCount > 0;
-    final accPart = (_position != null && _position!.accuracy > 0)
-        ? ' • ±${_position!.accuracy.round()}m'
-        : '';
+    final hasValidAcc =
+        _position != null && _position!.accuracy.isFinite && _position!.accuracy > 0;
+    final accPart = hasValidAcc ? ' • ±${_position!.accuracy.round()}m' : '';
 
     final String statusText;
     final bool isActiveLock;
@@ -316,9 +322,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             _settingsController.settings.coordinateFormat,
           )
         : null;
-    final accText = (_position != null && _position!.accuracy > 0)
-        ? '±${_position!.accuracy.round()}m'
-        : '--';
+    final accText = hasValidAcc ? '±${_position!.accuracy.round()}m' : '--';
     final altText = LocationService.formatAltitude(_position);
 
     return Padding(
@@ -556,16 +560,18 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     );
     if (!mounted) return;
     setState(() {});
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ok
-              ? 'Đã đặt mốc 0m tại vị trí hiện tại'
-              : 'Chưa có tọa độ GPS để đặt mốc 0m',
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Đã đặt mốc 0m tại vị trí hiện tại'
+                : 'Chưa có tọa độ GPS để đặt mốc 0m',
+          ),
+          duration: const Duration(seconds: 2),
         ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+      );
   }
 
   Future<void> _clearDistanceAnchor() async {
@@ -573,12 +579,14 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     await _locationService.clearDistanceAnchor();
     if (!mounted) return;
     setState(() {});
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Đã xóa mốc đo khoảng cách'),
-        duration: Duration(seconds: 2),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Đã xóa mốc đo khoảng cách'),
+          duration: Duration(seconds: 2),
+        ),
+      );
   }
 
   Widget _buildDistanceAnchorSection(FulookColors c) {
@@ -829,7 +837,17 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     addrCtrl.dispose();
 
     if (saved != true || !mounted) return;
-    if (nameText.isEmpty && addrText.isEmpty) return;
+    if (nameText.isEmpty && addrText.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Vui lòng nhập tên hoặc địa chỉ'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      return;
+    }
 
     final created = await _locationService.savePlace(
       name: nameText,
@@ -839,16 +857,18 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     );
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          created != null
-              ? 'Đã lưu vị trí: ${created.name}'
-              : 'Chưa có tọa độ GPS để lưu vị trí',
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            created != null
+                ? 'Đã lưu vị trí: ${created.name}'
+                : 'Chưa có tọa độ GPS để lưu vị trí',
+          ),
+          duration: const Duration(seconds: 2),
         ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+      );
   }
 
   Widget _buildSavedPlacesHeader(FulookColors c) {
@@ -939,23 +959,30 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
       place.longitude,
       fmt,
     );
+    final isActive = _settingsController.settings.activeSavedPlaceId == place.id;
+    final effectiveAddr = place.address.trim().isNotEmpty
+        ? place.address.trim()
+        : place.name.trim();
     return Material(
-      color: Colors.transparent,
+      color: isActive ? c.skyTint : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
       child: InkWell(
         onTap: () {
           HapticFeedback.selectionClick();
           _settingsController.updateSettings(
             showAddress: true,
             useCustomAddress: true,
-            customAddress: place.address,
+            customAddress: effectiveAddr,
             activeSavedPlaceId: place.id,
           );
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Đã áp dụng địa chỉ: ${place.name}'),
-              duration: const Duration(seconds: 2),
-            ),
-          );
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text('Đã áp dụng địa chỉ: ${place.name}'),
+                duration: const Duration(seconds: 2),
+              ),
+            );
         },
         borderRadius: BorderRadius.circular(10),
         child: Padding(
@@ -1284,6 +1311,7 @@ class _GnssSkyplotPainter extends CustomPainter {
       canvas,
       Offset(center.dx - tp.width / 2, center.dy - tp.height / 2),
     );
+    tp.dispose();
   }
 
   @override

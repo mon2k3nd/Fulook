@@ -168,6 +168,8 @@ class _VideoGridInfoCache {
   static bool _isProbing = false;
   static bool _isPaused = false;
 
+  static final Map<String, int> _pathGenerations = {};
+
   static _VideoGridInfo? get(String path) => _cache[path];
 
   static void addListener(String path, VoidCallback cb) {
@@ -211,6 +213,7 @@ class _VideoGridInfoCache {
   }
 
   static void evict(String path) {
+    _pathGenerations[path] = (_pathGenerations[path] ?? 0) + 1;
     _cache.remove(path);
     _queuedPaths.remove(path);
     _probeQueue.removeWhere((f) => f.path == path);
@@ -228,15 +231,18 @@ class _VideoGridInfoCache {
 
   static Future<void> requestInfo(File file) async {
     final path = file.path;
+    final gen = _pathGenerations[path] ?? 0;
     final existing = _cache[path];
 
     if (existing == null || !existing.metadataLoaded) {
       try {
         final meta = await StorageService.instance.loadMediaMetadata(file);
+        if ((_pathGenerations[path] ?? 0) != gen) return;
         final current = _cache[path] ?? const _VideoGridInfo();
         _cache[path] = current.copyWith(metadata: meta, metadataLoaded: true);
         _notify(path);
       } catch (_) {
+        if ((_pathGenerations[path] ?? 0) != gen) return;
         final current = _cache[path] ?? const _VideoGridInfo();
         _cache[path] = current.copyWith(metadataLoaded: true);
         _notify(path);
@@ -259,6 +265,7 @@ class _VideoGridInfoCache {
       while (!_isPaused && _probeQueue.isNotEmpty) {
         final file = _probeQueue.removeFirst();
         final path = file.path;
+        final gen = _pathGenerations[path] ?? 0;
         _queuedPaths.remove(path);
 
         final cached = _cache[path];
@@ -283,6 +290,7 @@ class _VideoGridInfoCache {
           } catch (_) {}
         }
 
+        if ((_pathGenerations[path] ?? 0) != gen) continue;
         final prev = _cache[path] ?? const _VideoGridInfo();
         _cache[path] = prev.copyWith(
           duration: duration,
@@ -319,6 +327,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
   int _gridImageRevision = 0;
+  int _loadGeneration = 0;
 
   GalleryViewMode _viewMode = GalleryViewMode.photos;
   GalleryFilter _activeFilter = GalleryFilter.all;
@@ -370,14 +379,17 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   Future<void> _loadPhotos({bool showSpinner = false}) async {
+    final gen = ++_loadGeneration;
     if (showSpinner && mounted) setState(() => _isLoading = true);
     try {
       final photos = await _storageService.getSavedPhotos();
+      if (!mounted || gen != _loadGeneration) return;
       final dateCache = <String, DateTime>{};
       final metaCache = <String, MediaMetadata?>{};
 
       const int batchSize = 20;
       for (int i = 0; i < photos.length; i += batchSize) {
+        if (!mounted || gen != _loadGeneration) return;
         final end = math.min(i + batchSize, photos.length);
         final batch = photos.sublist(i, end);
         await Future.wait(
@@ -407,7 +419,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
         );
       }
 
-      if (!mounted) return;
+      if (!mounted || gen != _loadGeneration) return;
       final existingPaths = photos.map((e) => e.path).toSet();
       setState(() {
         _photos = photos;
@@ -425,19 +437,22 @@ class _GalleryScreenState extends State<GalleryScreen> {
         if (_selectedMapPinPath != null &&
             !existingPaths.contains(_selectedMapPinPath)) {
           _selectedMapPinPath = null;
+          _selectedClusterIndex = 0;
         }
         _isLoading = false;
       });
     } catch (e) {
       debugPrint('GalleryScreen _loadPhotos error: $e');
-      if (mounted) {
+      if (mounted && gen == _loadGeneration) {
         setState(() {
           _photos = [];
           _photoDateCache.clear();
           _metadataCache.clear();
           _selectedPaths.clear();
+          _selectionOrder.clear();
           _isSelectionMode = false;
           _selectedMapPinPath = null;
+          _selectedClusterIndex = 0;
           _isLoading = false;
         });
       }
@@ -711,12 +726,30 @@ class _GalleryScreenState extends State<GalleryScreen> {
     }
   }
 
+  XFile _xFileForMedia(File file) {
+    if (kIsWeb || file.path.startsWith('web://')) {
+      final webBytes = _storageService.peekWebPhotoBytes(file.path);
+      if (webBytes != null) {
+        final lower = file.path.toLowerCase();
+        final mime = StorageService.isVideoFile(file)
+            ? 'video/mp4'
+            : (lower.endsWith('.png') ? 'image/png' : 'image/jpeg');
+        return XFile.fromData(
+          webBytes,
+          mimeType: mime,
+          name: _extractFileName(file.path),
+        );
+      }
+    }
+    return XFile(file.path);
+  }
+
   Future<void> _shareSelected() async {
     if (_selectedPaths.isEmpty) return;
     HapticFeedback.lightImpact();
     final files = _photos
         .where((f) => _selectedPaths.contains(f.path))
-        .map((f) => XFile(f.path))
+        .map(_xFileForMedia)
         .toList();
     if (files.isEmpty) return;
     try {
@@ -726,7 +759,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Lỗi chia sẻ: $e')));
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('Lỗi chia sẻ: $e')));
       }
     }
   }
@@ -1170,6 +1204,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             setState(() {
                               _isSelectionMode = false;
                               _selectedPaths.clear();
+                              _selectionOrder.clear();
                               _viewMode = GalleryViewMode.map;
                             });
                           }
@@ -1317,11 +1352,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
           setState(() {
             _activeFilter = filter;
             _selectedMapPinPath = null;
+            _selectedClusterIndex = 0;
             if (_isSelectionMode) {
               final valid = _computeFilteredPhotos(settings)
                   .map((f) => f.path)
                   .toSet();
               _selectedPaths.retainAll(valid);
+              _selectionOrder.removeWhere((p) => !valid.contains(p));
             }
           });
         }
@@ -1567,6 +1604,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (_selectedPaths.length == 2) {
       final byPath = {for (final f in _photos) f.path: f};
       for (final p in _selectionOrder) {
+        if (!_selectedPaths.contains(p)) continue;
         final f = byPath[p];
         if (f != null && !StorageService.isVideoFile(f)) {
           selectedPhotoPair.add(f);
@@ -2815,6 +2853,7 @@ class _CoordinateGridMapPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(8, y - tp.height - 2));
+      tp.dispose();
     }
 
     const lngLines = 3;
@@ -2833,6 +2872,7 @@ class _CoordinateGridMapPainter extends CustomPainter {
       if (x + tp.width + 6 < w) {
         tp.paint(canvas, Offset(x + 4, h - tp.height - 6));
       }
+      tp.dispose();
     }
 
     // Dynamic scale bar (top-right)
@@ -2869,6 +2909,7 @@ class _CoordinateGridMapPainter extends CustomPainter {
       textDirection: TextDirection.ltr,
     )..layout();
     scaleTp.paint(canvas, Offset(barRight - scaleTp.width, barY + 3));
+    scaleTp.dispose();
   }
 
   @override
@@ -3105,7 +3146,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   Future<void> _loadPageDetails(File file) async {
     final path = file.path;
 
-    if (!_fileDateMap.containsKey(path) &&
+    if ((!_fileDateMap.containsKey(path) || !_fileSizeMap.containsKey(path)) &&
         !kIsWeb &&
         !path.startsWith('web://')) {
       try {
@@ -3529,14 +3570,34 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     if (_photos.isEmpty) return;
     _pauseActiveVideo();
     final currentFile = _photos[_currentIndex];
-    try {
-      await SharePlus.instance.share(
-        ShareParams(files: [XFile(currentFile.path)]),
+    final XFile xfile;
+    if (kIsWeb || currentFile.path.startsWith('web://')) {
+      final webBytes = StorageService.instance.peekWebPhotoBytes(
+        currentFile.path,
       );
+      if (webBytes != null) {
+        final lower = currentFile.path.toLowerCase();
+        final mime = StorageService.isVideoFile(currentFile)
+            ? 'video/mp4'
+            : (lower.endsWith('.png') ? 'image/png' : 'image/jpeg');
+        xfile = XFile.fromData(
+          webBytes,
+          mimeType: mime,
+          name: _extractFileName(currentFile.path),
+        );
+      } else {
+        xfile = XFile(currentFile.path);
+      }
+    } else {
+      xfile = XFile(currentFile.path);
+    }
+    try {
+      await SharePlus.instance.share(ShareParams(files: [xfile]));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Lỗi chia sẻ: $e')));
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('Lỗi chia sẻ: $e')));
       }
     }
   }
@@ -4467,7 +4528,12 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage>
     super.didUpdateWidget(oldWidget);
     if (!widget.isActive && oldWidget.isActive && _isZoomed) {
       _zoomAnimController.stop();
-      _transformController.value = Matrix4.identity();
+      _isZoomed = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !widget.isActive) {
+          _transformController.value = Matrix4.identity();
+        }
+      });
     }
   }
 
@@ -4534,6 +4600,7 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage>
           onDoubleTap: () => _handleDoubleTap(viewportSize),
           child: InteractiveViewer(
             transformationController: _transformController,
+            onInteractionStart: (_) => _zoomAnimController.stop(),
             panEnabled: _isZoomed,
             scaleEnabled: true,
             minScale: 1.0,
@@ -4727,16 +4794,32 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
   Future<void> _initPlayer(int gen) async {
     VideoPlayerController? controller;
     try {
-      if (!kIsWeb && !await widget.videoFile.exists()) {
-        if (!mounted || gen != _loadGeneration) return;
-        setState(() {
-          _hasError = true;
-          _errorMessage = 'Tệp video không tồn tại.';
-        });
-        return;
+      if (kIsWeb) {
+        final path = widget.videoFile.path;
+        if (path.startsWith('http://') ||
+            path.startsWith('https://') ||
+            path.startsWith('blob:')) {
+          controller = VideoPlayerController.networkUrl(Uri.parse(path));
+        } else {
+          if (!mounted || gen != _loadGeneration) return;
+          setState(() {
+            _hasError = true;
+            _errorMessage =
+                'Không hỗ trợ phát video cục bộ trên trình duyệt Web.';
+          });
+          return;
+        }
+      } else {
+        if (!await widget.videoFile.exists()) {
+          if (!mounted || gen != _loadGeneration) return;
+          setState(() {
+            _hasError = true;
+            _errorMessage = 'Tệp video không tồn tại.';
+          });
+          return;
+        }
+        controller = VideoPlayerController.file(widget.videoFile);
       }
-
-      controller = VideoPlayerController.file(widget.videoFile);
       await controller.initialize();
 
       if (!mounted || gen != _loadGeneration) {
@@ -5373,12 +5456,14 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
         DateTime recordedDate;
         if (meta != null) {
           recordedDate = meta.timestamp;
-        } else {
+        } else if (!kIsWeb && !widget.videoFile.path.startsWith('web://')) {
           try {
             recordedDate = widget.videoFile.lastModifiedSync();
           } catch (_) {
             recordedDate = DateTime.now();
           }
+        } else {
+          recordedDate = DateTime.now();
         }
 
         final coordFmt = CoordinateFormat.values.firstWhere(

@@ -92,6 +92,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       setState(() {
         _gpsStatus = _locationService.gpsStatus;
         _currentPosition = _locationService.currentPosition;
+        _currentGnss = _locationService.currentGnss;
       });
     }
   }
@@ -162,12 +163,14 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (kIsWeb) {
       final granted = await _locationService.checkAndRequestPermission();
       if (!granted && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Vui lòng bật vị trí trong cài đặt trình duyệt.'),
-            duration: Duration(seconds: 2),
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Vui lòng bật vị trí trong cài đặt trình duyệt.'),
+              duration: Duration(seconds: 2),
+            ),
+          );
       }
       return;
     }
@@ -184,12 +187,14 @@ class _SettingsScreenState extends State<SettingsScreen>
         if (!kIsWeb) {
           await _locationService.openAppSettings();
         } else if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Vui lòng cấp quyền vị trí trên trình duyệt.'),
-              duration: Duration(seconds: 2),
-            ),
-          );
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text('Vui lòng cấp quyền vị trí trên trình duyệt.'),
+                duration: Duration(seconds: 2),
+              ),
+            );
         }
       }
     } finally {
@@ -209,7 +214,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         : null;
     switch (_gpsStatus) {
       case GpsStatus.locked:
-        final acc = (_currentPosition != null && _currentPosition!.accuracy > 0)
+        final acc = (_currentPosition != null &&
+                _currentPosition!.accuracy.isFinite &&
+                _currentPosition!.accuracy > 0)
             ? '±${_currentPosition!.accuracy.round()}m'
             : null;
         return ['Đã khóa vị trí', ?acc, ?satStr].join(' • ');
@@ -472,9 +479,12 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
                 const SizedBox(width: 10),
                 GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onTap: _gpsStatus == GpsStatus.disabled
                       ? _handleEnableGps
-                      : _handleGrantPermission,
+                      : (_isRequestingPermission
+                            ? null
+                            : _handleGrantPermission),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,

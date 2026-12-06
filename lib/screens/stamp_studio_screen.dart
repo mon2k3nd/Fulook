@@ -71,6 +71,29 @@ const List<int> _kAccentSwatches = [
   0xFFF43F5E,
 ];
 
+String? _encodeCustomLogoBase64Isolate(Uint8List rawBytes) {
+  try {
+    final decoded = img.decodeImage(rawBytes);
+    if (decoded == null) return null;
+    final oriented = img.bakeOrientation(decoded);
+    final int maxSide = math.max(oriented.width, oriented.height);
+    final img.Image normalized = maxSide > 256
+        ? img.copyResize(
+            oriented,
+            width: oriented.width >= oriented.height ? 256 : null,
+            height: oriented.height > oriented.width ? 256 : null,
+            interpolation: img.Interpolation.linear,
+          )
+        : oriented;
+    final Uint8List encoded = Uint8List.fromList(
+      img.encodePng(normalized, level: 6),
+    );
+    return base64Encode(encoded);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Screen 2: Studio Chỉnh sửa Ghim (Live interactive watermark studio).
 class StampStudioScreen extends StatefulWidget {
   final File? previewPhotoFile;
@@ -106,6 +129,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   Timer? _addressSavedTimer;
   DateTime _now = DateTime.now();
   bool _addressSavedFlash = false;
+  bool _isPickingLogo = false;
 
   StreamSubscription<Position>? _positionSub;
   StreamSubscription<String?>? _addressSub;
@@ -596,9 +620,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     final resolvedAddress = settings.effectiveAddress(_currentAddress).trim();
     final previewAddress = resolvedAddress;
 
-    final photoFile = !kIsWeb
-        ? (widget.previewPhotoFile ?? _fallbackPhotoFile)
-        : null;
+    final photoFile = widget.previewPhotoFile ?? _fallbackPhotoFile;
 
     const matteBackdrop = DecoratedBox(
       decoration: BoxDecoration(
@@ -927,7 +949,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         : 'Mực nước biển EGM96';
 
     final accSubtitle =
-        (_currentPosition != null && _currentPosition!.accuracy > 0)
+        (_currentPosition != null &&
+            _currentPosition!.accuracy.isFinite &&
+            _currentPosition!.accuracy > 0)
         ? 'Hiện tại ±${_currentPosition!.accuracy.round()}m'
         : 'Độ lệch bán kính GPS';
 
@@ -2018,7 +2042,18 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     addrCtrl.dispose();
 
     if (confirmed != true || !mounted) return;
-    if (nameText.isEmpty && addrText.isEmpty) return;
+    if (nameText.isEmpty && addrText.isEmpty) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.clearSnackBars();
+      messenger?.showSnackBar(
+        const SnackBar(
+          content: Text('Vui lòng nhập tên hoặc địa chỉ'),
+          duration: Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
 
     final created = await _locationService.savePlace(
       name: nameText,
@@ -2595,13 +2630,16 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   }
 
   Future<void> _pickAndSaveCustomLogo() async {
+    if (_isPickingLogo) return;
     HapticFeedback.selectionClick();
-    final rawBytes = await pickCustomLogoImageBytes();
-    if (rawBytes == null || rawBytes.isEmpty || !mounted) return;
+    _isPickingLogo = true;
+    try {
+      final rawBytes = await pickCustomLogoImageBytes();
+      if (rawBytes == null || rawBytes.isEmpty || !mounted) return;
 
-    final decoded = img.decodeImage(rawBytes);
-    if (decoded == null) {
-      if (mounted) {
+      final String? b64 = await compute(_encodeCustomLogoBase64Isolate, rawBytes);
+      if (!mounted) return;
+      if (b64 == null || b64.isEmpty) {
         ScaffoldMessenger.of(context)
           ..clearSnackBars()
           ..showSnackBar(
@@ -2609,36 +2647,25 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               content: Text('Không đọc được định dạng ảnh logo đã chọn'),
             ),
           );
+        return;
       }
-      return;
-    }
 
-    final int maxSide = math.max(decoded.width, decoded.height);
-    final img.Image normalized = maxSide > 256
-        ? img.copyResize(
-            decoded,
-            width: decoded.width >= decoded.height ? 256 : null,
-            height: decoded.height > decoded.width ? 256 : null,
-            interpolation: img.Interpolation.linear,
-          )
-        : decoded;
-    final Uint8List encoded = Uint8List.fromList(
-      img.encodePng(normalized, level: 6),
-    );
-    final String b64 = base64Encode(encoded);
-    await _controller.updateSettings(
-      customLogoBase64: b64,
-      showAppName: true,
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('Đã cập nhật ảnh logo cho tem'),
-          duration: Duration(seconds: 2),
-        ),
+      await _controller.updateSettings(
+        customLogoBase64: b64,
+        showAppName: true,
       );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Đã cập nhật ảnh logo cho tem'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    } finally {
+      _isPickingLogo = false;
+    }
   }
 
   Future<void> _editBrandNameDialog(SettingsModel settings) async {
@@ -2737,6 +2764,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                     ? Image.memory(
                         customBytes,
                         fit: BoxFit.contain,
+                        gaplessPlayback: true,
                         errorBuilder: (_, _, _) => Image.asset(
                           'assets/images/fulook_icon.png',
                           fit: BoxFit.contain,
