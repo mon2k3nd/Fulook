@@ -5823,8 +5823,8 @@ class _CameraScreenState extends State<CameraScreen>
                       begin: Alignment.bottomCenter,
                       end: Alignment.topCenter,
                       colors: [
-                        Colors.black.withValues(alpha: 0.46),
-                        Colors.black.withValues(alpha: 0.22),
+                        Colors.black.withValues(alpha: 0.24),
+                        Colors.black.withValues(alpha: 0.10),
                         Colors.transparent,
                       ],
                       stops: const [0.0, 0.68, 1.0],
@@ -6009,33 +6009,46 @@ class _CameraScreenState extends State<CameraScreen>
                       turns: iconTurns,
                       duration: _snapDur,
                       curve: _snapCurve,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        width: active ? 30 : 30,
+                      child: SizedBox(
+                        width: 30,
                         height: 30,
-                        decoration: active
-                            ? BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: activeColor.withValues(alpha: 0.72),
-                                  width: 1.2,
-                                ),
-                              )
-                            : null,
-                        child: Center(
-                          child: Text(
-                            label,
-                            style: TextStyle(
-                              color: active ? activeColor : inactiveColor,
-                              fontSize: active ? 12.0 : 12.5,
-                              fontWeight:
-                                  active ? FontWeight.w700 : FontWeight.w600,
-                              letterSpacing: -0.2,
-                              shadows: labelShadows,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Text(
+                              label,
+                              style: TextStyle(
+                                color: active ? activeColor : inactiveColor,
+                                fontSize: active ? 13.0 : 12.0,
+                                fontWeight:
+                                    active ? FontWeight.w700 : FontWeight.w600,
+                                letterSpacing: -0.2,
+                                shadows: labelShadows,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
                             ),
-                          ),
+                            if (active)
+                              Positioned(
+                                bottom: 2,
+                                child: Container(
+                                  width: 3.5,
+                                  height: 3.5,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: activeColor,
+                                    boxShadow: t > 0.3
+                                        ? const [
+                                            BoxShadow(
+                                              color: Color(0x88000000),
+                                              blurRadius: 6,
+                                              offset: Offset(0, 1),
+                                            ),
+                                          ]
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ),
@@ -6114,7 +6127,7 @@ class _CameraScreenState extends State<CameraScreen>
                       bandThickness: bandThickness,
                       anchorStops: stops,
                       domeColor: Colors.transparent,
-                      rimColor: inkColor.withValues(alpha: 0.20),
+                      rimColor: Colors.transparent,
                       majorTickColor: inkColor.withValues(alpha: 0.90),
                       minorTickColor: inkColor.withValues(alpha: 0.38),
                       needleColor: inkColor,
@@ -6431,15 +6444,15 @@ class _CameraScreenState extends State<CameraScreen>
                   child: Container(
                     width: size,
                     height: size,
-                    decoration: BoxDecoration(
-                      color: Color.lerp(
-                        colors.bgControl,
-                        Colors.white.withValues(alpha: 0.16),
-                        t,
-                      ),
-                      borderRadius: BorderRadius.circular(13),
-                    ),
-                    clipBehavior: Clip.antiAlias,
+                    decoration: _hasValidThumbnail && _latestThumbnailPath != null
+                        ? BoxDecoration(
+                            color: Colors.transparent,
+                            borderRadius: BorderRadius.circular(13),
+                          )
+                        : null,
+                    clipBehavior: _hasValidThumbnail && _latestThumbnailPath != null
+                        ? Clip.antiAlias
+                        : Clip.none,
                     child: _hasValidThumbnail && _latestThumbnailPath != null
                         ? (isVideoThumb
                             ? ColoredBox(
@@ -7798,16 +7811,18 @@ class _ArcZoomWheelPainter extends CustomPainter {
         ..close();
       canvas.drawPath(bandPath, Paint()..color = domeColor);
     }
-    canvas.drawArc(
-      outerRect,
-      northAngle - halfSpanAngle,
-      halfSpanAngle * 2.0,
-      false,
-      Paint()
-        ..color = rimColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8,
-    );
+    if (rimColor.a > 0.005) {
+      canvas.drawArc(
+        outerRect,
+        northAngle - halfSpanAngle,
+        halfSpanAngle * 2.0,
+        false,
+        Paint()
+          ..color = rimColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8,
+      );
+    }
 
     final double octaves =
         math.max(1.0, math.log(maxZoom / minZoom) / math.ln2);
