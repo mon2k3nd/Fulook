@@ -119,7 +119,7 @@ void main() {
         watermarkStyle: 99,
         fontScalePercent: 200.0,
         stampBgOpacity: 1.5,
-        logoSizePercent: 300.0,
+        logoSizePercent: 400.0,
       );
       expect(updated.showWatermark, isFalse);
       expect(updated.appName, 'TEST');
@@ -131,14 +131,14 @@ void main() {
       expect(updated.watermarkStyle, 4);
       expect(updated.fontScalePercent, 180.0);
       expect(updated.stampBgOpacity, 0.65);
-      expect(updated.logoSizePercent, 200.0);
+      expect(updated.logoSizePercent, 300.0);
 
       final lowerBound = settings.copyWith(
         fontScalePercent: 25.0,
         logoSizePercent: 10.0,
       );
       expect(lowerBound.fontScalePercent, 60.0);
-      expect(lowerBound.logoSizePercent, 60.0);
+      expect(lowerBound.logoSizePercent, 40.0);
     });
 
     test('serialization roundtrip preserves all legacy and fieldwork fields', () {

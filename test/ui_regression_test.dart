@@ -1237,9 +1237,8 @@ void main() {
             await tester.pump(const Duration(milliseconds: 300));
 
             for (final header in const [
-              'CHỤP & QUAY',
-              'KHUNG HÌNH & ÁNH SÁNG',
-              'TEM & THỰC ĐỊA',
+              'CHỤP & KHUNG HÌNH',
+              'TEM ẢNH & HIỆN TRƯỜNG',
             ]) {
               expect(find.text(header), findsOneWidget,
                   reason: '${themeMode.name} @ $vp missing section $header');
@@ -1257,16 +1256,25 @@ void main() {
             }
 
             for (final label in const [
-              'Tem ảnh',
-              'Tọa độ',
-              'Khóa AE/AF',
-              'Đèn pin',
+              'Hiện tem ảnh',
+              'Hiện tọa độ',
+              'Khóa nét & sáng',
+              'Thước cân bằng',
+              'Số thứ tự #001',
               'Ghi chú / Dự án',
-              'Địa điểm',
+              'Địa điểm hiển thị',
               'Tâm điểm',
-              'Chạm chụp',
+              'Chạm để chụp',
               'Chụp 3×',
               'La bàn nổi',
+              'Vị trí đặt tem',
+              'Nền khung tem',
+              'Cỡ tem',
+              'Cỡ logo',
+              'Ảnh logo & Giao diện tem',
+              'Đo khoảng cách từ mốc 0m',
+              'Vệ tinh GNSS & Thực địa',
+              'Sửa mẫu tem',
             ]) {
               expect(find.text(label), findsOneWidget,
                   reason: '${themeMode.name} @ $vp missing $label');
@@ -1286,7 +1294,7 @@ void main() {
               GridOverlayType.crosshair,
             );
 
-            await tapChip('Chạm chụp');
+            await tapChip('Chạm để chụp');
             expect(
               SettingsController.instance.settings.touchToCapture,
               isTrue,
@@ -1295,15 +1303,12 @@ void main() {
             await tapChip('Chụp 3×');
             expect(SettingsController.instance.settings.burstMode, isTrue);
 
-            await tapChip('Khóa AE/AF');
+            await tapChip('Khóa nét & sáng');
             expect(find.text('Khóa nét/sáng (AE/AF)'), findsWidgets);
-            await tapChip('Khóa AE/AF');
+            await tapChip('Khóa nét & sáng');
             expect(find.text('Khóa nét/sáng (AE/AF)'), findsNothing);
 
-            await tapChip('Đèn pin');
-            expect(find.byIcon(Icons.flashlight_on_rounded), findsWidgets);
-
-            await tapChip('Tọa độ');
+            await tapChip('Hiện tọa độ');
             expect(
               SettingsController.instance.settings.showCoordinates,
               isTrue,
@@ -1316,7 +1321,7 @@ void main() {
             );
             expect(find.textContaining('135°'), findsWidgets);
 
-            await tapChip('Tem ảnh');
+            await tapChip('Hiện tem ảnh');
             expect(
               SettingsController.instance.settings.showWatermark,
               isFalse,
@@ -2521,8 +2526,8 @@ void main() {
             expect(drawerBox.width, closeTo(vp.width * 0.75, 2.0));
             expect(find.text('Bảng điều khiển'), findsOneWidget);
 
-            // Tap 'Khóa AE/AF' inside Left Push Drawer
-            final aeAfChip = find.text('Khóa AE/AF');
+            // Tap 'Khóa nét & sáng' inside Left Push Drawer
+            final aeAfChip = find.text('Khóa nét & sáng');
             await tester.ensureVisible(aeAfChip);
             await tester.pump();
             await tester.tap(aeAfChip);
@@ -2531,6 +2536,30 @@ void main() {
             await tester.tap(aeAfChip);
             await tester.pump(const Duration(milliseconds: 200));
             expect(find.text('Khóa nét/sáng (AE/AF)'), findsNothing);
+
+            // Verify redesigned drawer controls: corner, background, logo scale, GNSS shortcut
+            expect(find.text('Vệ tinh GNSS & Thực địa'), findsOneWidget);
+            expect(find.text('Cỡ logo'), findsOneWidget);
+
+            final topRightSeg = find.text('T.Phải');
+            await tester.ensureVisible(topRightSeg);
+            await tester.pump();
+            await tester.tap(topRightSeg);
+            await tester.pump(const Duration(milliseconds: 160));
+            expect(
+              SettingsController.instance.settings.watermarkPosition,
+              WatermarkPosition.topRight,
+            );
+
+            final softBgSeg = find.text('Mờ nhẹ');
+            await tester.ensureVisible(softBgSeg);
+            await tester.pump();
+            await tester.tap(softBgSeg);
+            await tester.pump(const Duration(milliseconds: 160));
+            expect(
+              SettingsController.instance.settings.stampBgOpacity,
+              closeTo(0.35, 0.01),
+            );
 
             // Grid selection '3×3'
             final grid3x3 = find.text('3×3');
@@ -2945,13 +2974,20 @@ void main() {
           expect(find.byKey(const ValueKey('studio_pick_logo_btn')), findsOneWidget);
           expect(find.byKey(const ValueKey('studio_logo_size_slider')), findsOneWidget);
 
-          // Resize logo via 140% pill
-          final pill140 = find.text('140%');
-          await tester.ensureVisible(pill140);
+          // Resize logo via 160% and 240% pills (40..300% range)
+          final pill160 = find.text('160%');
+          await tester.ensureVisible(pill160);
           await tester.pump();
-          await tester.tap(pill140);
+          await tester.tap(pill160);
           await tester.pump(const Duration(milliseconds: 160));
-          expect(SettingsController.instance.settings.logoSizePercent, 140.0);
+          expect(SettingsController.instance.settings.logoSizePercent, 160.0);
+
+          final pill240 = find.text('240%');
+          await tester.ensureVisible(pill240);
+          await tester.pump();
+          await tester.tap(pill240);
+          await tester.pump(const Duration(milliseconds: 160));
+          expect(SettingsController.instance.settings.logoSizePercent, 240.0);
 
           // Apply custom Base64 logo + verify live preview + reset button appear
           await tester.runAsync(() async {
@@ -2990,6 +3026,20 @@ void main() {
           ),
         );
         expect(find.byType(FulookWatermarkWidget), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'StampStudioScreen(initialTab: 2) opens directly to Giao diện tab without overflow',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await _pumpAndCheckNoOverflow(
+          tester,
+          const StampStudioScreen(initialTab: 2),
+        );
+        expect(find.text('0% (Không nền)'), findsOneWidget);
+        expect(find.text('Logo & Tên thương hiệu'), findsOneWidget);
+        expect(find.byKey(const ValueKey('studio_logo_size_slider')), findsOneWidget);
       },
     );
   });
