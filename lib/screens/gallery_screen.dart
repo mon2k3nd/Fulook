@@ -4946,6 +4946,11 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
         await controller.setPlaybackSpeed(_playbackSpeed);
       }
 
+      if (!mounted || gen != _loadGeneration) {
+        await controller.dispose();
+        return;
+      }
+
       controller.addListener(_onVideoTick);
       setState(() {
         _controller = controller;

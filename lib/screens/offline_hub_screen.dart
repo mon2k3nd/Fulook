@@ -764,98 +764,22 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
 
   Future<void> _showAddSavedPlaceDialog() async {
     HapticFeedback.selectionClick();
-    final c = context.fulook;
     final currentAddr = (_locationService.currentAddress ?? '').trim();
     final defaultName = currentAddr.isNotEmpty
         ? currentAddr.split(',').first.trim()
         : '';
 
-    final nameCtrl = TextEditingController(text: defaultName);
-    final addrCtrl = TextEditingController(text: currentAddr);
-
-    final saved = await showDialog<bool>(
+    final result = await showDialog<({String name, String address})>(
       context: context,
-      builder: (dialogCtx) {
-        return AlertDialog(
-          backgroundColor: c.bgCard,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Text(
-            'Lưu vị trí hiện tại',
-            style: TextStyle(
-              color: c.ink,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  textInputAction: TextInputAction.next,
-                  style: TextStyle(color: c.ink, fontSize: 13.5),
-                  decoration: InputDecoration(
-                    hintText: 'Tên gợi nhớ (VD: Công trường A1)',
-                    hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
-                    filled: true,
-                    fillColor: c.bgControl,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: addrCtrl,
-                  maxLines: 2,
-                  minLines: 1,
-                  textInputAction: TextInputAction.done,
-                  style: TextStyle(color: c.ink, fontSize: 13.5),
-                  decoration: InputDecoration(
-                    hintText: 'Số nhà, tên đường, khu vực...',
-                    hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
-                    filled: true,
-                    fillColor: c.bgControl,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: Text('Hủy', style: TextStyle(color: c.ink2)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(true),
-              style: TextButton.styleFrom(foregroundColor: c.skyDeep),
-              child: const Text(
-                'Lưu',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
-        );
-      },
+      builder: (_) => _AddSavedPlaceDialog(
+        initialName: defaultName,
+        initialAddress: currentAddr,
+      ),
     );
 
-    final nameText = nameCtrl.text.trim();
-    final addrText = addrCtrl.text.trim();
-    nameCtrl.dispose();
-    addrCtrl.dispose();
-
-    if (saved != true || !mounted) return;
+    if (result == null || !mounted) return;
+    final nameText = result.name.trim();
+    final addrText = result.address.trim();
     if (nameText.isEmpty && addrText.isEmpty) {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
@@ -1360,5 +1284,116 @@ class _GnssSkyplotPainter extends CustomPainter {
   bool shouldRepaint(covariant _GnssSkyplotPainter oldDelegate) {
     return oldDelegate.colors != colors ||
         !listEquals(oldDelegate.satellites, satellites);
+  }
+}
+
+class _AddSavedPlaceDialog extends StatefulWidget {
+  final String initialName;
+  final String initialAddress;
+
+  const _AddSavedPlaceDialog({
+    required this.initialName,
+    required this.initialAddress,
+  });
+
+  @override
+  State<_AddSavedPlaceDialog> createState() => _AddSavedPlaceDialogState();
+}
+
+class _AddSavedPlaceDialogState extends State<_AddSavedPlaceDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _addrCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName);
+    _addrCtrl = TextEditingController(text: widget.initialAddress);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _addrCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.fulook;
+    return AlertDialog(
+      backgroundColor: c.bgCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+      ),
+      title: Text(
+        'Lưu vị trí hiện tại',
+        style: TextStyle(
+          color: c.ink,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _nameCtrl,
+              textInputAction: TextInputAction.next,
+              style: TextStyle(color: c.ink, fontSize: 13.5),
+              decoration: InputDecoration(
+                hintText: 'Tên gợi nhớ (VD: Công trường A1)',
+                hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                filled: true,
+                fillColor: c.bgControl,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _addrCtrl,
+              maxLines: 2,
+              minLines: 1,
+              textInputAction: TextInputAction.done,
+              style: TextStyle(color: c.ink, fontSize: 13.5),
+              decoration: InputDecoration(
+                hintText: 'Số nhà, tên đường, khu vực...',
+                hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                filled: true,
+                fillColor: c.bgControl,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('Hủy', style: TextStyle(color: c.ink2)),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop((
+            name: _nameCtrl.text,
+            address: _addrCtrl.text,
+          )),
+          style: TextButton.styleFrom(foregroundColor: c.skyDeep),
+          child: const Text(
+            'Lưu',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    );
   }
 }

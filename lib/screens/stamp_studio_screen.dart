@@ -521,6 +521,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 ),
                 Expanded(
                   child: ListView(
+                    key: ValueKey('studio_portrait_tab_$_activeTab'),
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     padding: EdgeInsets.fromLTRB(16, 2, 16, bottomPad),
@@ -603,6 +604,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                       ),
                       Expanded(
                         child: ListView(
+                          key: ValueKey('studio_landscape_tab_$_activeTab'),
                           keyboardDismissBehavior:
                               ScrollViewKeyboardDismissBehavior.onDrag,
                           padding: EdgeInsets.fromLTRB(10, 2, 14, bottomPad),
@@ -1973,7 +1975,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     String liveAddress,
   ) async {
     HapticFeedback.selectionClick();
-    final c = context.fulook;
     final currentText = settings.useCustomAddress
         ? _customAddressController.text.trim()
         : (_currentAddress ?? '').trim();
@@ -1984,91 +1985,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ? seedAddress.split(',').first.trim()
         : '';
 
-    final nameCtrl = TextEditingController(text: seedName);
-    final addrCtrl = TextEditingController(text: seedAddress);
-
-    final confirmed = await showDialog<bool>(
+    final result = await showDialog<({String name, String address})>(
       context: context,
-      builder: (dialogCtx) {
-        return AlertDialog(
-          backgroundColor: c.bgCard,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Text(
-            'Ghim vị trí này',
-            style: TextStyle(
-              color: c.ink,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  textInputAction: TextInputAction.next,
-                  style: TextStyle(color: c.ink, fontSize: 13.5),
-                  decoration: InputDecoration(
-                    hintText: 'Tên địa điểm (VD: Trạm B2)',
-                    hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
-                    filled: true,
-                    fillColor: c.bgControl,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: addrCtrl,
-                  minLines: 1,
-                  maxLines: 2,
-                  textInputAction: TextInputAction.done,
-                  style: TextStyle(color: c.ink, fontSize: 13.5),
-                  decoration: InputDecoration(
-                    hintText: 'Số nhà, đường, khu vực...',
-                    hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
-                    filled: true,
-                    fillColor: c.bgControl,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: Text('Hủy', style: TextStyle(color: c.ink2)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(true),
-              style: TextButton.styleFrom(foregroundColor: c.skyDeep),
-              child: const Text(
-                'Ghim',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
-        );
-      },
+      builder: (_) => _PinPlaceDialog(
+        initialName: seedName,
+        initialAddress: seedAddress,
+      ),
     );
 
-    final nameText = nameCtrl.text.trim();
-    final addrText = addrCtrl.text.trim();
-    nameCtrl.dispose();
-    addrCtrl.dispose();
-
-    if (confirmed != true || !mounted) return;
+    if (result == null || !mounted) return;
+    final nameText = result.name.trim();
+    final addrText = result.address.trim();
     if (nameText.isEmpty && addrText.isEmpty) {
       final messenger = ScaffoldMessenger.maybeOf(context);
       messenger?.clearSnackBars();
@@ -2690,6 +2617,16 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             duration: Duration(seconds: 2),
           ),
         );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)
+        ?..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Không thể chọn ảnh logo lúc này'),
+            duration: Duration(seconds: 2),
+          ),
+        );
     } finally {
       if (mounted) {
         setState(() => _isPickingLogo = false);
@@ -2700,42 +2637,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   }
 
   Future<void> _editBrandNameDialog(SettingsModel settings) async {
-    final ctrl = TextEditingController(text: settings.appName);
-    final c = context.fulook;
     final updated = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: c.bgChrome,
-        title: Text(
-          'Tên thương hiệu trên tem',
-          style: TextStyle(color: c.ink, fontSize: 16, fontWeight: FontWeight.w700),
-        ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          style: TextStyle(color: c.ink, fontSize: 14),
-          decoration: InputDecoration(
-            hintText: 'VD: FULOOK hoặc để trống nếu chỉ hiện logo',
-            hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Hủy', style: TextStyle(color: c.ink2)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: Text(
-              'Lưu',
-              style: TextStyle(color: c.skyDeep, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
-      ),
+      builder: (_) => _BrandNameDialog(initialName: settings.appName),
     );
-    ctrl.dispose();
-    if (updated != null) {
+    if (updated != null && mounted) {
       await _controller.updateSettings(appName: updated, showAppName: true);
     }
   }
@@ -3093,7 +2999,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       activeTrackColor: c.skyDeep,
       inactiveTrackColor: c.bgControl,
       thumbColor: Colors.white,
-      overlayColor: c.sky.withValues(alpha: 0.16),
+      overlayColor: c.skyDeep.withValues(alpha: 0.14),
       trackHeight: 4,
       thumbShape: const RoundSliderThumbShape(
         enabledThumbRadius: 9.5,
@@ -3349,6 +3255,175 @@ class _CornerIndicatorGlyph extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PinPlaceDialog extends StatefulWidget {
+  final String initialName;
+  final String initialAddress;
+
+  const _PinPlaceDialog({
+    required this.initialName,
+    required this.initialAddress,
+  });
+
+  @override
+  State<_PinPlaceDialog> createState() => _PinPlaceDialogState();
+}
+
+class _PinPlaceDialogState extends State<_PinPlaceDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _addrCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName);
+    _addrCtrl = TextEditingController(text: widget.initialAddress);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _addrCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.fulook;
+    return AlertDialog(
+      backgroundColor: c.bgCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+      ),
+      title: Text(
+        'Ghim vị trí này',
+        style: TextStyle(
+          color: c.ink,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _nameCtrl,
+              textInputAction: TextInputAction.next,
+              style: TextStyle(color: c.ink, fontSize: 13.5),
+              decoration: InputDecoration(
+                hintText: 'Tên địa điểm (VD: Trạm B2)',
+                hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                filled: true,
+                fillColor: c.bgControl,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _addrCtrl,
+              minLines: 1,
+              maxLines: 2,
+              textInputAction: TextInputAction.done,
+              style: TextStyle(color: c.ink, fontSize: 13.5),
+              decoration: InputDecoration(
+                hintText: 'Số nhà, đường, khu vực...',
+                hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                filled: true,
+                fillColor: c.bgControl,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('Hủy', style: TextStyle(color: c.ink2)),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop((
+            name: _nameCtrl.text,
+            address: _addrCtrl.text,
+          )),
+          style: TextButton.styleFrom(foregroundColor: c.skyDeep),
+          child: const Text(
+            'Ghim',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _BrandNameDialog extends StatefulWidget {
+  final String initialName;
+
+  const _BrandNameDialog({required this.initialName});
+
+  @override
+  State<_BrandNameDialog> createState() => _BrandNameDialogState();
+}
+
+class _BrandNameDialogState extends State<_BrandNameDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.fulook;
+    return AlertDialog(
+      backgroundColor: c.bgChrome,
+      title: Text(
+        'Tên thương hiệu trên tem',
+        style: TextStyle(color: c.ink, fontSize: 16, fontWeight: FontWeight.w700),
+      ),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        style: TextStyle(color: c.ink, fontSize: 14),
+        decoration: InputDecoration(
+          hintText: 'VD: FULOOK hoặc để trống nếu chỉ hiện logo',
+          hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('Hủy', style: TextStyle(color: c.ink2)),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+          child: Text(
+            'Lưu',
+            style: TextStyle(color: c.skyDeep, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
     );
   }
 }
