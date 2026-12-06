@@ -97,6 +97,7 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isRequestingMicPermission = false;
   bool _pendingAudioEnableAfterInit = false;
   bool _isPushingRoute = false;
+  bool _isModalSheetOpen = false;
   Future<void>? _pauseFuture;
   bool _isAppPaused = false;
   bool _isRoutePaused = false;
@@ -367,7 +368,7 @@ class _CameraScreenState extends State<CameraScreen>
       _isAndroid &&
       !_isAppPaused &&
       !_isRoutePaused &&
-      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      (_subscribedRoute?.isCurrent ?? true) &&
       SettingsController.instance.settings.volumeKeyShutter;
 
   int get _rawSensorQuarterTurns {
@@ -1069,7 +1070,7 @@ class _CameraScreenState extends State<CameraScreen>
       if (!mounted || _isAppPaused) return;
     }
     if (!mounted) return;
-    if (ModalRoute.of(context)?.isCurrent ?? true) _lockPortrait();
+    if (_subscribedRoute?.isCurrent ?? true) _lockPortrait();
     _syncHardwareSensors();
     unawaited(_syncVolumeShutter());
     LocationService.instance.checkAndRequestPermission();
@@ -1092,6 +1093,7 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   void dispose() {
     fulookRouteObserver.unsubscribe(this);
+    _subscribedRoute = null;
     unawaited(_syncVolumeShutter(forceEnabled: false));
     WidgetsBinding.instance.removeObserver(this);
     _unlockOrientations();
@@ -3701,8 +3703,9 @@ class _CameraScreenState extends State<CameraScreen>
                           ],
                         ),
                       ),
-                      Tooltip(
-                        message: 'Đóng công cụ',
+                      Semantics(
+                        button: true,
+                        label: 'Đóng công cụ',
                         child: InkWell(
                           onTap: _closeQuickTools,
                           borderRadius: BorderRadius.circular(18),
@@ -4064,12 +4067,13 @@ class _CameraScreenState extends State<CameraScreen>
             ),
             Expanded(
               child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
+                data: SliderThemeData(
                   activeTrackColor: colors.skyDeep,
                   inactiveTrackColor: colors.bgControl,
                   thumbColor: colors.skyDeep,
                   overlayColor: colors.sky.withValues(alpha: 0.16),
                   trackHeight: 3,
+                  showValueIndicator: ShowValueIndicator.never,
                   thumbShape: const RoundSliderThumbShape(
                     enabledThumbRadius: 7,
                   ),
@@ -4181,12 +4185,13 @@ class _CameraScreenState extends State<CameraScreen>
             ),
             Expanded(
               child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
+                data: SliderThemeData(
                   activeTrackColor: colors.skyDeep,
                   inactiveTrackColor: colors.bgControl,
                   thumbColor: colors.skyDeep,
                   overlayColor: colors.sky.withValues(alpha: 0.16),
                   trackHeight: 3,
+                  showValueIndicator: ShowValueIndicator.never,
                   thumbShape: const RoundSliderThumbShape(
                     enabledThumbRadius: 7,
                   ),
@@ -4925,31 +4930,37 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _openQuickSurveyNoteSheet() async {
-    if (_isRecordingVideo) return;
+    if (_isRecordingVideo || _isModalSheetOpen || !mounted) return;
     if (_countdownRemaining > 0) _cancelCountdown();
     _closeQuickTools();
     HapticFeedback.selectionClick();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _QuickSurveyNoteSheet(
-        onSaved: () {
-          if (mounted) {
-            _showMicroToast('Đã cập nhật ghi chú thực địa');
-          }
-        },
-      ),
-    );
+    _isModalSheetOpen = true;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => _QuickSurveyNoteSheet(
+          onSaved: () {
+            if (mounted) {
+              _showMicroToast('Đã cập nhật ghi chú thực địa');
+            }
+          },
+        ),
+      );
+    } finally {
+      _isModalSheetOpen = false;
+    }
   }
 
   Future<void> _openSavedPlacesQuickPicker() async {
-    if (_isRecordingVideo) return;
+    if (_isRecordingVideo || _isModalSheetOpen || !mounted) return;
     if (_countdownRemaining > 0) _cancelCountdown();
     _closeQuickTools();
     HapticFeedback.selectionClick();
-
-    await showModalBottomSheet<void>(
+    _isModalSheetOpen = true;
+    try {
+      await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -5113,6 +5124,9 @@ class _CameraScreenState extends State<CameraScreen>
         );
       },
     );
+    } finally {
+      _isModalSheetOpen = false;
+    }
   }
 
   Widget _buildSavedPlacePickerRow({
@@ -5633,11 +5647,12 @@ class _CameraScreenState extends State<CameraScreen>
           const SizedBox(width: 4),
           Expanded(
             child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
+              data: SliderThemeData(
                 trackHeight: 3,
                 activeTrackColor: colors.sky,
                 inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
                 thumbColor: Colors.white,
+                showValueIndicator: ShowValueIndicator.never,
                 thumbShape:
                     const RoundSliderThumbShape(enabledThumbRadius: 6.5),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
