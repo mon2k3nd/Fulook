@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -141,6 +142,8 @@ class WatermarkService {
 
   static ui.Image? _cachedLogoImage;
   static Future<ui.Image?>? _logoLoadFuture;
+  static String _cachedCustomLogoB64 = '';
+  static ui.Image? _cachedCustomLogoImage;
 
   static String normalizeVietnamese(String str) => _normalizeVietnamese(str);
 
@@ -163,7 +166,28 @@ class WatermarkService {
     return '$path.$ext';
   }
 
-  Future<ui.Image?> _getLogoImage() async {
+  Future<ui.Image?> _getLogoImage(SettingsModel settings) async {
+    final customB64 = settings.customLogoBase64.trim();
+    if (customB64.isNotEmpty) {
+      if (customB64 == _cachedCustomLogoB64 &&
+          _cachedCustomLogoImage != null) {
+        return _cachedCustomLogoImage;
+      }
+      ui.Codec? customCodec;
+      try {
+        final bytes = base64Decode(customB64);
+        customCodec = await ui.instantiateImageCodec(bytes);
+        final frame = await customCodec.getNextFrame();
+        _cachedCustomLogoB64 = customB64;
+        _cachedCustomLogoImage = frame.image;
+        return _cachedCustomLogoImage;
+      } catch (e) {
+        debugPrint('WatermarkService: custom logo decode failed: $e');
+      } finally {
+        customCodec?.dispose();
+      }
+    }
+
     if (_cachedLogoImage != null) return _cachedLogoImage;
     if (_logoLoadFuture != null) return _logoLoadFuture;
 
@@ -635,7 +659,9 @@ class WatermarkService {
     ).text;
     final cleanNote = settings.customNote.trim();
 
-    final showBrand = settings.showAppName && cleanBrand.isNotEmpty;
+    final hasCustomLogo = settings.customLogoBase64.trim().isNotEmpty;
+    final showBrand =
+        settings.showAppName && (cleanBrand.isNotEmpty || hasCustomLogo);
     final showProject = settings.showProject && cleanProject.isNotEmpty;
     final showInspector = settings.showInspector && cleanInspector.isNotEmpty;
     final showAddress = settings.showAddress && cleanAddress.isNotEmpty;
@@ -662,7 +688,7 @@ class WatermarkService {
 
     if (!hasContent) return const _PreparedWatermark.empty();
 
-    final logoImage = showBrand ? await _getLogoImage() : null;
+    final logoImage = showBrand ? await _getLogoImage(settings) : null;
     final now = timestamp ?? DateTime.now();
     final clusterScale =
         settings.fontScalePercent.clamp(60.0, 180.0) / 100.0;
@@ -744,16 +770,17 @@ class WatermarkService {
     // 1. Top badge row (Brand + optional Project pill)
     final includeProjectInBadge = styleIndex != 1 && showProject;
     if (showBrand || includeProjectInBadge) {
-      final iconSize = 15.0 * s;
-      final iconGap = 5.0 * s;
+      final logoScale = settings.logoSizePercent.clamp(60.0, 200.0) / 100.0;
+      final iconSize = 18.0 * s * logoScale;
+      final iconGap = cleanBrand.isNotEmpty ? 6.0 * s : 0.0;
       final gapBetween = 6.0 * s;
 
-      final brandTp = showBrand
+      final brandTp = (showBrand && cleanBrand.isNotEmpty)
           ? makePainter(
               TextSpan(
                 text: cleanBrand,
                 style: TextStyle(
-                  color: const Color(0xFF7DD3FC),
+                  color: Colors.white,
                   fontSize: 11.0 * fs,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1.0 * fs,
@@ -789,15 +816,18 @@ class WatermarkService {
 
       final pillW = projTp != null ? projTp.width + pillPadX * 2 : 0.0;
       final pillH = projTp != null ? projTp.height + pillPadY * 2 : 0.0;
-      final brandW = brandTp != null
-          ? (logoImage != null ? iconSize + iconGap : 0.0) + brandTp.width
+      final brandW = showBrand
+          ? (logoImage != null ? iconSize + iconGap : 0.0) +
+              (brandTp?.width ?? 0.0)
           : 0.0;
-      final brandH = brandTp != null
-          ? (logoImage != null ? math.max(iconSize, brandTp.height) : brandTp.height)
+      final brandH = showBrand
+          ? (logoImage != null
+              ? math.max(iconSize, brandTp?.height ?? 0.0)
+              : (brandTp?.height ?? 0.0))
           : 0.0;
 
-      final both = brandTp != null && projTp != null;
-      final singleLine =
+      final both = showBrand && projTp != null;
+      final singleLine = !both ||
           (brandW + (both ? gapBetween : 0.0) + pillW) <= textColumnMaxW;
       final blockW = singleLine
           ? brandW + (both ? gapBetween : 0.0) + pillW
@@ -813,38 +843,54 @@ class WatermarkService {
         bottomGap: 4.0 * s,
         paint: (Canvas canvas, double x, double y, double colW) {
           void paintBrand(double bx, double by) {
-            if (brandTp == null) return;
+            if (!showBrand) return;
             if (logoImage != null) {
+              final imgW = logoImage.width.toDouble();
+              final imgH = logoImage.height.toDouble();
+              final fitScale = math.min(iconSize / imgW, iconSize / imgH);
+              final drawW = imgW * fitScale;
+              final drawH = imgH * fitScale;
+              final dst = Rect.fromLTWH(
+                bx + (iconSize - drawW) / 2.0,
+                by + (brandH - drawH) / 2.0,
+                drawW,
+                drawH,
+              );
               canvas.drawImageRect(
                 logoImage,
-                Rect.fromLTWH(
-                  0,
-                  0,
-                  logoImage.width.toDouble(),
-                  logoImage.height.toDouble(),
-                ),
-                Rect.fromLTWH(bx, by + (brandH - iconSize) / 2.0, iconSize, iconSize),
+                Rect.fromLTWH(0, 0, imgW, imgH),
+                dst,
                 Paint()
                   ..filterQuality = FilterQuality.high
                   ..isAntiAlias = true,
               );
-              brandTp.paint(
-                canvas,
-                Offset(bx + iconSize + iconGap, by + (brandH - brandTp.height) / 2.0),
-              );
-            } else {
+              if (brandTp != null) {
+                brandTp.paint(
+                  canvas,
+                  Offset(bx + iconSize + iconGap, by + (brandH - brandTp.height) / 2.0),
+                );
+              }
+            } else if (brandTp != null) {
               brandTp.paint(canvas, Offset(bx, by + (brandH - brandTp.height) / 2.0));
             }
           }
 
           void paintPill(double px, double py) {
             if (projTp == null) return;
+            final rrect = RRect.fromRectAndRadius(
+              Rect.fromLTWH(px, py, pillW, pillH),
+              Radius.circular(6.0 * s),
+            );
             canvas.drawRRect(
-              RRect.fromRectAndRadius(
-                Rect.fromLTWH(px, py, pillW, pillH),
-                Radius.circular(6.0 * s),
-              ),
-              Paint()..color = const Color(0xD90EA5E9),
+              rrect,
+              Paint()..color = const Color(0xB30F172A),
+            );
+            canvas.drawRRect(
+              rrect,
+              Paint()
+                ..color = Colors.white.withValues(alpha: 0.24)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 0.8 * s,
             );
             projTp.paint(canvas, Offset(px + pillPadX, py + pillPadY));
           }
@@ -859,7 +905,7 @@ class WatermarkService {
               }
               paintBrand(curX, y + (blockH - brandH) / 2.0);
             } else {
-              if (brandTp != null) {
+              if (showBrand) {
                 paintBrand(curX, y + (blockH - brandH) / 2.0);
                 curX += brandW + gapBetween;
               }
@@ -868,13 +914,12 @@ class WatermarkService {
           } else {
             double curY = y;
             void drawStackedBrand() {
-              if (brandTp == null) return;
+              if (!showBrand) return;
               paintBrand(isRightAligned ? (x + colW - brandW) : x, curY);
               curY += brandH + 4.0 * s;
             }
 
             void drawStackedPill() {
-              if (projTp == null) return;
               paintPill(isRightAligned ? (x + colW - pillW) : x, curY);
               curY += pillH + 4.0 * s;
             }
@@ -955,7 +1000,7 @@ class WatermarkService {
                 TextSpan(
                   text: gnssLine,
                   style: TextStyle(
-                    color: const Color(0xFF7DD3FC),
+                    color: Colors.white.withValues(alpha: 0.90),
                     fontSize: 10.5 * fs,
                     fontWeight: FontWeight.w600,
                     fontFamily: 'monospace',

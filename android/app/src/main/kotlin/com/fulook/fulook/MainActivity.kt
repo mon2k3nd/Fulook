@@ -2,7 +2,9 @@ package com.fulook.fulook
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -86,6 +88,8 @@ class MainActivity : FlutterActivity() {
         private const val VOLUME_SHUTTER_CHANNEL = "com.fulook.fulook/volume_shutter"
         private const val VOLUME_SHUTTER_CTRL_CHANNEL = "com.fulook.fulook/volume_shutter_ctrl"
         private const val CAMERA_LENS_CHANNEL = "com.fulook.fulook/camera_lens"
+        private const val MEDIA_PICKER_CHANNEL = "com.fulook.fulook/media_picker"
+        private const val REQ_PICK_LOGO_IMAGE = 7401
 
         // Orientation hysteresis: switch only when within <= 30 deg of the new cardinal angle
         // (deadband +/- 15 deg around 45 / 135 / 225 / 315 deg).
@@ -152,6 +156,7 @@ class MainActivity : FlutterActivity() {
     // Hardware volume key shutter state
     private var volumeShutterEnabled = false
     private var volumeShutterSink: EventChannel.EventSink? = null
+    private var pendingLogoPickerResult: MethodChannel.Result? = null
 
     // Cached native audio resources
     private var mediaActionSound: MediaActionSound? = null
@@ -324,6 +329,67 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 12. Native Offline Logo Image Picker (zero external plugin dependency)
+        MethodChannel(messenger, MEDIA_PICKER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pickImageBytes" -> {
+                    if (pendingLogoPickerResult != null) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        pendingLogoPickerResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_PICK_LOGO_IMAGE)
+                    } catch (_: Exception) {
+                        pendingLogoPickerResult = null
+                        result.success(null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_PICK_LOGO_IMAGE) {
+            val pending = pendingLogoPickerResult
+            pendingLogoPickerResult = null
+            if (pending != null) {
+                if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                    pending.success(null)
+                    return
+                }
+                val uri = data.data!!
+                imageEncodeExecutor.execute {
+                    try {
+                        val bytes = contentResolver.openInputStream(uri)?.use { stream ->
+                            stream.readBytes()
+                        }
+                        val valid = if (bytes != null && bytes.isNotEmpty() && bytes.size <= 12 * 1024 * 1024) {
+                            bytes
+                        } else {
+                            null
+                        }
+                        Handler(Looper.getMainLooper()).post {
+                            pending.success(valid)
+                        }
+                    } catch (_: Exception) {
+                        Handler(Looper.getMainLooper()).post {
+                            pending.success(null)
+                        }
+                    }
+                }
+                return
+            }
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onStart() {

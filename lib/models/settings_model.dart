@@ -304,6 +304,8 @@ class SettingsModel {
   final bool showCounter;
   final int photoCounter;
   final bool showAnchorDistance;
+  final String customLogoBase64;
+  final double logoSizePercent;
 
   const SettingsModel({
     this.showWatermark = true,
@@ -339,7 +341,7 @@ class SettingsModel {
     this.showInspector = false,
     this.inspectorName = '',
     this.fontScalePercent = 100.0,
-    this.stampBgOpacity = 0.28,
+    this.stampBgOpacity = 0.0,
     this.accentBarColorValue = 0xFFFFFFFF,
     this.shadowStyle = WatermarkShadowStyle.soft,
     this.showLevel = false,
@@ -355,6 +357,8 @@ class SettingsModel {
     this.showCounter = false,
     this.photoCounter = 1,
     this.showAnchorDistance = false,
+    this.customLogoBase64 = '',
+    this.logoSizePercent = 100.0,
   });
 
   /// Backward-compatible boolean view of [gridType].
@@ -374,6 +378,7 @@ class SettingsModel {
   static const String _keyCleanStampV2Migrated = 'fulook_clean_stamp_v2_migrated';
   static const String _keyWhiteAccentV3Migrated = 'fulook_white_accent_v3_migrated';
   static const String _keyCleanLevelV4Migrated = 'fulook_clean_level_v4_migrated';
+  static const String _keyCleanNoBgV5Migrated = 'fulook_clean_nobg_v5_migrated';
 
   static const String _keyShowWatermark = 'fulook_show_watermark';
   static const String _keyShowAppName = 'fulook_show_app_name';
@@ -425,6 +430,8 @@ class SettingsModel {
   static const String _keyShowCounter = 'fulook_show_counter';
   static const String _keyPhotoCounter = 'fulook_photo_counter';
   static const String _keyShowAnchorDistance = 'fulook_show_anchor_distance';
+  static const String _keyCustomLogoBase64 = 'fulook_custom_logo_b64';
+  static const String _keyLogoSizePercent = 'fulook_logo_size_percent';
 
   static double _clampFiniteDouble(
     double? value,
@@ -488,6 +495,8 @@ class SettingsModel {
     bool? showCounter,
     int? photoCounter,
     bool? showAnchorDistance,
+    String? customLogoBase64,
+    double? logoSizePercent,
   }) {
     return SettingsModel(
       showWatermark: showWatermark ?? this.showWatermark,
@@ -554,6 +563,13 @@ class SettingsModel {
       showCounter: showCounter ?? this.showCounter,
       photoCounter: (photoCounter ?? this.photoCounter).clamp(1, 999999),
       showAnchorDistance: showAnchorDistance ?? this.showAnchorDistance,
+      customLogoBase64: customLogoBase64 ?? this.customLogoBase64,
+      logoSizePercent: _clampFiniteDouble(
+        logoSizePercent,
+        this.logoSizePercent,
+        60.0,
+        200.0,
+      ),
     );
   }
 
@@ -609,6 +625,8 @@ class SettingsModel {
       'showCounter': showCounter,
       'photoCounter': photoCounter,
       'showAnchorDistance': showAnchorDistance,
+      'customLogoBase64': customLogoBase64,
+      'logoSizePercent': logoSizePercent,
     };
   }
 
@@ -707,7 +725,7 @@ class SettingsModel {
       fontScalePercent:
           readDouble('fontScalePercent', 100.0, min: 60.0, max: 180.0),
       stampBgOpacity:
-          readDouble('stampBgOpacity', 0.28, min: 0.0, max: 0.65),
+          readDouble('stampBgOpacity', 0.0, min: 0.0, max: 0.65),
       accentBarColorValue: readInt('accentBarColorValue', 0xFFFFFFFF),
       shadowStyle: WatermarkShadowStyle.values.firstWhere(
         (e) => e.name == map['shadowStyle'],
@@ -732,6 +750,9 @@ class SettingsModel {
       showCounter: readBool('showCounter', false),
       photoCounter: readInt('photoCounter', 1, min: 1, max: 999999),
       showAnchorDistance: readBool('showAnchorDistance', false),
+      customLogoBase64: readString('customLogoBase64', ''),
+      logoSizePercent:
+          readDouble('logoSizePercent', 100.0, min: 60.0, max: 200.0),
     );
   }
 
@@ -798,7 +819,7 @@ class SettingsModel {
       final rawProjectName = readString(_keyProjectName, '');
       final rawShowProject = readBool(_keyShowProject, false);
       final rawStampBgOpacity =
-          readDouble(_keyStampBgOpacity, 0.28, min: 0.0, max: 0.65);
+          readDouble(_keyStampBgOpacity, 0.0, min: 0.0, max: 0.65);
 
       final isLegacyDemoProject =
           rawProjectName.trim() == _legacyDemoProjectTag;
@@ -820,8 +841,7 @@ class SettingsModel {
         migratedShowHash = false;
         migratedShowProject = false;
         migratedProjectName = '';
-        migratedStampBgOpacity =
-            rawStampBgOpacity == 0.0 ? 0.28 : rawStampBgOpacity;
+        migratedStampBgOpacity = rawStampBgOpacity;
         try {
           await Future.wait([
             prefs.setBool(_keyShowCoordinates, false),
@@ -831,7 +851,6 @@ class SettingsModel {
             prefs.setBool(_keyShowHash, false),
             prefs.setBool(_keyShowProject, false),
             prefs.setString(_keyProjectName, ''),
-            prefs.setDouble(_keyStampBgOpacity, migratedStampBgOpacity),
             prefs.setBool(_keyCleanStampV2Migrated, true),
           ]);
         } catch (e) {
@@ -892,6 +911,22 @@ class SettingsModel {
         }
       } else {
         migratedShowLevel = readBool(_keyShowLevel, false);
+      }
+
+      final isCleanNoBgV5Migrated = readBool(_keyCleanNoBgV5Migrated, false);
+      final double finalStampBgOpacity;
+      if (!isCleanNoBgV5Migrated) {
+        finalStampBgOpacity = 0.0;
+        try {
+          await Future.wait([
+            prefs.setDouble(_keyStampBgOpacity, 0.0),
+            prefs.setBool(_keyCleanNoBgV5Migrated, true),
+          ]);
+        } catch (e) {
+          debugPrint('SettingsModel.load clean-nobg-v5 migration error: $e');
+        }
+      } else {
+        finalStampBgOpacity = migratedStampBgOpacity;
       }
 
       final rawGridTypeName = readString(_keyGridType, '');
@@ -962,7 +997,7 @@ class SettingsModel {
         inspectorName: readString(_keyInspectorName, ''),
         fontScalePercent:
             readDouble(_keyFontScalePercent, 100.0, min: 60.0, max: 180.0),
-        stampBgOpacity: migratedStampBgOpacity,
+        stampBgOpacity: finalStampBgOpacity,
         accentBarColorValue: migratedAccentBarColorValue,
         shadowStyle: readEnum(
           _keyShadowStyle,
@@ -990,6 +1025,9 @@ class SettingsModel {
         showCounter: readBool(_keyShowCounter, false),
         photoCounter: readInt(_keyPhotoCounter, 1, min: 1, max: 999999),
         showAnchorDistance: readBool(_keyShowAnchorDistance, false),
+        customLogoBase64: readString(_keyCustomLogoBase64, ''),
+        logoSizePercent:
+            readDouble(_keyLogoSizePercent, 100.0, min: 60.0, max: 200.0),
       );
     } catch (e) {
       debugPrint('SettingsModel.load error (using defaults): $e');
@@ -1061,6 +1099,14 @@ class SettingsModel {
         prefs.setBool(_keyShowCounter, showCounter),
         prefs.setInt(_keyPhotoCounter, photoCounter.clamp(1, 999999)),
         prefs.setBool(_keyShowAnchorDistance, showAnchorDistance),
+        if (customLogoBase64.isNotEmpty)
+          prefs.setString(_keyCustomLogoBase64, customLogoBase64)
+        else
+          prefs.remove(_keyCustomLogoBase64),
+        prefs.setDouble(
+          _keyLogoSizePercent,
+          logoSizePercent.clamp(60.0, 200.0).toDouble(),
+        ),
       ]);
     } catch (e) {
       debugPrint('SettingsModel.save error: $e');
@@ -1120,7 +1166,9 @@ class SettingsModel {
           colorFilter == other.colorFilter &&
           showCounter == other.showCounter &&
           photoCounter == other.photoCounter &&
-          showAnchorDistance == other.showAnchorDistance;
+          showAnchorDistance == other.showAnchorDistance &&
+          customLogoBase64 == other.customLogoBase64 &&
+          logoSizePercent == other.logoSizePercent;
 
   @override
   int get hashCode => Object.hashAll([
@@ -1173,6 +1221,8 @@ class SettingsModel {
         showCounter,
         photoCounter,
         showAnchorDistance,
+        customLogoBase64,
+        logoSizePercent,
       ]);
 
   @override
@@ -1453,6 +1503,8 @@ class SettingsController extends ChangeNotifier {
     bool? showCounter,
     int? photoCounter,
     bool? showAnchorDistance,
+    String? customLogoBase64,
+    double? logoSizePercent,
   }) async {
     final updated = _settings.copyWith(
       showWatermark: showWatermark,
@@ -1506,6 +1558,8 @@ class SettingsController extends ChangeNotifier {
       showCounter: showCounter,
       photoCounter: photoCounter,
       showAnchorDistance: showAnchorDistance,
+      customLogoBase64: customLogoBase64,
+      logoSizePercent: logoSizePercent,
     );
     await update(updated);
   }

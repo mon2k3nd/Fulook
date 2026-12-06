@@ -5914,127 +5914,104 @@ class _CameraScreenState extends State<CameraScreen>
     final stops = _getQuickZoomStops();
     final activeIdx = _nearestQuickStopIndex(stops);
     const double itemW = 40.0;
-    const double pillH = 32.0;
-    const double padH = 3.0;
-    final glassBg = Color.lerp(
-      colors.bgControl.withValues(alpha: 0.88),
-      Colors.black.withValues(alpha: 0.42),
-      t,
-    )!;
-    final borderCol = Color.lerp(
-      colors.hairline,
-      Colors.white.withValues(alpha: 0.16),
-      t,
-    )!;
-    final activePillColor = Color.lerp(
+    const double rowH = 32.0;
+    final activeColor = Color.lerp(
       colors.isDark ? Colors.white : colors.ink,
       Colors.white,
       t,
     )!;
-    final activeInkColor = (t > 0.45 || colors.isDark)
-        ? const Color(0xFF0F172A)
-        : Colors.white;
+    final inactiveColor = Color.lerp(
+      colors.ink2.withValues(alpha: 0.72),
+      Colors.white.withValues(alpha: 0.62),
+      t,
+    )!;
+    final List<Shadow>? labelShadows = t > 0.3
+        ? const [
+            Shadow(
+              color: Color(0x88000000),
+              blurRadius: 6,
+              offset: Offset(0, 1),
+            ),
+          ]
+        : null;
 
     return Center(
       key: const ValueKey('compact_zoom'),
       child: FittedBox(
         fit: BoxFit.scaleDown,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: padH),
-          decoration: BoxDecoration(
-            color: glassBg,
-            borderRadius: BorderRadius.circular(pillH / 2),
-            border: Border.all(color: borderCol, width: 1.0),
-          ),
-          child: SizedBox(
-            width: stops.length * itemW,
-            height: pillH - 2.0,
-            child: Stack(
-              alignment: Alignment.centerLeft,
-              children: [
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  left: activeIdx * itemW,
-                  top: 2,
-                  bottom: 2,
+        child: SizedBox(
+          width: stops.length * itemW,
+          height: rowH,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: List.generate(stops.length, (i) {
+              final stop = stops[i];
+              final active = i == activeIdx;
+              final isExactStop = (_currentZoomLevel - stop).abs() <= 0.08;
+              final z = active && !isExactStop ? _currentZoomLevel : stop;
+              final label =
+                  '${(z - z.roundToDouble()).abs() < 0.05 ? z.round() : z.toStringAsFixed(1)}${active ? '×' : ''}';
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (!_canZoom) return;
+                  if (active && isExactStop) {
+                    HapticFeedback.selectionClick();
+                    setState(() => _isZoomDialExpanded = true);
+                    _scheduleZoomDialCollapse();
+                  } else {
+                    _animateZoomTo(stop, expandDial: false, emitTick: true);
+                  }
+                },
+                onLongPress: _canZoom
+                    ? () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _isZoomDialExpanded = true);
+                        _scheduleZoomDialCollapse();
+                      }
+                    : null,
+                child: SizedBox(
                   width: itemW,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: activePillColor,
-                      borderRadius: BorderRadius.circular((pillH - 6) / 2),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.14),
-                          blurRadius: 4,
-                          offset: const Offset(0, 1),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: List.generate(stops.length, (i) {
-                    final stop = stops[i];
-                    final active = i == activeIdx;
-                    final isExactStop = (_currentZoomLevel - stop).abs() <= 0.08;
-                    final z = active && !isExactStop ? _currentZoomLevel : stop;
-                    final label =
-                        '${(z - z.roundToDouble()).abs() < 0.05 ? z.round() : z.toStringAsFixed(1)}${active ? '×' : ''}';
-                    final textColor = active
-                        ? activeInkColor
-                        : Color.lerp(
-                            colors.ink2,
-                            Colors.white.withValues(alpha: 0.88),
-                            t,
-                          )!;
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        if (!_canZoom) return;
-                        if (active && isExactStop) {
-                          HapticFeedback.selectionClick();
-                          setState(() => _isZoomDialExpanded = true);
-                          _scheduleZoomDialCollapse();
-                        } else {
-                          _animateZoomTo(stop, expandDial: false, emitTick: true);
-                        }
-                      },
-                      onLongPress: _canZoom
-                          ? () {
-                              HapticFeedback.selectionClick();
-                              setState(() => _isZoomDialExpanded = true);
-                              _scheduleZoomDialCollapse();
-                            }
-                          : null,
-                      child: SizedBox(
-                        width: itemW,
-                        height: pillH - 2.0,
+                  height: rowH,
+                  child: Center(
+                    child: AnimatedRotation(
+                      turns: iconTurns,
+                      duration: _snapDur,
+                      curve: _snapCurve,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        width: active ? 30 : 30,
+                        height: 30,
+                        decoration: active
+                            ? BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: activeColor.withValues(alpha: 0.72),
+                                  width: 1.2,
+                                ),
+                              )
+                            : null,
                         child: Center(
-                          child: AnimatedRotation(
-                            turns: iconTurns,
-                            duration: _snapDur,
-                            curve: _snapCurve,
-                            child: Text(
-                              label,
-                              style: TextStyle(
-                                color: textColor,
-                                fontSize: active ? 11.5 : 12.0,
-                                fontWeight:
-                                    active ? FontWeight.w700 : FontWeight.w600,
-                                letterSpacing: -0.2,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              color: active ? activeColor : inactiveColor,
+                              fontSize: active ? 12.0 : 12.5,
+                              fontWeight:
+                                  active ? FontWeight.w700 : FontWeight.w600,
+                              letterSpacing: -0.2,
+                              shadows: labelShadows,
+                              fontFeatures: const [FontFeature.tabularFigures()],
                             ),
                           ),
                         ),
                       ),
-                    );
-                  }),
+                    ),
+                  ),
                 ),
-              ],
-            ),
+              );
+            }),
           ),
         ),
       ),
@@ -6046,14 +6023,30 @@ class _CameraScreenState extends State<CameraScreen>
     _CameraGeometry geo,
   ) {
     final focalMm = (_baseFocalMm * _currentZoomLevel).round();
+    final overlayT = geo.anyOverT.clamp(0.0, 1.0);
+    final inkColor = Color.lerp(
+      colors.isDark ? Colors.white : colors.ink,
+      Colors.white,
+      overlayT,
+    )!;
+    final subColor = inkColor.withValues(alpha: 0.65);
     final availW = geo.isLandscape
         ? math.max(220.0, geo.rightChromeStart - geo.leftChromeEnd - 16.0)
         : math.max(220.0, geo.screenW - 20.0);
     final dialW = math.min(332.0, availW);
     final dialH =
-        geo.isLandscape ? 78.0 : (geo.screenH < 620 ? 86.0 : 94.0);
-    final bandThickness = geo.isLandscape ? 46.0 : 54.0;
+        geo.isLandscape ? 74.0 : (geo.screenH < 620 ? 82.0 : 90.0);
+    final bandThickness = geo.isLandscape ? 42.0 : 48.0;
     final stops = _getQuickZoomStops();
+    final List<Shadow>? textShadows = overlayT > 0.25
+        ? const [
+            Shadow(
+              color: Color(0x99000000),
+              blurRadius: 8,
+              offset: Offset(0, 1),
+            ),
+          ]
+        : null;
 
     return Center(
       key: const ValueKey('expanded_vernier'),
@@ -6089,11 +6082,11 @@ class _CameraScreenState extends State<CameraScreen>
                       maxZoom: _dialMaxZoom,
                       bandThickness: bandThickness,
                       anchorStops: stops,
-                      domeColor: const Color(0xC80F172A),
-                      rimColor: Colors.white.withValues(alpha: 0.22),
-                      majorTickColor: Colors.white.withValues(alpha: 0.90),
-                      minorTickColor: Colors.white.withValues(alpha: 0.42),
-                      needleColor: Colors.white,
+                      domeColor: Colors.transparent,
+                      rimColor: inkColor.withValues(alpha: 0.20),
+                      majorTickColor: inkColor.withValues(alpha: 0.90),
+                      minorTickColor: inkColor.withValues(alpha: 0.38),
+                      needleColor: inkColor,
                     ),
                   ),
                 ),
@@ -6107,37 +6100,31 @@ class _CameraScreenState extends State<CameraScreen>
                     _zoomCollapseTimer?.cancel();
                     setState(() => _isZoomDialExpanded = false);
                   },
-                  child: Container(
+                  child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 3.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xCC0F172A),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.22),
-                        width: 0.9,
-                      ),
+                      horizontal: 10,
+                      vertical: 3,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           '${_currentZoomLevel.toStringAsFixed(1)}×',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                          style: TextStyle(
+                            color: inkColor,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            shadows: textShadows,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                         Text(
                           ' · ${focalMm}mm',
                           style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.72),
-                            fontSize: 11,
+                            color: subColor,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w600,
+                            shadows: textShadows,
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
@@ -6167,24 +6154,25 @@ class _CameraScreenState extends State<CameraScreen>
     final activeIndex = tabs.indexWhere((tab) => tab.$1 == _cameraMode);
     const double trackW = 264.0;
     const double itemW = trackW / 3.0;
-    final capsuleH = math.min(28.0, math.max(24.0, height - 2.0));
-    final capsuleBg = Color.lerp(
-      colors.bgControl.withValues(alpha: 0.72),
-      Colors.black.withValues(alpha: 0.34),
-      t,
-    )!;
-    final capsuleBorder = Color.lerp(
-      colors.hairline,
-      Colors.white.withValues(alpha: 0.14),
-      t,
-    )!;
-    final pillColor = Color.lerp(
+    final activeInk = Color.lerp(
       colors.isDark ? Colors.white : colors.ink,
       Colors.white,
       t,
     )!;
-    final activeInk =
-        (t > 0.45 || colors.isDark) ? const Color(0xFF0F172A) : Colors.white;
+    final inactiveInk = Color.lerp(
+      colors.ink2.withValues(alpha: 0.72),
+      Colors.white.withValues(alpha: 0.54),
+      t,
+    )!;
+    final List<Shadow>? textShadows = t > 0.3
+        ? const [
+            Shadow(
+              color: Color(0x88000000),
+              blurRadius: 6,
+              offset: Offset(0, 1),
+            ),
+          ]
+        : null;
 
     return SizedBox(
       height: height,
@@ -6208,77 +6196,66 @@ class _CameraScreenState extends State<CameraScreen>
             child: AnimatedOpacity(
               opacity: _isRecordingVideo ? 0.45 : 1.0,
               duration: _snapDur,
-              child: Container(
-                padding: const EdgeInsets.all(2.5),
-                decoration: BoxDecoration(
-                  color: capsuleBg,
-                  borderRadius: BorderRadius.circular((capsuleH + 4) / 2),
-                  border: Border.all(color: capsuleBorder, width: 0.9),
-                ),
-                child: SizedBox(
-                  width: trackW,
-                  height: capsuleH - 4.0,
-                  child: Stack(
-                    children: [
-                      AnimatedPositioned(
-                        duration: const Duration(milliseconds: 240),
-                        curve: Curves.easeOutCubic,
-                        left: activeIndex * itemW,
-                        top: 0,
-                        bottom: 0,
-                        width: itemW,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: pillColor,
-                            borderRadius:
-                                BorderRadius.circular((capsuleH - 4.0) / 2),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.14),
-                                blurRadius: 4,
-                                offset: const Offset(0, 1),
-                              ),
-                            ],
-                          ),
+              child: SizedBox(
+                width: trackW,
+                height: math.max(24.0, height - 2.0),
+                child: Stack(
+                  children: [
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      left: activeIndex * itemW + (itemW - 18.0) / 2.0,
+                      bottom: 1.5,
+                      width: 18.0,
+                      height: 2.2,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: activeInk,
+                          borderRadius: BorderRadius.circular(2.0),
+                          boxShadow: textShadows != null
+                              ? const [
+                                  BoxShadow(
+                                    color: Color(0x80000000),
+                                    blurRadius: 4,
+                                  ),
+                                ]
+                              : null,
                         ),
                       ),
-                      Row(
-                        children: List.generate(tabs.length, (i) {
-                          final (mode, label) = tabs[i];
-                          final selected = i == activeIndex;
-                          final textColor = selected
-                              ? activeInk
-                              : Color.lerp(
-                                  colors.ink2,
-                                  Colors.white.withValues(alpha: 0.78),
-                                  t,
-                                )!;
-                          return Expanded(
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: _isRecordingVideo
-                                  ? null
-                                  : () => _switchCameraMode(mode),
+                    ),
+                    Row(
+                      children: List.generate(tabs.length, (i) {
+                        final (mode, label) = tabs[i];
+                        final selected = i == activeIndex;
+                        return Expanded(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _isRecordingVideo
+                                ? null
+                                : () => _switchCameraMode(mode),
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 4.0),
                               child: Center(
                                 child: Text(
                                   label,
                                   maxLines: 1,
                                   style: TextStyle(
-                                    color: textColor,
-                                    fontSize: 10.5,
+                                    color: selected ? activeInk : inactiveInk,
+                                    fontSize: 11.5,
                                     fontWeight: selected
                                         ? FontWeight.w700
                                         : FontWeight.w600,
-                                    letterSpacing: 0.8,
+                                    letterSpacing: 0.9,
+                                    shadows: textShadows,
                                   ),
                                 ),
                               ),
                             ),
-                          );
-                        }),
-                      ),
-                    ],
-                  ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -6296,43 +6273,48 @@ class _CameraScreenState extends State<CameraScreen>
     required bool active,
     required VoidCallback? onTap,
     bool enabled = true,
-    double iconSize = 23,
+    double iconSize = 24,
     double size = 48.0,
     double overlayT = 0.0,
   }) {
     final t = overlayT.clamp(0.0, 1.0);
-    final bg = Color.lerp(
-      active ? colors.skyTint : colors.bgControl,
-      active
-          ? colors.sky.withValues(alpha: 0.28)
-          : Colors.white.withValues(alpha: 0.16),
-      t,
-    );
     final fg = Color.lerp(
-      active ? colors.skyText : colors.ink,
-      active ? colors.sky : Colors.white,
+      active ? colors.ink : colors.ink2,
+      active ? Colors.white : Colors.white.withValues(alpha: 0.78),
       t,
     );
 
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
+      child: InkResponse(
         onTap: enabled ? onTap : null,
-        child: AnimatedOpacity(
-          opacity: enabled ? 1.0 : 0.35,
-          duration: _snapDur,
-          child: AnimatedRotation(
-            turns: iconTurns,
-            duration: _snapDur,
-            curve: _snapCurve,
-            child: Container(
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                color: bg,
-                shape: BoxShape.circle,
+        radius: 26,
+        highlightShape: BoxShape.circle,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Center(
+            child: AnimatedOpacity(
+              opacity: enabled ? 1.0 : 0.35,
+              duration: _snapDur,
+              child: AnimatedRotation(
+                turns: iconTurns,
+                duration: _snapDur,
+                curve: _snapCurve,
+                child: Icon(
+                  icon,
+                  size: iconSize,
+                  color: fg,
+                  shadows: t > 0.25
+                      ? const [
+                          Shadow(
+                            color: Color(0x88000000),
+                            blurRadius: 6,
+                          ),
+                        ]
+                      : null,
+                ),
               ),
-              child: Icon(icon, size: iconSize, color: fg),
             ),
           ),
         ),
@@ -6600,15 +6582,9 @@ class _CameraScreenState extends State<CameraScreen>
         onTap: canFlip ? _switchCamera : null,
         radius: 26,
         highlightShape: BoxShape.circle,
-        child: Container(
+        child: SizedBox(
           width: size,
           height: size,
-          decoration: t > 0.01
-              ? BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.14 * t),
-                  shape: BoxShape.circle,
-                )
-              : null,
           child: Center(
             child: AnimatedOpacity(
               opacity: canFlip ? 1.0 : 0.35,
@@ -6619,8 +6595,16 @@ class _CameraScreenState extends State<CameraScreen>
                 curve: _snapCurve,
                 child: Icon(
                   Icons.cameraswitch_outlined,
-                  size: 25,
+                  size: 26,
                   color: Color.lerp(colors.ink, Colors.white, t),
+                  shadows: t > 0.25
+                      ? const [
+                          Shadow(
+                            color: Color(0x88000000),
+                            blurRadius: 6,
+                          ),
+                        ]
+                      : null,
                 ),
               ),
             ),
@@ -7765,23 +7749,24 @@ class _ArcZoomWheelPainter extends CustomPainter {
     final Rect innerRect = Rect.fromCircle(center: pivot, radius: innerRadius);
     const double northAngle = -math.pi / 2.0;
 
-    // Curved concentric frosted dome ring
-    final Path bandPath = Path()
-      ..arcTo(
-        outerRect,
-        northAngle - halfSpanAngle,
-        halfSpanAngle * 2.0,
-        true,
-      )
-      ..arcTo(
-        innerRect,
-        northAngle + halfSpanAngle,
-        -halfSpanAngle * 2.0,
-        false,
-      )
-      ..close();
-
-    canvas.drawPath(bandPath, Paint()..color = domeColor);
+    if (domeColor.a > 0.005) {
+      // Optional dome backdrop if explicitly provided
+      final Path bandPath = Path()
+        ..arcTo(
+          outerRect,
+          northAngle - halfSpanAngle,
+          halfSpanAngle * 2.0,
+          true,
+        )
+        ..arcTo(
+          innerRect,
+          northAngle + halfSpanAngle,
+          -halfSpanAngle * 2.0,
+          false,
+        )
+        ..close();
+      canvas.drawPath(bandPath, Paint()..color = domeColor);
+    }
     canvas.drawArc(
       outerRect,
       northAngle - halfSpanAngle,
@@ -7789,16 +7774,6 @@ class _ArcZoomWheelPainter extends CustomPainter {
       false,
       Paint()
         ..color = rimColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
-    );
-    canvas.drawArc(
-      innerRect,
-      northAngle - halfSpanAngle,
-      halfSpanAngle * 2.0,
-      false,
-      Paint()
-        ..color = rimColor.withValues(alpha: 0.12)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.8,
     );

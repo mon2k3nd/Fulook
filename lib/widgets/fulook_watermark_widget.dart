@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
@@ -178,6 +180,22 @@ class FulookWatermarkFormatter {
 
 /// 5-style live Flutter watermark widget matching [WatermarkService] Skia output 1:1.
 class FulookWatermarkWidget extends StatelessWidget {
+  static String _cachedCustomLogoB64 = '';
+  static Uint8List? _cachedCustomLogoBytes;
+
+  static Uint8List? _decodeCustomLogo(String rawB64) {
+    final trimmed = rawB64.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed == _cachedCustomLogoB64) return _cachedCustomLogoBytes;
+    try {
+      final decoded = base64Decode(trimmed);
+      _cachedCustomLogoB64 = trimmed;
+      _cachedCustomLogoBytes = decoded;
+      return decoded;
+    } catch (_) {
+      return null;
+    }
+  }
   final SettingsModel settings;
   final DateTime timestamp;
   final Position? position;
@@ -245,7 +263,9 @@ class FulookWatermarkWidget extends StatelessWidget {
     final cleanNote = settings.customNote.trim();
     final cleanHash = shortHash?.trim() ?? '';
 
-    final showBrand = settings.showAppName && cleanBrand.isNotEmpty;
+    final hasCustomLogo = settings.customLogoBase64.trim().isNotEmpty;
+    final showBrand =
+        settings.showAppName && (cleanBrand.isNotEmpty || hasCustomLogo);
     final showProject = settings.showProject && cleanProject.isNotEmpty;
     final showInspector = settings.showInspector && cleanInspector.isNotEmpty;
     final showAddress = settings.showAddress && cleanAddress.isNotEmpty;
@@ -596,24 +616,47 @@ class FulookWatermarkWidget extends StatelessWidget {
     double fs,
     List<Shadow> shadows,
   ) {
+    final logoScale = settings.logoSizePercent.clamp(60.0, 200.0) / 100.0;
+    final logoSide = 18.0 * s * logoScale;
+    final customBytes = _decodeCustomLogo(settings.customLogoBase64);
+    final Widget logoWidget = ClipRRect(
+      borderRadius: BorderRadius.circular(4 * s),
+      child: customBytes != null
+          ? Image.memory(
+              customBytes,
+              width: logoSide,
+              height: logoSide,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.medium,
+              errorBuilder: (_, _, _) => Image.asset(
+                'assets/images/fulook_icon.png',
+                width: logoSide,
+                height: logoSide,
+                fit: BoxFit.contain,
+              ),
+            )
+          : Image.asset(
+              'assets/images/fulook_icon.png',
+              width: logoSide,
+              height: logoSide,
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => Icon(
+                Icons.location_on_outlined,
+                size: logoSide * 0.9,
+                color: Colors.white,
+              ),
+            ),
+    );
+
+    if (name.isEmpty) {
+      return logoWidget;
+    }
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4 * s),
-          child: Image.asset(
-            'assets/images/fulook_icon.png',
-            width: 15 * s,
-            height: 15 * s,
-            fit: BoxFit.contain,
-            errorBuilder: (_, _, _) => Icon(
-              Icons.location_on_outlined,
-              size: 14 * s,
-              color: Colors.white,
-            ),
-          ),
-        ),
-        SizedBox(width: 5 * s),
+        logoWidget,
+        SizedBox(width: 6 * s),
         Flexible(
           child: Text(
             name,
@@ -637,8 +680,12 @@ class FulookWatermarkWidget extends StatelessWidget {
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 8 * s, vertical: 3 * s),
       decoration: BoxDecoration(
-        color: const Color(0xD90EA5E9),
+        color: const Color(0xB30F172A),
         borderRadius: BorderRadius.circular(6 * s),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.24),
+          width: 0.8 * s,
+        ),
       ),
       child: Text(
         project,

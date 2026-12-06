@@ -1,14 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/logo_picker.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/fulook_watermark_widget.dart';
@@ -1134,9 +1137,43 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             _buildSwitchRow(
               c,
               title: 'Logo & Tên app',
+              subtitle: settings.showAppName
+                  ? '${settings.customLogoBase64.isNotEmpty ? 'Logo tùy chỉnh' : 'Logo mặc định'} · Cỡ ${settings.logoSizePercent.round()}%'
+                  : null,
               value: settings.showAppName,
               onChanged: (v) => _controller.updateSettings(showAppName: v),
             ),
+            if (settings.showAppName)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _activeTab = 2);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.skyTint,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Đổi ảnh logo & kích thước →',
+                        style: TextStyle(
+                          color: c.skyText,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Divider(
               height: 1,
               thickness: 1,
@@ -2207,7 +2244,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             : (fontPct < 150 ? 'Lớn ($fontPct%)' : 'Rất lớn ($fontPct%)'));
 
     final glassPct = (settings.stampBgOpacity * 100).round().clamp(0, 65);
-    final glassLabel = glassPct == 0 ? '0% (Trong suốt)' : '$glassPct%';
+    final glassLabel = glassPct == 0 ? '0% (Không nền)' : '$glassPct%';
+    final logoPct = settings.logoSizePercent.round().clamp(60, 200);
 
     return [
       _buildCardContainer(
@@ -2410,6 +2448,20 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         c,
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 14, 4, 14),
+          child: _buildLogoAndBrandSection(c, settings, logoPct),
+        ),
+      ),
+      Divider(
+        height: 1,
+        thickness: 1,
+        indent: 4,
+        endIndent: 4,
+        color: c.hairline,
+      ),
+      _buildCardContainer(
+        c,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 14, 4, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2540,6 +2592,299 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ),
       ),
     ];
+  }
+
+  Future<void> _pickAndSaveCustomLogo() async {
+    HapticFeedback.selectionClick();
+    final rawBytes = await pickCustomLogoImageBytes();
+    if (rawBytes == null || rawBytes.isEmpty || !mounted) return;
+
+    final decoded = img.decodeImage(rawBytes);
+    if (decoded == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Không đọc được định dạng ảnh logo đã chọn'),
+            ),
+          );
+      }
+      return;
+    }
+
+    final int maxSide = math.max(decoded.width, decoded.height);
+    final img.Image normalized = maxSide > 256
+        ? img.copyResize(
+            decoded,
+            width: decoded.width >= decoded.height ? 256 : null,
+            height: decoded.height > decoded.width ? 256 : null,
+            interpolation: img.Interpolation.linear,
+          )
+        : decoded;
+    final Uint8List encoded = Uint8List.fromList(
+      img.encodePng(normalized, level: 6),
+    );
+    final String b64 = base64Encode(encoded);
+    await _controller.updateSettings(
+      customLogoBase64: b64,
+      showAppName: true,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Đã cập nhật ảnh logo cho tem'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _editBrandNameDialog(SettingsModel settings) async {
+    final ctrl = TextEditingController(text: settings.appName);
+    final c = context.fulook;
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.bgChrome,
+        title: Text(
+          'Tên thương hiệu trên tem',
+          style: TextStyle(color: c.ink, fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: TextStyle(color: c.ink, fontSize: 14),
+          decoration: InputDecoration(
+            hintText: 'VD: FULOOK hoặc để trống nếu chỉ hiện logo',
+            hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Hủy', style: TextStyle(color: c.ink2)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: Text(
+              'Lưu',
+              style: TextStyle(color: c.skyDeep, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (updated != null) {
+      await _controller.updateSettings(appName: updated, showAppName: true);
+    }
+  }
+
+  Widget _buildLogoAndBrandSection(
+    FulookColors c,
+    SettingsModel settings,
+    int logoPct,
+  ) {
+    Uint8List? customBytes;
+    if (settings.customLogoBase64.trim().isNotEmpty) {
+      try {
+        customBytes = base64Decode(settings.customLogoBase64.trim());
+      } catch (_) {}
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Logo & Tên thương hiệu',
+                style: TextStyle(
+                  color: c.ink,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Text(
+              'Cỡ $logoPct%',
+              style: TextStyle(
+                color: c.skyText,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: c.bgControl,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: c.hairline, width: 1.0),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: customBytes != null
+                    ? Image.memory(
+                        customBytes,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => Image.asset(
+                          'assets/images/fulook_icon.png',
+                          fit: BoxFit.contain,
+                        ),
+                      )
+                    : Image.asset(
+                        'assets/images/fulook_icon.png',
+                        fit: BoxFit.contain,
+                      ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _TactilePressScale(
+                    key: const ValueKey('studio_pick_logo_btn'),
+                    onTap: _pickAndSaveCustomLogo,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.skyDeep,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Text(
+                        'Đổi ảnh logo',
+                        style: TextStyle(
+                          color: c.onAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  _TactilePressScale(
+                    key: const ValueKey('studio_edit_brand_btn'),
+                    onTap: () => _editBrandNameDialog(settings),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.bgControl,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Text(
+                        settings.appName.trim().isEmpty
+                            ? 'Thêm tên'
+                            : 'Sửa tên (${settings.appName.trim()})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.ink,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (settings.customLogoBase64.trim().isNotEmpty)
+                    _TactilePressScale(
+                      key: const ValueKey('studio_reset_logo_btn'),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _controller.updateSettings(customLogoBase64: '');
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.bgControl,
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Text(
+                          'Logo gốc',
+                          style: TextStyle(
+                            color: c.ink2,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        SliderTheme(
+          data: _sliderTheme(c),
+          child: Slider(
+            key: const ValueKey('studio_logo_size_slider'),
+            min: 60,
+            max: 200,
+            divisions: 14,
+            value: settings.logoSizePercent.clamp(60.0, 200.0),
+            onChanged: (v) {
+              HapticFeedback.selectionClick();
+              _controller.updateSettings(logoSizePercent: v.roundToDouble());
+            },
+          ),
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final pct in const [80, 100, 140, 180])
+              _TactilePressScale(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _controller.updateSettings(logoSizePercent: pct.toDouble());
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: (logoPct - pct).abs() <= 3 ? c.skyDeep : c.bgControl,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$pct%',
+                    style: TextStyle(
+                      color: (logoPct - pct).abs() <= 3 ? c.onAccent : c.ink,
+                      fontSize: 12,
+                      fontWeight: (logoPct - pct).abs() <= 3
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
   }
 
   Widget _buildCornerPill(
@@ -2684,7 +3029,7 @@ class _TactilePressScale extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
 
-  const _TactilePressScale({required this.child, required this.onTap});
+  const _TactilePressScale({super.key, required this.child, required this.onTap});
 
   @override
   State<_TactilePressScale> createState() => _TactilePressScaleState();

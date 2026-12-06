@@ -2882,5 +2882,69 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'StampStudioScreen defaults to 0% frameless stamp background and customizes logo image + logo size cleanly across 320x568 and 858x396 without overflow',
+      (tester) async {
+        // 1x1 red PNG in Base64 for offline custom logo verification
+        const samplePngB64 =
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+
+        for (final vp in const [Size(320, 568), Size(858, 396)]) {
+          _setViewport(tester, vp);
+          await tester.runAsync(() async {
+            await SettingsController.instance.resetToDefaults();
+          });
+
+          await _pumpAndCheckNoOverflow(
+            tester,
+            const StampStudioScreen(),
+          );
+
+          // Open Tab 3 ('Giao diện')
+          await tester.tap(find.text('Giao diện'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 220));
+          expect(tester.takeException(), isNull);
+
+          final scrollable = find.byType(Scrollable).first;
+          final bgLabel = find.text('0% (Không nền)');
+          await tester.scrollUntilVisible(bgLabel, 200.0, scrollable: scrollable);
+          expect(bgLabel, findsOneWidget);
+
+          final logoHeader = find.text('Logo & Tên thương hiệu');
+          await tester.scrollUntilVisible(logoHeader, 200.0, scrollable: scrollable);
+          await tester.pump();
+          expect(logoHeader, findsOneWidget);
+          expect(find.byKey(const ValueKey('studio_pick_logo_btn')), findsOneWidget);
+          expect(find.byKey(const ValueKey('studio_logo_size_slider')), findsOneWidget);
+
+          // Resize logo via 140% pill
+          final pill140 = find.text('140%');
+          await tester.ensureVisible(pill140);
+          await tester.pump();
+          await tester.tap(pill140);
+          await tester.pump(const Duration(milliseconds: 160));
+          expect(SettingsController.instance.settings.logoSizePercent, 140.0);
+
+          // Apply custom Base64 logo + verify live preview + reset button appear
+          await tester.runAsync(() async {
+            await SettingsController.instance.updateSettings(
+              customLogoBase64: samplePngB64,
+            );
+          });
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          final resetBtn = find.byKey(const ValueKey('studio_reset_logo_btn'));
+          await tester.ensureVisible(resetBtn);
+          await tester.pump();
+          expect(resetBtn, findsOneWidget);
+
+          await tester.tap(resetBtn);
+          await tester.pump(const Duration(milliseconds: 160));
+          expect(SettingsController.instance.settings.customLogoBase64, '');
+        }
+      },
+    );
   });
 }

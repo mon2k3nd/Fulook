@@ -86,7 +86,9 @@ void main() {
       expect(settings.showInspector, isFalse);
       expect(settings.inspectorName, '');
       expect(settings.fontScalePercent, 100.0);
-      expect(settings.stampBgOpacity, 0.28);
+      expect(settings.stampBgOpacity, 0.0);
+      expect(settings.customLogoBase64, '');
+      expect(settings.logoSizePercent, 100.0);
       expect(settings.accentBarColorValue, 0xFFFFFFFF);
       expect(settings.shadowStyle, WatermarkShadowStyle.soft);
       expect(settings.showLevel, isFalse);
@@ -112,6 +114,7 @@ void main() {
         watermarkStyle: 99,
         fontScalePercent: 200.0,
         stampBgOpacity: 1.5,
+        logoSizePercent: 300.0,
       );
       expect(updated.showWatermark, isFalse);
       expect(updated.appName, 'TEST');
@@ -123,9 +126,14 @@ void main() {
       expect(updated.watermarkStyle, 4);
       expect(updated.fontScalePercent, 180.0);
       expect(updated.stampBgOpacity, 0.65);
+      expect(updated.logoSizePercent, 200.0);
 
-      final lowerBound = settings.copyWith(fontScalePercent: 25.0);
+      final lowerBound = settings.copyWith(
+        fontScalePercent: 25.0,
+        logoSizePercent: 10.0,
+      );
       expect(lowerBound.fontScalePercent, 60.0);
+      expect(lowerBound.logoSizePercent, 60.0);
     });
 
     test('serialization roundtrip preserves all legacy and fieldwork fields', () {
@@ -163,6 +171,8 @@ void main() {
         videoQuality: VideoQualityPreset.uhd4k,
         useCustomAddress: true,
         customAddress: 'Tầng 4, Trạm biến áp 110kV',
+        customLogoBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+        logoSizePercent: 145.0,
       );
       final jsonStr = settings.toJson();
       final restored = SettingsModel.fromJson(jsonStr);
@@ -386,16 +396,17 @@ void main() {
       expect(migrated.showHash, isFalse);
       expect(migrated.showProject, isFalse);
       expect(migrated.projectName, isEmpty);
-      expect(migrated.stampBgOpacity, 0.28);
+      expect(migrated.stampBgOpacity, 0.0);
 
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('fulook_clean_stamp_v2_migrated'), isTrue);
       expect(prefs.getBool('fulook_white_accent_v3_migrated'), isTrue);
       expect(prefs.getBool('fulook_clean_level_v4_migrated'), isTrue);
+      expect(prefs.getBool('fulook_clean_nobg_v5_migrated'), isTrue);
       expect(migrated.accentBarColorValue, 0xFFFFFFFF);
       expect(migrated.showLevel, isFalse);
 
-      // Re-enabling flags manually after v2 migration MUST persist across reloads
+      // Re-enabling flags manually after migration MUST persist across reloads
       await migrated
           .copyWith(
             showCoordinates: true,
@@ -408,6 +419,8 @@ void main() {
             fontScalePercent: 160.0,
             stampBgOpacity: 0.42,
             accentBarColorValue: 0xFF38BDF8,
+            customLogoBase64: 'YWJj',
+            logoSizePercent: 160.0,
           )
           .save();
 
@@ -422,15 +435,17 @@ void main() {
       expect(reloaded.fontScalePercent, 160.0);
       expect(reloaded.accentBarColorValue, 0xFF38BDF8);
       expect(reloaded.stampBgOpacity, 0.42);
+      expect(reloaded.customLogoBase64, 'YWJj');
+      expect(reloaded.logoSizePercent, 160.0);
 
-      // Custom non-zero opacity from before v2 migration is preserved
+      // Legacy non-zero opacity is cleanly reset to 0.0 on first v5 no-bg migration
       SharedPreferences.setMockInitialValues({
         'fulook_show_coordinates': true,
         'fulook_stamp_bg_opacity': 0.45,
       });
       final customOpacityMigrated = await SettingsModel.load();
       expect(customOpacityMigrated.showCoordinates, isFalse);
-      expect(customOpacityMigrated.stampBgOpacity, 0.45);
+      expect(customOpacityMigrated.stampBgOpacity, 0.0);
     });
   });
 
