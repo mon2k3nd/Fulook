@@ -1553,10 +1553,25 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       : Colors.black.withValues(alpha: 0.48),
                 ),
                 child: isSelected
-                    ? Icon(
-                        Icons.check_rounded,
-                        color: c.onAccent,
-                        size: 14,
+                    ? Center(
+                        child: () {
+                          final orderIdx = _selectionOrder.indexOf(file.path);
+                          if (orderIdx >= 0 && _selectedPaths.length <= 9) {
+                            return Text(
+                              '${orderIdx + 1}',
+                              style: TextStyle(
+                                color: c.onAccent,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            );
+                          }
+                          return Icon(
+                            Icons.check_rounded,
+                            color: c.onAccent,
+                            size: 14,
+                          );
+                        }(),
                       )
                     : null,
               ),
@@ -1705,12 +1720,62 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                 ),
                                 minimumSize: const Size(36, 38),
                               ),
-                              child: Text(
-                                'Ghép 2 ảnh',
-                                style: TextStyle(
-                                  color: _isStitching ? c.muted : c.skyText,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_isStitching) ...[
+                                    SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.8,
+                                        color: c.skyDeep,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                  ],
+                                  Text(
+                                    _isStitching ? 'Đang ghép...' : 'Ghép 2 ảnh',
+                                    style: TextStyle(
+                                      color: _isStitching ? c.muted : c.skyText,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (_selectedPaths.length == 2)
+                            Tooltip(
+                              message: 'Chỉ ghép được 2 ảnh tĩnh (không gồm video)',
+                              child: TextButton(
+                                onPressed: () {
+                                  HapticFeedback.selectionClick();
+                                  ScaffoldMessenger.of(context)
+                                    ..clearSnackBars()
+                                    ..showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Chỉ ghép được 2 ảnh tĩnh (không gồm video)',
+                                        ),
+                                        duration: Duration(seconds: 2),
+                                      ),
+                                    );
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: c.muted,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
+                                  minimumSize: const Size(36, 38),
+                                ),
+                                child: Text(
+                                  'Ghép 2 ảnh',
+                                  style: TextStyle(
+                                    color: c.muted,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
                               ),
                             ),
@@ -3394,9 +3459,12 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     setState(() => _isStamping = true);
     try {
       final settings = SettingsController.instance.settings;
+      final effectiveSettings = settings.showWatermark
+          ? settings
+          : settings.copyWith(showWatermark: true);
       final stamped = await StorageService.instance.retroApplyWatermark(
         currentFile,
-        settings,
+        effectiveSettings,
       );
       if (!mounted) return;
       if (stamped == null) {
@@ -3408,9 +3476,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       await _applyPhotoTransformResult(
         currentFile,
         stamped,
-        snackMessage: settings.showWatermark
-            ? 'Đã đóng tem lên ảnh'
-            : 'Đã cập nhật ảnh (tắt tem)',
+        snackMessage: 'Đã đóng tem lên ảnh',
       );
     } catch (e) {
       if (mounted) {
@@ -3833,73 +3899,117 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
 
             // Clean unobstructed photo / video stage
             Expanded(
-              child: PageView.builder(
-                controller: _pageController,
-                physics: (_isPhotoZoomed || _isPhotoActionBusy)
-                    ? const NeverScrollableScrollPhysics()
-                    : const BouncingScrollPhysics(),
-                itemCount: _photos.length,
-                onPageChanged: (index) {
-                  _noteFocusNode.unfocus();
-                  setState(() {
-                    _currentIndex = index;
-                    _isPhotoZoomed = false;
-                    _showNoteDrawer = false;
-                    _videoControlsVisible = true;
-                  });
-                  _loadPageDetails(_photos[index]);
-                },
-                itemBuilder: (context, index) {
-                  final mediaFile = _photos[index];
-                  if (StorageService.isVideoFile(mediaFile)) {
-                    return FulookInAppVideoPlayer(
-                      key: ValueKey(mediaFile.path),
-                      videoFile: mediaFile,
-                      isActive: index == _currentIndex,
-                      showControls: _videoControlsVisible,
-                      pauseSignal: _pauseSignal,
-                      bottomInset: 14.0,
-                      onControlsVisibilityChanged: (visible) {
-                        if (mounted && _videoControlsVisible != visible) {
-                          setState(() => _videoControlsVisible = visible);
-                        }
-                      },
-                      onVideoInfoReady: (duration, size, metadata) {
-                        _videoInfoMap[mediaFile.path] = (
-                          duration: duration,
-                          size: size,
-                          metadata: metadata,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  PageView.builder(
+                    controller: _pageController,
+                    physics: (_isPhotoZoomed || _isPhotoActionBusy)
+                        ? const NeverScrollableScrollPhysics()
+                        : const BouncingScrollPhysics(),
+                    itemCount: _photos.length,
+                    onPageChanged: (index) {
+                      _noteFocusNode.unfocus();
+                      setState(() {
+                        _currentIndex = index;
+                        _isPhotoZoomed = false;
+                        _showNoteDrawer = false;
+                        _videoControlsVisible = true;
+                      });
+                      _loadPageDetails(_photos[index]);
+                    },
+                    itemBuilder: (context, index) {
+                      final mediaFile = _photos[index];
+                      if (StorageService.isVideoFile(mediaFile)) {
+                        return FulookInAppVideoPlayer(
+                          key: ValueKey(mediaFile.path),
+                          videoFile: mediaFile,
+                          isActive: index == _currentIndex,
+                          showControls: _videoControlsVisible,
+                          pauseSignal: _pauseSignal,
+                          bottomInset: 14.0,
+                          onControlsVisibilityChanged: (visible) {
+                            if (mounted && _videoControlsVisible != visible) {
+                              setState(() => _videoControlsVisible = visible);
+                            }
+                          },
+                          onVideoInfoReady: (duration, size, metadata) {
+                            _videoInfoMap[mediaFile.path] = (
+                              duration: duration,
+                              size: size,
+                              metadata: metadata,
+                            );
+                            if (metadata != null) {
+                              _metadataMap[mediaFile.path] = metadata;
+                            }
+                            if (mounted && index == _currentIndex) {
+                              setState(() {});
+                            }
+                          },
                         );
-                        if (metadata != null) {
-                          _metadataMap[mediaFile.path] = metadata;
-                        }
-                        if (mounted && index == _currentIndex) {
-                          setState(() {});
-                        }
-                      },
-                    );
-                  }
+                      }
 
-                  return _ZoomablePhotoPage(
-                    key: ValueKey('photo_${mediaFile.path}'),
-                    photoFile: mediaFile,
-                    revision: _photoRevisionMap[mediaFile.path] ?? 0,
-                    isActive: index == _currentIndex,
-                    onTap: () {
-                      if (_showNoteDrawer) {
-                        _noteFocusNode.unfocus();
-                        setState(() => _showNoteDrawer = false);
-                      }
+                      return _ZoomablePhotoPage(
+                        key: ValueKey('photo_${mediaFile.path}'),
+                        photoFile: mediaFile,
+                        revision: _photoRevisionMap[mediaFile.path] ?? 0,
+                        isActive: index == _currentIndex,
+                        onTap: () {
+                          if (_showNoteDrawer) {
+                            _noteFocusNode.unfocus();
+                            setState(() => _showNoteDrawer = false);
+                          }
+                        },
+                        onZoomChanged: (zoomed) {
+                          if (index == _currentIndex &&
+                              _isPhotoZoomed != zoomed &&
+                              mounted) {
+                            setState(() => _isPhotoZoomed = zoomed);
+                          }
+                        },
+                      );
                     },
-                    onZoomChanged: (zoomed) {
-                      if (index == _currentIndex &&
-                          _isPhotoZoomed != zoomed &&
-                          mounted) {
-                        setState(() => _isPhotoZoomed = zoomed);
-                      }
-                    },
-                  );
-                },
+                  ),
+                  if (_isPhotoActionBusy)
+                    IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(24),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Text(
+                                _isStamping
+                                    ? 'Đang đóng tem...'
+                                    : 'Đang xử lý ảnh...',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
 
@@ -3982,6 +4092,10 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
         'Người chụp: ${meta.inspectorName.trim()}',
       if (videoInfo != null && videoInfo.duration.inMilliseconds > 0)
         'Thời lượng ${_formatVideoDuration(videoInfo.duration)}',
+      if (videoInfo != null &&
+          videoInfo.size.width > 0 &&
+          videoInfo.size.height > 0)
+        '${videoInfo.size.width.round()}×${videoInfo.size.height.round()}',
       if (fileSizeBytes > 0) _formatFileSize(fileSizeBytes),
     ];
 

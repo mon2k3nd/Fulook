@@ -428,7 +428,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                         minimumSize: const Size(56, 40),
                       ),
                       child: Text(
-                        'Lưu PDF',
+                        kIsWeb ? 'Tạo PDF' : 'Lưu PDF',
                         style: TextStyle(
                           color: _resolvedItems.isEmpty ? c.muted : c.skyDeep,
                           fontSize: 14,
@@ -445,6 +445,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
   Widget _buildSuccessBanner(FulookColors c) {
     final kb = ((_savedPdfBytes?.length ?? 0) / 1024).ceil();
+    final isWebBytesOnly = _savedPdfFile == null && _savedPdfBytes != null;
     final displayPath = _savedPdfFile?.path ??
         '${_savedPdfName ?? 'FULOOK_Report.pdf'} ($kb KB)';
     return Container(
@@ -462,7 +463,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Đã lưu tệp PDF',
+                  isWebBytesOnly ? 'Đã tạo tệp PDF' : 'Đã lưu tệp PDF',
                   style: TextStyle(
                     color: c.ink,
                     fontSize: 14,
@@ -491,10 +492,18 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
             children: [
               ElevatedButton.icon(
                 onPressed: _sharePdf,
-                icon: const Icon(Icons.ios_share_rounded, size: 16),
-                label: const Text(
-                  'Chia sẻ PDF',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                icon: Icon(
+                  isWebBytesOnly
+                      ? Icons.download_rounded
+                      : Icons.ios_share_rounded,
+                  size: 16,
+                ),
+                label: Text(
+                  isWebBytesOnly ? 'Tải xuống / Chia sẻ PDF' : 'Chia sẻ PDF',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: c.skyDeep,

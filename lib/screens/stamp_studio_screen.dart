@@ -2632,7 +2632,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   Future<void> _pickAndSaveCustomLogo() async {
     if (_isPickingLogo) return;
     HapticFeedback.selectionClick();
-    _isPickingLogo = true;
+    setState(() => _isPickingLogo = true);
     try {
       final rawBytes = await pickCustomLogoImageBytes();
       if (rawBytes == null || rawBytes.isEmpty || !mounted) return;
@@ -2664,7 +2664,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           ),
         );
     } finally {
-      _isPickingLogo = false;
+      if (mounted) {
+        setState(() => _isPickingLogo = false);
+      } else {
+        _isPickingLogo = false;
+      }
     }
   }
 
@@ -2795,7 +2799,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                         borderRadius: BorderRadius.circular(9),
                       ),
                       child: Text(
-                        'Đổi ảnh logo',
+                        _isPickingLogo ? 'Đang xử lý...' : 'Đổi ảnh logo',
                         style: TextStyle(
                           color: c.onAccent,
                           fontSize: 12,

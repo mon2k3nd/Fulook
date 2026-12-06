@@ -288,6 +288,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                       _buildSectionLabel(c, 'LƯU TRỮ'),
                       const SizedBox(height: 4),
                       _buildStorageSection(c),
+                      const SizedBox(height: 16),
+                      Center(
+                        child: Text(
+                          '100% ngoại tuyến • Dữ liệu lưu cục bộ trên thiết bị',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: c.muted, fontSize: 11),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -666,7 +674,7 @@ class _SettingsScreenState extends State<SettingsScreen>
             _currentPosition!,
             settings.coordinateFormat,
           )
-        : settings.coordinateFormat.displayName;
+        : 'Mẫu: ${LocationService.formatCoordinatesFromLatLngWithFormat(10.776889, 106.700806, settings.coordinateFormat)}';
 
     return Column(
       children: [
@@ -1030,7 +1038,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         _controller.isVideoQualitySupported(preset);
                     final selected =
                         settings.videoQuality == preset && supported;
-                    return GestureDetector(
+                    final chip = GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: () {
                         if (!supported) {
@@ -1062,20 +1070,41 @@ class _SettingsScreenState extends State<SettingsScreen>
                           color: selected ? c.bgCard : Colors.transparent,
                           borderRadius: BorderRadius.circular(7.5),
                         ),
-                        child: Text(
-                          preset.displayName,
-                          style: TextStyle(
-                            color: !supported
-                                ? c.ink2.withValues(alpha: 0.34)
-                                : (selected ? c.ink : c.ink2),
-                            fontSize: 11.5,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!supported) ...[
+                              Icon(
+                                Icons.lock_outline_rounded,
+                                size: 11,
+                                color: c.ink2.withValues(alpha: 0.4),
+                              ),
+                              const SizedBox(width: 3),
+                            ],
+                            Text(
+                              preset.displayName,
+                              style: TextStyle(
+                                color: !supported
+                                    ? c.ink2.withValues(alpha: 0.34)
+                                    : (selected ? c.ink : c.ink2),
+                                fontSize: 11.5,
+                                fontWeight: selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     );
+                    if (!supported) {
+                      return Tooltip(
+                        message:
+                            'Camera hiện tại không hỗ trợ ${preset.displayName} (tối đa ${maxCap.displayName})',
+                        child: chip,
+                      );
+                    }
+                    return chip;
                   }).toList(),
                 ),
               ),

@@ -199,6 +199,14 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                       _buildSectionLabel(c, 'LƯU TRỮ'),
                       const SizedBox(height: 8),
                       _buildLocalStorageSection(c),
+                      const SizedBox(height: 18),
+                      Center(
+                        child: Text(
+                          'Hoạt động 100% ngoại tuyến • Dữ liệu lưu cục bộ',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: c.muted, fontSize: 11),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -324,6 +332,13 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         : null;
     final accText = hasValidAcc ? '±${_position!.accuracy.round()}m' : '--';
     final altText = LocationService.formatAltitude(_position);
+    final validCn0 = _gnss.satellites
+        .where((s) => s.cn0.isFinite && s.cn0 > 0)
+        .map((s) => s.cn0)
+        .toList();
+    final snrText = validCn0.isNotEmpty
+        ? '${(validCn0.reduce((a, b) => a + b) / validCn0.length).round()} dB-Hz'
+        : '--';
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -383,6 +398,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _telemetryTile(c, label: 'Cao độ MSL', value: altText),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _telemetryTile(c, label: 'Tín hiệu TB', value: snrText),
               ),
             ],
           ),
@@ -969,6 +988,21 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
       child: InkWell(
         onTap: () {
           HapticFeedback.selectionClick();
+          if (isActive) {
+            _settingsController.updateSettings(
+              useCustomAddress: false,
+              clearActiveSavedPlaceId: true,
+            );
+            ScaffoldMessenger.of(context)
+              ..clearSnackBars()
+              ..showSnackBar(
+                const SnackBar(
+                  content: Text('Đã chuyển về địa chỉ GPS tự động'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            return;
+          }
           _settingsController.updateSettings(
             showAddress: true,
             useCustomAddress: true,
@@ -1038,6 +1072,14 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                       clearActiveSavedPlaceId: true,
                     );
                   }
+                  ScaffoldMessenger.of(context)
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text('Đã xóa địa điểm: ${place.name}'),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
                 },
                 tooltip: 'Xóa địa điểm',
                 icon: Icon(
