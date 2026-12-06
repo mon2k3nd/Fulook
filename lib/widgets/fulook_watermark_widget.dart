@@ -102,7 +102,10 @@ class FulookWatermarkFormatter {
       items.add('#${number.toString().padLeft(3, '0')}');
     }
 
-    if (settings.showCoordinates && position != null) {
+    if (settings.showCoordinates &&
+        position != null &&
+        position.latitude.isFinite &&
+        position.longitude.isFinite) {
       items.add(
         LocationService.formatCoordinatesWithFormat(
           position,
@@ -185,10 +188,15 @@ class FulookWatermarkWidget extends StatelessWidget {
 
   static Uint8List? _decodeCustomLogo(String rawB64) {
     final trimmed = rawB64.trim();
-    if (trimmed.isEmpty) return null;
+    if (trimmed.isEmpty) {
+      _cachedCustomLogoB64 = '';
+      _cachedCustomLogoBytes = null;
+      return null;
+    }
     if (trimmed == _cachedCustomLogoB64) return _cachedCustomLogoBytes;
     try {
       final decoded = base64Decode(trimmed);
+      if (decoded.isEmpty) return null;
       _cachedCustomLogoB64 = trimmed;
       _cachedCustomLogoBytes = decoded;
       return decoded;
@@ -628,6 +636,7 @@ class FulookWatermarkWidget extends StatelessWidget {
               height: logoSide,
               fit: BoxFit.contain,
               filterQuality: FilterQuality.medium,
+              gaplessPlayback: true,
               errorBuilder: (_, _, _) => Image.asset(
                 'assets/images/fulook_icon.png',
                 width: logoSide,
@@ -929,7 +938,7 @@ void paintOfflineMiniVectorMap({
 
   canvas.drawRect(
     Rect.fromLTWH(0, 0, w, h),
-    Paint()..color = const Color(0xFFE3F2FD),
+    Paint()..color = const Color(0xFFF4F4F5),
   );
 
   final safeLat = latitude.isFinite ? latitude : 21.0361;
@@ -942,7 +951,7 @@ void paintOfflineMiniVectorMap({
       Rect.fromLTWH(w * 0.58, h * 0.10, w * 0.32, h * 0.28),
       Radius.circular(w * 0.06),
     ),
-    Paint()..color = const Color(0xFFC8E6C9),
+    Paint()..color = const Color(0xFFD1FAE5),
   );
 
   final riverPath = Path()
@@ -951,14 +960,14 @@ void paintOfflineMiniVectorMap({
   canvas.drawPath(
     riverPath,
     Paint()
-      ..color = const Color(0xFFBAE6FD)
+      ..color = const Color(0xFFE2E8F0)
       ..style = PaintingStyle.stroke
       ..strokeWidth = math.max(3.0, w * 0.09)
       ..strokeCap = StrokeCap.round,
   );
 
   final gridPaint = Paint()
-    ..color = const Color(0x220284C7)
+    ..color = const Color(0x1F0F172A)
     ..strokeWidth = math.max(0.6, w * 0.012);
   for (final frac in [0.25, 0.5, 0.75]) {
     canvas.drawLine(Offset(w * frac, 0), Offset(w * frac, h), gridPaint);
@@ -1004,13 +1013,13 @@ void paintOfflineMiniVectorMap({
   canvas.drawCircle(
     pinCenter,
     math.max(2.5, w * 0.068),
-    Paint()..color = const Color(0xFF0EA5E9),
+    Paint()..color = const Color(0xFF0F172A),
   );
 
   canvas.drawCircle(
     Offset(w / 2.0, h * 0.12),
     math.max(1.2, w * 0.025),
-    Paint()..color = const Color(0xFF0284C7),
+    Paint()..color = const Color(0xFF475569),
   );
 
   canvas.restore();

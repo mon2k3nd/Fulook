@@ -134,6 +134,7 @@ class OfflinePdfService {
       items: items,
       inspectorName: inspectorName,
     );
+    final now = DateTime.now();
     final reportsDir = await StorageService.instance.getReportsDirectory();
     var outPath = '${reportsDir.path}/${generated.fileName}';
     final baseSlug = generated.fileName.replaceAll('.pdf', '');
@@ -143,7 +144,18 @@ class OfflinePdfService {
       suffix++;
     }
     final outFile = File(outPath);
-    await outFile.writeAsBytes(generated.bytes, flush: true);
+    final tmpFile = File('$outPath.${now.microsecondsSinceEpoch}.tmp');
+    try {
+      await tmpFile.writeAsBytes(generated.bytes, flush: true);
+      await tmpFile.rename(outFile.path);
+    } catch (e) {
+      try {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
     return outFile;
   }
 
@@ -231,13 +243,13 @@ class OfflinePdfService {
       // Soft Daylight page ground
       canvas.drawRect(
         const Rect.fromLTWH(0, 0, w, h),
-        Paint()..color = const Color(0xFFF7FAFD),
+        Paint()..color = const Color(0xFFFAFAFA),
       );
 
-      // Top sky accent ribbon
+      // Top monochrome accent ribbon
       canvas.drawRect(
         const Rect.fromLTWH(0, 0, w, 10),
-        Paint()..color = const Color(0xFF0EA5E9),
+        Paint()..color = const Color(0xFF0F172A),
       );
 
       double cursorY = 48.0;
@@ -260,7 +272,7 @@ class OfflinePdfService {
         final kTp = layoutText(
           'BÁO CÁO HIỆN TRƯỜNG',
           const TextStyle(
-            color: Color(0xFF0284C7),
+            color: Color(0xFF0F172A),
             fontSize: 17,
             fontWeight: FontWeight.w700,
             letterSpacing: 1.1,
@@ -349,7 +361,7 @@ class OfflinePdfService {
         final pageTagTp = layoutText(
           'Trang ${pageIndex + 1}/$totalPages',
           const TextStyle(
-            color: Color(0xFF0284C7),
+            color: Color(0xFF475569),
             fontSize: 17,
             fontWeight: FontWeight.w700,
           ),
@@ -414,9 +426,9 @@ class OfflinePdfService {
 
           canvas.save();
           canvas.clipRRect(thumbRRect);
-          canvas.drawRect(thumbRect, Paint()..color = const Color(0xFFE2ECF5));
+          canvas.drawRect(thumbRect, Paint()..color = const Color(0xFFF3F4F6));
 
-          if (thumb != null) {
+          if (thumb != null && thumb.width > 0 && thumb.height > 0) {
             final imgW = thumb.width.toDouble();
             final imgH = thumb.height.toDouble();
             final scale = math.max(thumbSize / imgW, thumbSize / imgH);
@@ -443,7 +455,7 @@ class OfflinePdfService {
             final placeholderTp = layoutText(
               isVid ? 'VIDEO\nMP4' : 'ẢNH',
               const TextStyle(
-                color: Color(0xFF38BDF8),
+                color: Colors.white,
                 fontSize: 22,
                 fontWeight: FontWeight.w700,
                 height: 1.25,
@@ -498,31 +510,40 @@ class OfflinePdfService {
 
           // Coordinates + altitude + accuracy
           String coordLine = 'Chưa có tọa độ GPS';
-          if (meta?.latitude != null && meta?.longitude != null) {
+          if (meta?.latitude != null &&
+              meta?.longitude != null &&
+              meta!.latitude!.isFinite &&
+              meta.longitude!.isFinite) {
             final fmt = CoordinateFormat.values.firstWhere(
-              (f) => f.name == meta?.coordinateFormat,
+              (f) => f.name == meta.coordinateFormat,
               orElse: () => CoordinateFormat.dec,
             );
             coordLine = LocationService.formatCoordinatesFromLatLngWithFormat(
-              meta!.latitude!,
+              meta.latitude!,
               meta.longitude!,
               fmt,
             );
           }
+          final accStr = (meta?.accuracy != null &&
+                  meta!.accuracy!.isFinite &&
+                  meta.accuracy! > 0)
+              ? LocationService.formatAccuracy(meta.accuracy)
+              : '';
           final extraTelemetry = <String>[
             coordLine,
-            if (meta?.altitude != null)
-              'Cao độ ${LocationService.formatAltitudeFromNum(meta!.altitude!)}',
-            if (meta?.accuracy != null && meta!.accuracy! > 0)
-              LocationService.formatAccuracy(meta.accuracy),
-            if (meta != null && meta.zoomLevel != 1.0)
+            if (meta?.altitude != null && meta!.altitude!.isFinite)
+              'Cao độ ${LocationService.formatAltitudeFromNum(meta.altitude!)}',
+            if (accStr.isNotEmpty) accStr,
+            if (meta != null &&
+                meta.zoomLevel.isFinite &&
+                meta.zoomLevel != 1.0)
               '${meta.zoomLevel.toStringAsFixed(1)}×',
           ];
 
           final gpsTp = layoutText(
             extraTelemetry.join('  •  '),
             const TextStyle(
-              color: Color(0xFF0284C7),
+              color: Color(0xFF1E293B),
               fontSize: 16,
               fontWeight: FontWeight.w700,
             ),

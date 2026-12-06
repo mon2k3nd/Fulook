@@ -670,6 +670,9 @@ class StorageService {
   final Map<String, MediaMetadata> _metaMemoryCache = <String, MediaMetadata>{};
   bool _prewarmed = false;
   Future<void>? _prewarmInFlight;
+  int _cacheMutationEpoch = 0;
+  int _tempFileSeq = 0;
+  final Set<String> _reservedPaths = <String>{};
 
   // Pure-local in-memory Web store (`web://FUL_...jpg`)
   final List<_WebMediaEntry> _webEntries = <_WebMediaEntry>[];
@@ -763,6 +766,8 @@ class StorageService {
     _webSequenceCounter = 0;
     _prewarmed = false;
     _prewarmInFlight = null;
+    _cacheMutationEpoch = 0;
+    _reservedPaths.clear();
   }
 
   /// Idempotently pre-warm the saved media index, metadata for the first 30
@@ -901,7 +906,8 @@ class StorageService {
     File metaFile,
     MediaMetadata metadata,
   ) async {
-    final tmpFile = File('${metaFile.path}.tmp');
+    final seq = ++_tempFileSeq;
+    final tmpFile = File('${metaFile.path}.$seq.tmp');
     try {
       await tmpFile.writeAsString(metadata.toJson(), flush: true);
       await tmpFile.rename(metaFile.path);
@@ -923,10 +929,12 @@ class StorageService {
     final millis = now.millisecond.toString().padLeft(3, '0');
     var candidate = '${dir.path}/${prefix}_${timestamp}_$millis.$ext';
     var counter = 1;
-    while (await File(candidate).exists()) {
+    while (_reservedPaths.contains(_cacheKey(candidate)) ||
+        await File(candidate).exists()) {
       candidate = '${dir.path}/${prefix}_${timestamp}_${millis}_$counter.$ext';
       counter++;
     }
+    _reservedPaths.add(_cacheKey(candidate));
     return candidate;
   }
 
@@ -1008,6 +1016,7 @@ class StorageService {
     _webEntries.insert(0, entry);
     _webEntriesMap[_cacheKey(virtualPath)] = entry;
     _putMetaCache(virtualPath, finalMeta);
+    _cacheMutationEpoch++;
 
     if (kIsWeb && _cachedPhotos == null) {
       _cachedPhotos = _webEntries.map((e) => e.file).toList();
@@ -1039,16 +1048,22 @@ class StorageService {
     Future<String?> archiveOriginal() async {
       String? savedOriginalPath = metadata?.originalPath;
       if (originalRawFile == null) return savedOriginalPath;
+      String? reservedOrigDest;
       try {
         if (await originalRawFile.exists()) {
           final origDir = await _originalsDirectory;
           final origExt = await _detectImageExtension(originalRawFile);
           final origDest = await _uniquePath(origDir, 'ORIG', origExt);
+          reservedOrigDest = origDest;
           final copiedOrig = await originalRawFile.copy(origDest);
           return copiedOrig.path;
         }
       } catch (e) {
         debugPrint('StorageService: original raw archive warning: $e');
+      } finally {
+        if (reservedOrigDest != null) {
+          _reservedPaths.remove(_cacheKey(reservedOrigDest));
+        }
       }
       return savedOriginalPath;
     }
@@ -1064,23 +1079,31 @@ class StorageService {
       final destinationPath = await _uniquePath(dir, 'FUL', ext);
       savedFile = File(destinationPath);
 
-      final writeFuture = savedFile.writeAsBytes(bytes, flush: false);
-      final hashFuture = _hashBytesInMemory(bytes);
-      final origFuture = archiveOriginal();
+      try {
+        final writeFuture = savedFile.writeAsBytes(bytes, flush: false);
+        final hashFuture = _hashBytesInMemory(bytes);
+        final origFuture = archiveOriginal();
 
-      final results = await Future.wait([writeFuture, hashFuture, origFuture]);
-      sha256 = results[1] as String;
-      savedOriginalPath = results[2] as String?;
+        final results = await Future.wait([writeFuture, hashFuture, origFuture]);
+        sha256 = results[1] as String;
+        savedOriginalPath = results[2] as String?;
+      } finally {
+        _reservedPaths.remove(_cacheKey(destinationPath));
+      }
     } else {
       final ext = await _detectImageExtension(imageFile);
       final destinationPath = await _uniquePath(dir, 'FUL', ext);
-      savedFile = await imageFile.copy(destinationPath);
-      final results = await Future.wait([
-        computeFileSha256Hex(savedFile),
-        archiveOriginal(),
-      ]);
-      sha256 = results[0] as String;
-      savedOriginalPath = results[1];
+      try {
+        savedFile = await imageFile.copy(destinationPath);
+        final results = await Future.wait([
+          computeFileSha256Hex(savedFile),
+          archiveOriginal(),
+        ]);
+        sha256 = results[0] as String;
+        savedOriginalPath = results[1];
+      } finally {
+        _reservedPaths.remove(_cacheKey(destinationPath));
+      }
     }
 
     try {
@@ -1098,6 +1121,7 @@ class StorageService {
       debugPrint('StorageService: Failed to write photo metadata sidecar: $e');
     }
 
+    _cacheMutationEpoch++;
     _prependCachedPhoto(savedFile);
     if (_cachedStats != null) {
       int addedBytes = fileLen;
@@ -1134,7 +1158,12 @@ class StorageService {
     if (kIsWeb) return videoFile;
     final dir = await _photosDirectory;
     final destinationPath = await _uniquePath(dir, 'VID', 'mp4');
-    final savedFile = await videoFile.copy(destinationPath);
+    final File savedFile;
+    try {
+      savedFile = await videoFile.copy(destinationPath);
+    } finally {
+      _reservedPaths.remove(_cacheKey(destinationPath));
+    }
 
     try {
       final sha256 = await computeFileSha256Hex(savedFile);
@@ -1149,6 +1178,7 @@ class StorageService {
       debugPrint('StorageService: Failed to write video metadata sidecar: $e');
     }
 
+    _cacheMutationEpoch++;
     _prependCachedPhoto(savedFile);
     if (_cachedStats != null) {
       int addedBytes = 0;
@@ -1340,6 +1370,7 @@ class StorageService {
       return stats;
     }
     try {
+      final startEpoch = _cacheMutationEpoch;
       final dir = await _photosDirectory;
       if (!await dir.exists()) {
         return const StorageStats(totalBytes: 0, photoCount: 0, videoCount: 0);
@@ -1386,8 +1417,10 @@ class StorageService {
         photoCount: photoCount,
         videoCount: videoCount,
       );
-      _cachedStats = stats;
-      return stats;
+      if (_cacheMutationEpoch == startEpoch || _cachedStats == null) {
+        _cachedStats = stats;
+      }
+      return _cachedStats!;
     } catch (e) {
       debugPrint('StorageService getLocalStorageStats error: $e');
       return const StorageStats(totalBytes: 0, photoCount: 0, videoCount: 0);
@@ -1416,52 +1449,63 @@ class StorageService {
       final dir = await _photosDirectory;
       if (!await dir.exists()) return [];
 
-      final entities =
-          await dir.list(recursive: false, followLinks: false).toList();
-      final candidateFiles = entities.whereType<File>().where((f) {
-        final lower = f.path.toLowerCase();
-        final fileName = lower.split(RegExp(r'[/\\]')).last;
-        if (fileName.startsWith('.') ||
-            lower.endsWith('.tmp') ||
-            lower.endsWith('.part') ||
-            lower.endsWith('.meta.json') ||
-            lower.endsWith('.json') ||
-            lower.endsWith('.pdf')) {
-          return false;
-        }
-        return lower.endsWith('.jpg') ||
-            lower.endsWith('.jpeg') ||
-            lower.endsWith('.png') ||
-            lower.endsWith('.mp4') ||
-            lower.endsWith('.mov');
-      }).toList();
-
-      // Pre-fetch length & modified timestamps once per file (excludes 0-byte corrupt files)
-      final entries = (await Future.wait(
-        candidateFiles.map((f) async {
-          try {
-            final len = await f.length();
-            if (len <= 0) return null;
-            final modified = await f.lastModified();
-            return (file: f, modified: modified);
-          } catch (_) {
-            return null;
+      for (int attempt = 0; attempt < 2; attempt++) {
+        final startEpoch = _cacheMutationEpoch;
+        final entities =
+            await dir.list(recursive: false, followLinks: false).toList();
+        final candidateFiles = entities.whereType<File>().where((f) {
+          final lower = f.path.toLowerCase();
+          final fileName = lower.split(RegExp(r'[/\\]')).last;
+          if (fileName.startsWith('.') ||
+              lower.endsWith('.tmp') ||
+              lower.endsWith('.part') ||
+              lower.endsWith('.meta.json') ||
+              lower.endsWith('.json') ||
+              lower.endsWith('.pdf')) {
+            return false;
           }
-        }),
-      ))
-          .whereType<({File file, DateTime modified})>()
-          .toList();
+          return lower.endsWith('.jpg') ||
+              lower.endsWith('.jpeg') ||
+              lower.endsWith('.png') ||
+              lower.endsWith('.mp4') ||
+              lower.endsWith('.mov');
+        }).toList();
 
-      // Sort descending by last modified date (newest first), tie-break by path
-      entries.sort((a, b) {
-        final cmp = b.modified.compareTo(a.modified);
-        if (cmp != 0) return cmp;
-        return b.file.path.compareTo(a.file.path);
-      });
+        // Pre-fetch length & modified timestamps once per file (excludes 0-byte corrupt files)
+        final entries = (await Future.wait(
+          candidateFiles.map((f) async {
+            try {
+              final len = await f.length();
+              if (len <= 0) return null;
+              final modified = await f.lastModified();
+              return (file: f, modified: modified);
+            } catch (_) {
+              return null;
+            }
+          }),
+        ))
+            .whereType<({File file, DateTime modified})>()
+            .toList();
 
-      final result = entries.map((e) => e.file).toList();
-      _cachedPhotos = List<File>.of(result);
-      return result;
+        // Sort descending by last modified date (newest first), tie-break by path
+        entries.sort((a, b) {
+          final cmp = b.modified.compareTo(a.modified);
+          if (cmp != 0) return cmp;
+          return b.file.path.compareTo(a.file.path);
+        });
+
+        final result = entries.map((e) => e.file).toList();
+        if (_cacheMutationEpoch == startEpoch) {
+          _cachedPhotos = List<File>.of(result);
+          return result;
+        }
+        if (attempt == 1) {
+          return _cachedPhotos != null
+              ? List<File>.of(_cachedPhotos!)
+              : result;
+        }
+      }
+      return const [];
     } catch (e) {
       debugPrint('StorageService getSavedPhotos error: $e');
       return [];
@@ -1478,7 +1522,8 @@ class StorageService {
   }
 
   Future<void> _writeBytesAtomically(File target, Uint8List bytes) async {
-    final tmpFile = File('${target.path}.tmp');
+    final seq = ++_tempFileSeq;
+    final tmpFile = File('${target.path}.$seq.tmp');
     try {
       await tmpFile.writeAsBytes(bytes, flush: true);
       await tmpFile.rename(target.path);
@@ -1577,6 +1622,7 @@ class StorageService {
     }
 
     await _writeBytesAtomically(file, outBytes);
+    _cacheMutationEpoch++;
     _adjustCachedStats(deltaBytes: outBytes.length - bytes.length);
 
     final metaFile = File(metadataPathFor(file.path));
@@ -1608,6 +1654,9 @@ class StorageService {
                 );
                 if (origOutBytes != null && origOutBytes.isNotEmpty) {
                   await _writeBytesAtomically(origFile, origOutBytes);
+                  _adjustCachedStats(
+                    deltaBytes: origOutBytes.length - origBytes.length,
+                  );
                   origSynced = true;
                 }
               }
@@ -1883,8 +1932,10 @@ class StorageService {
         final needsGeoidOffset = kIsWeb ||
             (defaultTargetPlatform != TargetPlatform.iOS &&
                 defaultTargetPlatform != TargetPlatform.macOS);
-        final rawWgsAlt = existing?.altitude != null
-            ? existing!.altitude! +
+        final hasValidAlt =
+            existing?.altitude != null && existing!.altitude!.isFinite;
+        final rawWgsAlt = hasValidAlt
+            ? existing.altitude! +
                 (needsGeoidOffset
                     ? LocationService.estimateGeoidUndulation(lat, lng)
                     : 0.0)
@@ -1895,7 +1946,7 @@ class StorageService {
           timestamp: timestamp,
           accuracy: existing?.accuracy ?? 0.0,
           altitude: rawWgsAlt,
-          altitudeAccuracy: existing?.altitude != null ? 5.0 : 0.0,
+          altitudeAccuracy: hasValidAlt ? 5.0 : 0.0,
           heading: -1.0,
           headingAccuracy: 0.0,
           speed: 0.0,
@@ -1916,14 +1967,26 @@ class StorageService {
         }
       }
 
-      final shortHash = (settings.showHash &&
-              existing?.sha256Hash != null &&
-              existing!.sha256Hash!.isNotEmpty)
-          ? shortSha256(existing.sha256Hash!)
+      String? shortHash;
+      if (settings.showHash) {
+        final rawHash = existing?.sha256Hash;
+        if (rawHash != null && rawHash.isNotEmpty) {
+          shortHash = shortSha256(rawHash);
+        } else {
+          shortHash = shortSha256(await _hashBytesInMemory(sourceBytes));
+        }
+      }
+
+      final preservedNote = (settings.showCustomNote &&
+              settings.customNote.trim().isEmpty &&
+              existing != null &&
+              existing.customNote.trim().isNotEmpty)
+          ? existing.customNote.trim()
           : null;
 
       final effectiveStampSettings = settings.copyWith(
         aspectRatio: CameraAspectRatio.ratioFull,
+        customNote: preservedNote,
       );
       final stampedBytes = await WatermarkService.instance.applyWatermarkToBytes(
         imageBytes: sourceBytes,
@@ -1954,6 +2017,7 @@ class StorageService {
       }
 
       await _writeBytesAtomically(photoFile, stampedBytes);
+      _cacheMutationEpoch++;
       _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
 
       final newHash = await _hashBytes(photoFile, stampedBytes);
@@ -1997,6 +2061,10 @@ class StorageService {
     }
     int removedBytes = 0;
     final wasVideo = isVideoFile(photoFile);
+    final cachedOrDiskMeta =
+        peekCachedMetadata(photoFile.path) ?? await loadMediaMetadata(photoFile);
+    final archivedOriginalPath = cachedOrDiskMeta?.originalPath;
+
     try {
       if (await photoFile.exists()) {
         removedBytes = await photoFile.length();
@@ -2013,6 +2081,24 @@ class StorageService {
       debugPrint('StorageService deletePhoto error: $e');
     }
 
+    // Clean up archived unwatermarked original if stored under Fulook/Originals
+    if (archivedOriginalPath != null &&
+        archivedOriginalPath.isNotEmpty &&
+        _cacheKey(archivedOriginalPath) != _cacheKey(photoFile.path) &&
+        _cacheKey(archivedOriginalPath).contains('/Originals/')) {
+      try {
+        final origFile = File(archivedOriginalPath);
+        if (await origFile.exists()) {
+          try {
+            removedBytes += await origFile.length();
+          } catch (_) {}
+          await origFile.delete();
+        }
+      } catch (e) {
+        debugPrint('StorageService deletePhoto original cleanup error: $e');
+      }
+    }
+
     // Always clean up associated sidecar metadata if it exists
     try {
       final metaFile = File(metadataPathFor(photoFile.path));
@@ -2026,6 +2112,7 @@ class StorageService {
       debugPrint('StorageService deletePhoto sidecar cleanup error: $e');
     }
 
+    _cacheMutationEpoch++;
     _removeCachedPhoto(photoFile.path);
     _removeMetaCache(photoFile.path);
     if (deleted) {

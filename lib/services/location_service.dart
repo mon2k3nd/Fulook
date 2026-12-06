@@ -743,6 +743,9 @@ class LocationService {
   final List<_CachedAddressEntry> _addressLru = [];
   final List<SavedPlace> _savedPlaces = [];
   int _savedPlaceIdSeq = 0;
+  int _savedPlacesEpoch = 0;
+  int _anchorEpoch = 0;
+  int _addressLruEpoch = 0;
   double? _anchorLatitude;
   double? _anchorLongitude;
   String? _anchorLabel;
@@ -1126,47 +1129,56 @@ class LocationService {
 
   Future<void> _loadOfflineCacheOnStartup() async {
     try {
+      final placesStartEpoch = _savedPlacesEpoch;
+      final anchorStartEpoch = _anchorEpoch;
+      final lruStartEpoch = _addressLruEpoch;
       final prefs = await SharedPreferences.getInstance();
 
       // Load offline saved places (highest priority)
-      _loadSavedPlacesFromPrefs(prefs);
+      if (_savedPlacesEpoch == placesStartEpoch) {
+        _loadSavedPlacesFromPrefs(prefs);
+      }
 
       // Load offline Distance Anchor (0m)
-      _loadDistanceAnchorFromPrefs(prefs);
+      if (_anchorEpoch == anchorStartEpoch) {
+        _loadDistanceAnchorFromPrefs(prefs);
+      }
 
       // Load 500-entry structured LRU address cache into memory for fast lookup
-      final lruRaw = prefs.getString(_keyCachedAddrLru);
-      if (lruRaw != null && lruRaw.isNotEmpty) {
-        final decoded = jsonDecode(lruRaw);
-        if (decoded is List) {
-          _addressLru.clear();
-          for (final item in decoded) {
-            final entry = _CachedAddressEntry.fromDynamic(item);
-            if (entry != null) _addressLru.add(entry);
-            if (_addressLru.length >= _maxAddressLruEntries) break;
+      if (_addressLruEpoch == lruStartEpoch) {
+        final lruRaw = prefs.getString(_keyCachedAddrLru);
+        if (lruRaw != null && lruRaw.isNotEmpty) {
+          final decoded = jsonDecode(lruRaw);
+          if (decoded is List) {
+            _addressLru.clear();
+            for (final item in decoded) {
+              final entry = _CachedAddressEntry.fromDynamic(item);
+              if (entry != null) _addressLru.add(entry);
+              if (_addressLru.length >= _maxAddressLruEntries) break;
+            }
           }
-        }
-      } else {
-        // Migrate legacy single cached address if present
-        final legacyLat = prefs.getDouble(_keyCachedAddrLat);
-        final legacyLng = prefs.getDouble(_keyCachedAddrLng);
-        final legacyAddr = prefs.getString(_keyCachedAddress);
-        if (legacyLat != null &&
-            legacyLng != null &&
-            legacyAddr != null &&
-            legacyAddr.trim().isNotEmpty) {
-          final clean = legacyAddr.trim();
-          final parsed = _parseAddressComponents(clean);
-          _addressLru.add(_CachedAddressEntry(
-            lat: legacyLat,
-            lng: legacyLng,
-            houseNumber: parsed.houseNumber,
-            road: parsed.road,
-            ward: parsed.ward,
-            district: parsed.district,
-            province: parsed.province,
-            address: clean,
-          ));
+        } else {
+          // Migrate legacy single cached address if present
+          final legacyLat = prefs.getDouble(_keyCachedAddrLat);
+          final legacyLng = prefs.getDouble(_keyCachedAddrLng);
+          final legacyAddr = prefs.getString(_keyCachedAddress);
+          if (legacyLat != null &&
+              legacyLng != null &&
+              legacyAddr != null &&
+              legacyAddr.trim().isNotEmpty) {
+            final clean = legacyAddr.trim();
+            final parsed = _parseAddressComponents(clean);
+            _addressLru.add(_CachedAddressEntry(
+              lat: legacyLat,
+              lng: legacyLng,
+              houseNumber: parsed.houseNumber,
+              road: parsed.road,
+              ward: parsed.ward,
+              district: parsed.district,
+              province: parsed.province,
+              address: clean,
+            ));
+          }
         }
       }
 
@@ -1321,8 +1333,11 @@ class LocationService {
   /// Reload saved offline places from [SharedPreferences].
   Future<void> loadSavedPlaces() async {
     try {
+      final startEpoch = _savedPlacesEpoch;
       final prefs = await SharedPreferences.getInstance();
-      _loadSavedPlacesFromPrefs(prefs);
+      if (_savedPlacesEpoch == startEpoch) {
+        _loadSavedPlacesFromPrefs(prefs);
+      }
     } catch (_) {}
   }
 
@@ -1381,6 +1396,7 @@ class LocationService {
       createdAt: now,
     );
 
+    _savedPlacesEpoch++;
     _savedPlaces.insert(0, place);
     if (!_savedPlacesController.isClosed) {
       _savedPlacesController.add(savedPlaces);
@@ -1394,13 +1410,13 @@ class LocationService {
       );
     } catch (_) {}
 
-    if (_currentPosition == null ||
-        Geolocator.distanceBetween(
-              _currentPosition!.latitude,
-              _currentPosition!.longitude,
-              lat,
-              lng,
-            ) <=
+    final cur = _currentPosition;
+    final hasValidCur = cur != null &&
+        cur.latitude.isFinite &&
+        cur.longitude.isFinite &&
+        (cur.latitude != 0.0 || cur.longitude != 0.0);
+    if (!hasValidCur ||
+        Geolocator.distanceBetween(cur.latitude, cur.longitude, lat, lng) <=
             65.0) {
       _setAddressAndNotify(effectiveAddress, lat, lng);
     }
@@ -1410,12 +1426,31 @@ class LocationService {
 
   /// Delete a saved offline place by [id] and persist changes.
   Future<void> deleteSavedPlace(String id) async {
-    final before = _savedPlaces.length;
-    _savedPlaces.removeWhere((p) => p.id == id);
-    if (_savedPlaces.length == before) return;
+    final idx = _savedPlaces.indexWhere((p) => p.id == id);
+    if (idx < 0) return;
+    final removed = _savedPlaces.removeAt(idx);
+    _savedPlacesEpoch++;
     if (!_savedPlacesController.isClosed) {
       _savedPlacesController.add(savedPlaces);
     }
+
+    final cur = _currentPosition;
+    if (cur != null &&
+        cur.latitude.isFinite &&
+        cur.longitude.isFinite &&
+        (cur.latitude != 0.0 || cur.longitude != 0.0) &&
+        (_currentAddress == removed.address ||
+            _currentAddress == removed.name ||
+            Geolocator.distanceBetween(
+                  cur.latitude,
+                  cur.longitude,
+                  removed.latitude,
+                  removed.longitude,
+                ) <=
+                65.0)) {
+      _applyInstantOfflineAddress(cur.latitude, cur.longitude, force: true);
+    }
+
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
@@ -1451,6 +1486,7 @@ class LocationService {
 
   @visibleForTesting
   void debugResetSavedPlacesForTest() {
+    _savedPlacesEpoch++;
     _savedPlaces.clear();
     if (!_savedPlacesController.isClosed) {
       _savedPlacesController.add(const []);
@@ -1510,6 +1546,7 @@ class LocationService {
             ? _currentAddress!.trim()
             : null);
 
+    _anchorEpoch++;
     _anchorLatitude = lat;
     _anchorLongitude = lng;
     _anchorLabel = resolvedLabel;
@@ -1533,6 +1570,7 @@ class LocationService {
 
   /// Clear the persisted offline Distance Anchor.
   Future<void> clearDistanceAnchor() async {
+    _anchorEpoch++;
     _anchorLatitude = null;
     _anchorLongitude = null;
     _anchorLabel = null;
@@ -1599,7 +1637,11 @@ class LocationService {
 
   /// Applies local offline address (saved places -> tiered LRU cache
   /// -> urban Vietnam districts -> 63-province lookup).
-  bool _applyInstantOfflineAddress(double lat, double lng) {
+  bool _applyInstantOfflineAddress(
+    double lat,
+    double lng, {
+    bool force = false,
+  }) {
     final savedMatch = findNearestSavedPlace(lat, lng);
     if (savedMatch != null) {
       final addr = savedMatch.address.trim().isNotEmpty
@@ -1611,7 +1653,8 @@ class LocationService {
       }
     }
 
-    final bool stale = _currentAddress == null ||
+    final bool stale = force ||
+        _currentAddress == null ||
         _currentAddressLat == null ||
         _currentAddressLng == null ||
         Geolocator.distanceBetween(
@@ -1691,7 +1734,13 @@ class LocationService {
         return false;
       }
 
-      _startPositionStream();
+      if (_positionSubscription == null) {
+        _startPositionStream();
+      } else if (_gpsStatus == GpsStatus.disabled ||
+          _gpsStatus == GpsStatus.denied) {
+        _updateStatus(GpsStatus.searching);
+        unawaited(getCurrentPosition());
+      }
       return true;
     } catch (e) {
       debugPrint('LocationService checkAndRequestPermission error: $e');
@@ -1752,7 +1801,17 @@ class LocationService {
         locationSettings: locationSettings,
       ).listen(
         (Position position) => _applyPosition(position, isLive: true),
-        onError: (Object error) => debugPrint('Location stream error: $error'),
+        onError: (Object error) {
+          debugPrint('Location stream error: $error');
+          if (error is LocationServiceDisabledException) {
+            _updateStatus(GpsStatus.disabled);
+          } else if (error is PermissionDeniedException) {
+            _updateStatus(GpsStatus.denied);
+          }
+        },
+        onDone: () {
+          _positionSubscription = null;
+        },
       );
     } catch (e) {
       debugPrint('LocationService getPositionStream error: $e');
@@ -1851,6 +1910,7 @@ class LocationService {
     final clean = address.trim();
     if (clean.isEmpty) return;
 
+    _addressLruEpoch++;
     _addressLru.removeWhere((e) {
       final d = Geolocator.distanceBetween(lat, lng, e.lat, e.lng);
       return d < 15.0 || (e.address == clean && d < 100.0);
@@ -2007,7 +2067,7 @@ class LocationService {
     bool force = false,
   }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
-    _applyInstantOfflineAddress(latitude, longitude);
+    _applyInstantOfflineAddress(latitude, longitude, force: force);
     return _currentAddress;
   }
 
@@ -2051,6 +2111,12 @@ class LocationService {
         _applyPosition(position, isLive: gotLiveFix);
       }
       return _currentPosition;
+    } on LocationServiceDisabledException {
+      _updateStatus(GpsStatus.disabled);
+      return _currentPosition;
+    } on PermissionDeniedException {
+      _updateStatus(GpsStatus.denied);
+      return null;
     } catch (e) {
       debugPrint('LocationService getCurrentPosition error: $e');
       return _currentPosition;

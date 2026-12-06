@@ -264,7 +264,7 @@ ThemeData buildFulookTheme(FulookThemeMode mode) {
           primary: c.skyDeep,
           onPrimary: Colors.white,
           secondary: c.sky,
-          onSecondary: Colors.white,
+          onSecondary: c.sky.computeLuminance() > 0.6 ? c.ink : Colors.white,
           surface: c.bgCard,
           onSurface: c.ink,
           surfaceContainerHighest: c.bgControl,

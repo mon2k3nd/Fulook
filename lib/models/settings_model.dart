@@ -1249,6 +1249,7 @@ class SettingsController extends ChangeNotifier {
   SettingsModel _settings = const SettingsModel();
   bool _isLoaded = false;
   Future<void> _saveQueue = Future<void>.value();
+  int _mutationEpoch = 0;
   static const MethodChannel _cameraLensChannel =
       MethodChannel('com.fulook.fulook/camera_lens');
   Map<String, Set<VideoQualityPreset>> _cameraVideoCapabilities = const {};
@@ -1424,6 +1425,7 @@ class SettingsController extends ChangeNotifier {
     if (_hasVideoCapabilityProbe) {
       final clamped = clampVideoQuality(_settings.videoQuality);
       if (clamped != _settings.videoQuality) {
+        _mutationEpoch++;
         _settings = _settings.copyWith(videoQuality: clamped);
       }
     }
@@ -1433,7 +1435,12 @@ class SettingsController extends ChangeNotifier {
   /// Load persisted settings after waiting for any in-flight save to flush.
   Future<void> load() async {
     await _saveQueue;
+    final startEpoch = _mutationEpoch;
     final loaded = await SettingsModel.load();
+    if (_mutationEpoch != startEpoch) {
+      _isLoaded = true;
+      return;
+    }
     final changed = loaded != _settings || !_isLoaded;
     _settings = loaded;
     _isLoaded = true;
@@ -1445,6 +1452,7 @@ class SettingsController extends ChangeNotifier {
   /// Replace settings, notify listeners immediately, and persist in order.
   Future<void> update(SettingsModel newSettings) async {
     if (newSettings == _settings) return;
+    _mutationEpoch++;
     _settings = newSettings;
     notifyListeners();
 
@@ -1592,6 +1600,7 @@ class SettingsController extends ChangeNotifier {
   /// Synchronously reset in-memory state and queue for isolated unit/widget tests.
   @visibleForTesting
   void debugResetForTest() {
+    _mutationEpoch++;
     _settings = const SettingsModel();
     _isLoaded = false;
     _saveQueue = Future<void>.value();

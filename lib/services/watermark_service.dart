@@ -168,7 +168,10 @@ class WatermarkService {
 
   Future<ui.Image?> _getLogoImage(SettingsModel settings) async {
     final customB64 = settings.customLogoBase64.trim();
-    if (customB64.isNotEmpty) {
+    if (customB64.isEmpty) {
+      _cachedCustomLogoB64 = '';
+      _cachedCustomLogoImage = null;
+    } else {
       if (customB64 == _cachedCustomLogoB64 &&
           _cachedCustomLogoImage != null) {
         return _cachedCustomLogoImage;
@@ -176,11 +179,13 @@ class WatermarkService {
       ui.Codec? customCodec;
       try {
         final bytes = base64Decode(customB64);
-        customCodec = await ui.instantiateImageCodec(bytes);
-        final frame = await customCodec.getNextFrame();
-        _cachedCustomLogoB64 = customB64;
-        _cachedCustomLogoImage = frame.image;
-        return _cachedCustomLogoImage;
+        if (bytes.isNotEmpty) {
+          customCodec = await ui.instantiateImageCodec(bytes);
+          final frame = await customCodec.getNextFrame();
+          _cachedCustomLogoB64 = customB64;
+          _cachedCustomLogoImage = frame.image;
+          return _cachedCustomLogoImage;
+        }
       } catch (e) {
         debugPrint('WatermarkService: custom logo decode failed: $e');
       } finally {
@@ -451,6 +456,9 @@ class WatermarkService {
       codec = await ui.instantiateImageCodec(imageBytes);
       final frame = await codec.getNextFrame();
       photo = frame.image;
+      if (photo.width <= 0 || photo.height <= 0) {
+        return const _CanvasRenderResult(skippedNoOp: true);
+      }
 
       final isLandscape = photo.width > photo.height;
       double? targetRatio = settings.aspectRatio.portraitRatio;
@@ -792,6 +800,8 @@ class WatermarkService {
                 40.0,
                 textColumnMaxW - (logoImage != null ? iconSize + iconGap : 0.0),
               ),
+              maxLines: 1,
+              ellipsis: '…',
             )
           : null;
 
