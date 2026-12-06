@@ -92,6 +92,10 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isCameraInitialized = false;
   bool _isCameraBusy = false;
   bool _isInitializingCamera = false;
+  bool _isFindingCameras = false;
+  bool _isRequestingMicPermission = false;
+  bool _isPushingRoute = false;
+  Future<void>? _pauseFuture;
   bool _isAppPaused = false;
   bool _isRoutePaused = false;
   bool _isDemoMode = false;
@@ -164,6 +168,11 @@ class _CameraScreenState extends State<CameraScreen>
     duration: const Duration(milliseconds: 160),
     reverseDuration: const Duration(milliseconds: 280),
   );
+  late final CurvedAnimation _focusFadeOpacity = CurvedAnimation(
+    parent: _focusFadeAnim,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
 
   late final AnimationController _shutterFlashAnim = AnimationController(
     vsync: this,
@@ -180,6 +189,8 @@ class _CameraScreenState extends State<CameraScreen>
     duration: const Duration(milliseconds: 700),
     value: 1.0,
   );
+  late final Animation<double> _recPulseOpacity =
+      Tween<double>(begin: 0.25, end: 1.0).animate(_recPulseAnim);
 
   late final AnimationController _thumbPopAnim = AnimationController(
     vsync: this,
@@ -200,13 +211,17 @@ class _CameraScreenState extends State<CameraScreen>
 
   late final AnimationController _toastAnim =
       AnimationController(vsync: this, duration: _snapDur);
+  late final CurvedAnimation _toastOpacity = CurvedAnimation(
+    parent: _toastAnim,
+    curve: Curves.easeOut,
+  );
 
   late final AnimationController _aspectAnim = AnimationController(
     vsync: this,
     duration: _aspectDur,
     value: 1.0,
   );
-  late final Animation<double> _aspectCurve = CurvedAnimation(
+  late final CurvedAnimation _aspectCurve = CurvedAnimation(
     parent: _aspectAnim,
     curve: Curves.easeOutCubic,
   );
@@ -224,7 +239,7 @@ class _CameraScreenState extends State<CameraScreen>
     duration: const Duration(milliseconds: 260),
     reverseDuration: const Duration(milliseconds: 220),
   );
-  late final Animation<double> _quickToolsDrawerCurve = CurvedAnimation(
+  late final CurvedAnimation _quickToolsDrawerCurve = CurvedAnimation(
     parent: _quickToolsDrawerAnim,
     curve: Curves.easeOutCubic,
     reverseCurve: Curves.easeInCubic,
@@ -297,9 +312,14 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   double get _dialMaxZoom {
-    if (_isDemoMode) return 10.0;
-    final hwMax = math.max(_mainBackMaxZoom, _maxZoomLevel);
-    return hwMax > _minZoomLevel + 0.05 ? math.min(hwMax, 10.0) : 5.0;
+    final double rawMax;
+    if (_isDemoMode) {
+      rawMax = 10.0;
+    } else {
+      final hwMax = math.max(_mainBackMaxZoom, _maxZoomLevel);
+      rawMax = hwMax > _minZoomLevel + 0.05 ? math.min(hwMax, 10.0) : 5.0;
+    }
+    return math.max(_dialMinZoom, rawMax);
   }
 
   bool get _canZoom => _dialMaxZoom > _dialMinZoom + 0.05;
@@ -602,7 +622,8 @@ class _CameraScreenState extends State<CameraScreen>
     _syncHardwareSensors();
     unawaited(_syncVolumeShutter());
 
-    final nextQuality = SettingsController.instance.settings.videoQuality;
+    final nextQuality = SettingsController.instance
+        .clampVideoQuality(SettingsController.instance.settings.videoQuality);
     if (_activeVideoQuality != null &&
         nextQuality != _activeVideoQuality &&
         !_isRecordingVideo &&
@@ -655,6 +676,8 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _initCameras() async {
+    if (_isFindingCameras || _isAppPaused) return;
+    _isFindingCameras = true;
     try {
       if (!kIsWeb && !(await Permission.camera.request()).isGranted) {
         if (mounted) {
@@ -672,6 +695,7 @@ class _CameraScreenState extends State<CameraScreen>
       _cameras = cameras;
       await _detectBackCameraLenses(cameras);
       await SettingsController.instance.probeHardwareVideoCapabilitiesIfNeeded();
+      if (!mounted || _isAppPaused) return;
       final backIdx = _mainBackCameraIndex ??
           cameras.indexWhere((c) => c.lensDirection == CameraLensDirection.back);
       _selectedCameraIndex = backIdx != -1 ? backIdx : 0;
@@ -680,6 +704,8 @@ class _CameraScreenState extends State<CameraScreen>
       if (mounted) {
         setState(() => _cameraErrorMessage = 'Không thể truy cập máy ảnh: $e');
       }
+    } finally {
+      _isFindingCameras = false;
     }
   }
 
@@ -892,11 +918,7 @@ class _CameraScreenState extends State<CameraScreen>
 
       final isBack = desc.lensDirection == CameraLensDirection.back;
       await _quietly(() => initialized!.setFlashMode(
-            isBack
-                ? (_currentFlashMode == FlashMode.torch
-                    ? FlashMode.always
-                    : _currentFlashMode)
-                : FlashMode.off,
+            isBack ? _currentFlashMode : FlashMode.off,
           ));
 
       try {
@@ -924,7 +946,7 @@ class _CameraScreenState extends State<CameraScreen>
         _minZoomLevel = _maxZoomLevel = _currentZoomLevel = 1.0;
       }
 
-      if (!mounted) {
+      if (!mounted || _isAppPaused) {
         initialized.removeListener(_onCameraControllerChanged);
         await initialized.dispose();
         return;
@@ -946,6 +968,7 @@ class _CameraScreenState extends State<CameraScreen>
       }
     } finally {
       _isInitializingCamera = false;
+      _isCameraBusy = false;
     }
   }
 
@@ -958,12 +981,24 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  Future<void> _handleAppPaused() async {
+  Future<void> _handleAppPaused() {
+    final op = _performAppPaused();
+    _pauseFuture = op;
+    return op.whenComplete(() {
+      if (identical(_pauseFuture, op)) {
+        _pauseFuture = null;
+      }
+    });
+  }
+
+  Future<void> _performAppPaused() async {
     _isAppPaused = true;
     _pendingZoomTarget = null;
     _pendingExposureOffset = null;
     _lastLockedCaptureOrientation = null;
     _isQuickToolsOpen = false;
+    _isZoomDialExpanded = false;
+    _zoomCollapseTimer?.cancel();
     _quickToolsDrawerAnim.value = 0.0;
     unawaited(_syncVolumeShutter(forceEnabled: false));
     if (_countdownRemaining > 0) _cancelCountdown();
@@ -971,29 +1006,44 @@ class _CameraScreenState extends State<CameraScreen>
     if (_isRecordingVideo) await _quietly(_stopVideoRecording);
     LocationService.instance.stopLevelMonitoring();
     LocationService.instance.stopEnvironmentMonitoring();
+    if (!_isRoutePaused) {
+      LocationService.instance.stopCompass();
+      LocationService.instance.stopGnssMonitoring();
+    }
 
     final prev = _controller;
     _controller = null;
+    if (mounted) {
+      setState(() => _isCameraInitialized = false);
+    } else {
+      _isCameraInitialized = false;
+    }
     prev?.removeListener(_onCameraControllerChanged);
     await prev?.dispose();
-    if (mounted) setState(() => _isCameraInitialized = false);
   }
 
   Future<void> _handleAppResumed() async {
     _isAppPaused = false;
+    final pendingPause = _pauseFuture;
+    if (pendingPause != null) {
+      await _quietly(() => pendingPause);
+      if (!mounted || _isAppPaused) return;
+    }
+    if (!mounted) return;
     if (ModalRoute.of(context)?.isCurrent ?? true) _lockPortrait();
     _syncHardwareSensors();
     unawaited(_syncVolumeShutter());
     LocationService.instance.checkAndRequestPermission();
 
     if (!_isCameraInitialized || _controller == null) {
-      if (_isInitializingCamera || _isDemoMode) return;
+      if (_isInitializingCamera || _isFindingCameras || _isDemoMode) return;
       if (!kIsWeb) {
         try {
           if (!(await Permission.camera.status).isGranted) return;
         } catch (_) {}
       }
-      if (mounted) setState(() => _cameraErrorMessage = null);
+      if (!mounted || _isAppPaused) return;
+      setState(() => _cameraErrorMessage = null);
       await _quietly(() => _cameras.isNotEmpty
           ? _setupCameraController(_cameras[_selectedCameraIndex])
           : _initCameras());
@@ -1022,6 +1072,14 @@ class _CameraScreenState extends State<CameraScreen>
     }
     LocationService.instance.stopLevelMonitoring();
     LocationService.instance.stopEnvironmentMonitoring();
+    LocationService.instance.stopCompass();
+    LocationService.instance.stopGnssMonitoring();
+    _zoomGlideAnim.removeListener(_onZoomGlideTick);
+    _zoomGlideAnim.removeStatusListener(_onZoomGlideStatus);
+    _focusFadeOpacity.dispose();
+    _toastOpacity.dispose();
+    _aspectCurve.dispose();
+    _quickToolsDrawerCurve.dispose();
     _focusAnim.dispose();
     _focusFadeAnim.dispose();
     _shutterFlashAnim.dispose();
@@ -1039,7 +1097,9 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _applyCaptureOrientationLock() async {
-    if (kIsWeb || _controller == null || !_isCameraInitialized) return;
+    if (!mounted || kIsWeb || _controller == null || !_isCameraInitialized) {
+      return;
+    }
     final size = MediaQuery.sizeOf(context);
     if (size.width > size.height) {
       if (_lastLockedCaptureOrientation != null) {
@@ -1337,9 +1397,11 @@ class _CameraScreenState extends State<CameraScreen>
       _flipIconTurns += 0.5;
       _showFocusEvOverlay = false;
       _isAeAfLocked = false;
+      _isZoomDialExpanded = false;
       _isQuickToolsOpen = false;
       _quickToolsDrawerAnim.reverse();
     });
+    _zoomCollapseTimer?.cancel();
     _pendingLensSwitchZoom = null;
     if (_frontCameraIndex != null && _mainBackCameraIndex != null) {
       _selectedCameraIndex =
@@ -1356,7 +1418,8 @@ class _CameraScreenState extends State<CameraScreen>
     bool reloadSettings = false,
     bool reloadMedia = false,
   }) async {
-    if (_isRecordingVideo) return null;
+    if (_isRecordingVideo || _isPushingRoute) return null;
+    _isPushingRoute = true;
     if (_countdownRemaining > 0) _cancelCountdown();
     _closeQuickTools();
     HapticFeedback.lightImpact();
@@ -1378,6 +1441,7 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       );
     } finally {
+      _isPushingRoute = false;
       if (mounted) {
         await _lockPortrait();
         if (reloadSettings) await SettingsController.instance.load();
@@ -1501,6 +1565,7 @@ class _CameraScreenState extends State<CameraScreen>
     if (_controller == null || !_isCameraInitialized || _isDemoMode) {
       if (lockAeAf) _showMicroToast('Khóa nét/sáng (AE/AF)');
     } else {
+      final c = _controller!;
       final dim = _resolvedPreviewSize(vfSize, isLandscape);
       final scale = math.max(
         vfSize.width / math.max(1.0, dim.width),
@@ -1513,18 +1578,23 @@ class _CameraScreenState extends State<CameraScreen>
         ((local.dy + (rh - vfSize.height) / 2.0) / rh).clamp(0.0, 1.0),
       );
 
+      bool activeController() =>
+          mounted && c == _controller && _isCameraInitialized && c.value.isInitialized;
+
       if (lockAeAf) {
-        await _quietly(() => _controller!.setFocusPoint(pt));
-        await _quietly(() => _controller!.setExposurePoint(pt));
-        await _quietly(() => _controller!.setFocusMode(FocusMode.locked));
-        await _quietly(() => _controller!.setExposureMode(ExposureMode.locked));
+        if (activeController()) await _quietly(() => c.setFocusPoint(pt));
+        if (activeController()) await _quietly(() => c.setExposurePoint(pt));
+        if (activeController()) await _quietly(() => c.setFocusMode(FocusMode.locked));
+        if (activeController()) await _quietly(() => c.setExposureMode(ExposureMode.locked));
         _showMicroToast('Khóa nét/sáng (AE/AF)');
       } else {
-        await _quietly(() => _controller!.setFocusMode(FocusMode.auto));
-        await _quietly(() => _controller!.setFocusPoint(pt));
-        await _quietly(() => _controller!.setExposureMode(ExposureMode.auto));
-        await _quietly(() => _controller!.setExposurePoint(pt));
-        if (_supportsExposureOffset) await _applyExposureOffset(0.0);
+        if (activeController()) await _quietly(() => c.setFocusMode(FocusMode.auto));
+        if (activeController()) await _quietly(() => c.setFocusPoint(pt));
+        if (activeController()) await _quietly(() => c.setExposureMode(ExposureMode.auto));
+        if (activeController()) await _quietly(() => c.setExposurePoint(pt));
+        if (activeController() && _supportsExposureOffset) {
+          await _applyExposureOffset(0.0);
+        }
       }
     }
 
@@ -1765,6 +1835,9 @@ class _CameraScreenState extends State<CameraScreen>
       _currentZoomLevel = clamped;
       if (expandDial) _isZoomDialExpanded = true;
     });
+    if (_isInitializingCamera && _pendingLensSwitchZoom != null) {
+      _pendingLensSwitchZoom = clamped;
+    }
     if (_hasHardwareZoom &&
         _ultrawideBackCameraIndex != null &&
         _mainBackCameraIndex != null &&
@@ -2014,19 +2087,27 @@ class _CameraScreenState extends State<CameraScreen>
           ? 'Chụp 1 ảnh hoặc chọn từ Thư viện'
           : 'Chế độ đối chiếu');
     }
-    if (mode == CameraMode.video && !kIsWeb && !_isDemoMode) {
-      final mic = await Permission.microphone.request();
-      if (mic.isGranted &&
-          _cameraMode == CameraMode.video &&
-          _controller != null &&
-          !_controller!.enableAudio &&
-          _cameras.isNotEmpty &&
-          !_isRecordingVideo &&
-          mounted) {
-        await _setupCameraController(
-          _cameras[_selectedCameraIndex],
-          forceEnableAudio: true,
-        );
+    if (mode == CameraMode.video &&
+        !kIsWeb &&
+        !_isDemoMode &&
+        !_isRequestingMicPermission) {
+      _isRequestingMicPermission = true;
+      try {
+        final mic = await Permission.microphone.request();
+        if (mic.isGranted &&
+            _cameraMode == CameraMode.video &&
+            _controller != null &&
+            !_controller!.enableAudio &&
+            _cameras.isNotEmpty &&
+            !_isRecordingVideo &&
+            mounted) {
+          await _setupCameraController(
+            _cameras[_selectedCameraIndex],
+            forceEnableAudio: true,
+          );
+        }
+      } finally {
+        _isRequestingMicPermission = false;
       }
     }
   }
@@ -2358,9 +2439,12 @@ class _CameraScreenState extends State<CameraScreen>
         );
         if (mounted) {
           setState(() {
-            _latestPhotoOnlyPath = savedWebFile.path;
-            _latestThumbnailPath = savedWebFile.path;
-            _hasValidThumbnail = true;
+            if (seq >= _latestSavedSeq) {
+              _latestSavedSeq = seq;
+              _latestPhotoOnlyPath = savedWebFile.path;
+              _latestThumbnailPath = savedWebFile.path;
+              _hasValidThumbnail = true;
+            }
             _mediaCount += 1;
           });
           _thumbPopAnim.forward(from: 0.0);
@@ -2507,11 +2591,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _restorePreviewFlash() async {
     if (!_hasFlash || _controller == null || !_isCameraInitialized) return;
-    await _quietly(() => _controller!.setFlashMode(
-          _currentFlashMode == FlashMode.torch
-              ? FlashMode.always
-              : _currentFlashMode,
-        ));
+    await _quietly(() => _controller!.setFlashMode(_currentFlashMode));
   }
 
   int _computeCurrentRecordingSeconds() {
@@ -2552,6 +2632,13 @@ class _CameraScreenState extends State<CameraScreen>
 
       HapticFeedback.heavyImpact();
       await _controller!.startVideoRecording();
+      if (!mounted || _isAppPaused) {
+        if (_controller != null && _controller!.value.isRecordingVideo) {
+          await _quietly(() => _controller!.stopVideoRecording());
+        }
+        await _restorePreviewFlash();
+        return;
+      }
 
       _recordingElapsedMs = 0;
       _recordingLastResumedAt = DateTime.now();
@@ -4302,12 +4389,16 @@ class _CameraScreenState extends State<CameraScreen>
                                 color: Colors.amberAccent,
                               ),
                               SizedBox(width: 6),
-                              Text(
-                                'Khóa nét/sáng (AE/AF)',
-                                style: TextStyle(
-                                  color: Colors.amberAccent,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
+                              Flexible(
+                                child: Text(
+                                  'Khóa nét/sáng (AE/AF)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.amberAccent,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
                             ],
@@ -4403,10 +4494,7 @@ class _CameraScreenState extends State<CameraScreen>
                     child: IgnorePointer(
                       child: Center(
                         child: FadeTransition(
-                          opacity: CurvedAnimation(
-                            parent: _toastAnim,
-                            curve: Curves.easeOut,
-                          ),
+                          opacity: _toastOpacity,
                           child: _hudPill(
                             child: Text(
                               _microToastMessage!,
@@ -5385,7 +5473,7 @@ class _CameraScreenState extends State<CameraScreen>
     final (isLeft, isTop) = _watermarkCorner(pos, quarterTurns);
     final shortEdge = math.min(vfSize.width, vfSize.height);
     final margin = (shortEdge * FulookWatermarkFormatter.marginFraction)
-        .clamp(8.0, shortEdge * 0.25);
+        .clamp(8.0, math.max(8.0, shortEdge * 0.25));
     final overlapTop = math.max(0.0, geo.vfInsetTop - _CameraGeometry.wmMargin);
     final overlapBottom =
         math.max(0.0, geo.vfInsetBottom - _CameraGeometry.wmMargin);
@@ -5403,7 +5491,8 @@ class _CameraScreenState extends State<CameraScreen>
         _cameraMode == CameraMode.compare ||
         _isRecordingVideo ||
         _isProcessingVideo ||
-        _isIntervalRunning;
+        _isIntervalRunning ||
+        _isAeAfLocked;
     final topClearance =
         hasTopBanner ? math.max(insetTop + 42.0, 56.0) : insetTop;
     final top = isTop ? topClearance : null;
@@ -5506,11 +5595,7 @@ class _CameraScreenState extends State<CameraScreen>
     final railOpacity = _isDraggingEv ? 1.0 : (evAdjusted ? 0.85 : 0.48);
 
     return FadeTransition(
-      opacity: CurvedAnimation(
-        parent: _focusFadeAnim,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      ),
+      opacity: _focusFadeOpacity,
       child: Stack(
         children: [
           Positioned(
@@ -5724,7 +5809,7 @@ class _CameraScreenState extends State<CameraScreen>
             )
           else
             FadeTransition(
-              opacity: Tween(begin: 0.25, end: 1.0).animate(_recPulseAnim),
+              opacity: _recPulseOpacity,
               child: Container(
                 width: 8,
                 height: 8,
@@ -5735,14 +5820,18 @@ class _CameraScreenState extends State<CameraScreen>
               ),
             ),
           const SizedBox(width: 8),
-          Text(
-            _isVideoPaused ? '$mins:$secs • TẠM DỪNG' : '$mins:$secs',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.8,
-              fontFeatures: [FontFeature.tabularFigures()],
+          Flexible(
+            child: Text(
+              _isVideoPaused ? '$mins:$secs • TẠM DỪNG' : '$mins:$secs',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.8,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -7011,6 +7100,7 @@ class _CameraScreenState extends State<CameraScreen>
                                     await openAppSettings();
                                     return;
                                   }
+                                  if (!mounted) return;
                                   setState(() => _cameraErrorMessage = null);
                                   final status =
                                       await Permission.camera.request();
@@ -8699,6 +8789,7 @@ class _CompassDialPainter extends CustomPainter {
       canvas.rotate(a);
       tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
       canvas.restore();
+      tp.dispose();
     }
 
     _drawDiamondNeedle(
