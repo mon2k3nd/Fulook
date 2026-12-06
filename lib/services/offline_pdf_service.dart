@@ -182,10 +182,12 @@ class OfflinePdfService {
       required double maxWidth,
       int? maxLines,
       String? ellipsis,
+      TextAlign textAlign = TextAlign.left,
     }) {
       final tp = TextPainter(
         text: TextSpan(text: text, style: style),
         textDirection: ui.TextDirection.ltr,
+        textAlign: textAlign,
         maxLines: maxLines,
         ellipsis: ellipsis,
       );
@@ -255,20 +257,8 @@ class OfflinePdfService {
       double cursorY = 48.0;
 
       if (pageIndex == 0) {
-        // Full summary header card
-        final headerRect = RRect.fromRectAndRadius(
-          Rect.fromLTWH(marginX, cursorY, contentW, 204),
-          const Radius.circular(20),
-        );
-        canvas.drawRRect(headerRect, Paint()..color = Colors.white);
-        canvas.drawRRect(
-          headerRect,
-          Paint()
-            ..color = const Color(0x180F172A)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5,
-        );
-
+        // Full summary header card with dynamic height so 2-line project titles
+        // never overlap metadata.
         final kTp = layoutText(
           'BÁO CÁO HIỆN TRƯỜNG',
           const TextStyle(
@@ -277,9 +267,8 @@ class OfflinePdfService {
             fontWeight: FontWeight.w700,
             letterSpacing: 1.1,
           ),
-          maxWidth: contentW - 140,
+          maxWidth: contentW - 210,
         );
-        kTp.paint(canvas, Offset(marginX + 28, cursorY + 26));
 
         final pageTagTp = layoutText(
           'Trang ${pageIndex + 1}/$totalPages',
@@ -288,11 +277,7 @@ class OfflinePdfService {
             fontSize: 16,
             fontWeight: FontWeight.w600,
           ),
-          maxWidth: 120,
-        );
-        pageTagTp.paint(
-          canvas,
-          Offset(marginX + contentW - pageTagTp.width - 28, cursorY + 26),
+          maxWidth: 160,
         );
 
         final projTp = layoutText(
@@ -301,13 +286,13 @@ class OfflinePdfService {
             color: Color(0xFF0F172A),
             fontSize: 30,
             fontWeight: FontWeight.w700,
+            height: 1.2,
             letterSpacing: -0.4,
           ),
           maxWidth: contentW - 56,
           maxLines: 2,
           ellipsis: '…',
         );
-        projTp.paint(canvas, Offset(marginX + 28, cursorY + 66));
 
         final dateStr = DateFormat('HH:mm • dd/MM/yyyy').format(generatedAt);
         final metaLine = [
@@ -322,14 +307,38 @@ class OfflinePdfService {
             color: Color(0xFF475569),
             fontSize: 17,
             fontWeight: FontWeight.w500,
+            height: 1.25,
           ),
           maxWidth: contentW - 56,
           maxLines: 2,
           ellipsis: '…',
         );
-        metaTp.paint(canvas, Offset(marginX + 28, cursorY + 144));
 
-        cursorY += 228;
+        final metaRelY = math.max(140.0, 66.0 + projTp.height + 10.0);
+        final headerH = math.max(204.0, metaRelY + metaTp.height + 20.0);
+
+        final headerRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(marginX, cursorY, contentW, headerH),
+          const Radius.circular(20),
+        );
+        canvas.drawRRect(headerRect, Paint()..color = Colors.white);
+        canvas.drawRRect(
+          headerRect,
+          Paint()
+            ..color = const Color(0x180F172A)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+
+        kTp.paint(canvas, Offset(marginX + 28, cursorY + 26));
+        pageTagTp.paint(
+          canvas,
+          Offset(marginX + contentW - pageTagTp.width - 28, cursorY + 26),
+        );
+        projTp.paint(canvas, Offset(marginX + 28, cursorY + 66));
+        metaTp.paint(canvas, Offset(marginX + 28, cursorY + metaRelY));
+
+        cursorY += headerH + 24.0;
       } else {
         // Continuation header
         final contRect = RRect.fromRectAndRadius(
@@ -461,6 +470,7 @@ class OfflinePdfService {
                 height: 1.25,
               ),
               maxWidth: thumbSize - 24,
+              textAlign: TextAlign.center,
             );
             placeholderTp.paint(
               canvas,
@@ -492,6 +502,7 @@ class OfflinePdfService {
             ellipsis: '…',
           );
           titleTp.paint(canvas, Offset(textX, cardTop + 24));
+          final timeY = math.max(cardTop + 82, cardTop + 24 + titleTp.height + 6);
 
           final captureTime = fallbackTimestamps[i];
           final captureStr = DateFormat('HH:mm:ss • dd/MM/yyyy').format(captureTime);
@@ -506,7 +517,8 @@ class OfflinePdfService {
             maxLines: 1,
             ellipsis: '…',
           );
-          timeTp.paint(canvas, Offset(textX, cardTop + 82));
+          timeTp.paint(canvas, Offset(textX, timeY));
+          final gpsY = math.max(cardTop + 112, timeY + timeTp.height + 8);
 
           // Coordinates + altitude + accuracy
           String coordLine = 'Chưa có tọa độ GPS';
@@ -551,7 +563,8 @@ class OfflinePdfService {
             maxLines: 1,
             ellipsis: '…',
           );
-          gpsTp.paint(canvas, Offset(textX, cardTop + 112));
+          gpsTp.paint(canvas, Offset(textX, gpsY));
+          final noteY = math.max(cardTop + 144, gpsY + gpsTp.height + 8);
 
           // Note line
           final noteStr = (meta?.customNote.trim().isNotEmpty ?? false)
@@ -568,13 +581,14 @@ class OfflinePdfService {
             maxLines: 1,
             ellipsis: '…',
           );
-          noteTp.paint(canvas, Offset(textX, cardTop + 144));
+          noteTp.paint(canvas, Offset(textX, noteY));
 
           // SHA-256 verification strip at bottom of card
           final fullHash = meta?.sha256Hash?.trim();
           final hasHash = fullHash != null && fullHash.isNotEmpty;
+          final hashTop = math.max(cardTop + 178, noteY + noteTp.height + 10);
           final hashRect = RRect.fromRectAndRadius(
-            Rect.fromLTWH(textX, cardTop + 178, textMaxW, 44),
+            Rect.fromLTWH(textX, hashTop, textMaxW, 44),
             const Radius.circular(10),
           );
           canvas.drawRRect(

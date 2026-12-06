@@ -1249,6 +1249,7 @@ class SettingsController extends ChangeNotifier {
   SettingsModel _settings = const SettingsModel();
   bool _isLoaded = false;
   Future<void> _saveQueue = Future<void>.value();
+  Future<void>? _probeInFlight;
   int _mutationEpoch = 0;
   static const MethodChannel _cameraLensChannel =
       MethodChannel('com.fulook.fulook/camera_lens');
@@ -1382,6 +1383,22 @@ class SettingsController extends ChangeNotifier {
         defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
+    final inFlight = _probeInFlight;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    final future = _runHardwareVideoCapabilityProbe();
+    _probeInFlight = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_probeInFlight, future)) {
+        _probeInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _runHardwareVideoCapabilityProbe() async {
     try {
       final raw = await _cameraLensChannel
           .invokeMapMethod<String, dynamic>('getVideoQualityCapabilities');
@@ -1604,6 +1621,7 @@ class SettingsController extends ChangeNotifier {
     _settings = const SettingsModel();
     _isLoaded = false;
     _saveQueue = Future<void>.value();
+    _probeInFlight = null;
     _cameraVideoCapabilities = const {};
     _activeCameraId = null;
     _hasVideoCapabilityProbe = false;

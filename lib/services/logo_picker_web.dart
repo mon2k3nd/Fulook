@@ -86,7 +86,11 @@ Future<Uint8List?> pickCustomLogoImageBytes() async {
     'focus'.toJS,
     onWindowFocus,
   );
-  input.callMethod<JSAny?>('click'.toJS);
+  try {
+    input.callMethod<JSAny?>('click'.toJS);
+  } catch (_) {
+    finish(null);
+  }
 
   return completer.future;
 }

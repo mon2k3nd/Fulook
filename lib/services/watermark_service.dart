@@ -797,7 +797,7 @@ class WatermarkService {
                 ),
               ),
               maxW: math.max(
-                40.0,
+                1.0,
                 textColumnMaxW - (logoImage != null ? iconSize + iconGap : 0.0),
               ),
               maxLines: 1,
@@ -860,11 +860,21 @@ class WatermarkService {
               final fitScale = math.min(iconSize / imgW, iconSize / imgH);
               final drawW = imgW * fitScale;
               final drawH = imgH * fitScale;
+              final boxRect = Rect.fromLTWH(
+                bx,
+                by + (brandH - iconSize) / 2.0,
+                iconSize,
+                iconSize,
+              );
               final dst = Rect.fromLTWH(
                 bx + (iconSize - drawW) / 2.0,
                 by + (brandH - drawH) / 2.0,
                 drawW,
                 drawH,
+              );
+              canvas.save();
+              canvas.clipRRect(
+                RRect.fromRectAndRadius(boxRect, Radius.circular(4.0 * s)),
               );
               canvas.drawImageRect(
                 logoImage,
@@ -874,6 +884,7 @@ class WatermarkService {
                   ..filterQuality = FilterQuality.high
                   ..isAntiAlias = true,
               );
+              canvas.restore();
               if (brandTp != null) {
                 brandTp.paint(
                   canvas,
@@ -1010,7 +1021,7 @@ class WatermarkService {
                 TextSpan(
                   text: gnssLine,
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.90),
+                    color: const Color(0xFFF8FAFC),
                     fontSize: 10.5 * fs,
                     fontWeight: FontWeight.w600,
                     fontFamily: 'monospace',

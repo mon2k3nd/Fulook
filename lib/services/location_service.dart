@@ -1359,6 +1359,10 @@ class LocationService {
         longitude != null &&
         latitude.isFinite &&
         longitude.isFinite &&
+        latitude >= -90.0 &&
+        latitude <= 90.0 &&
+        longitude >= -180.0 &&
+        longitude <= 180.0 &&
         (latitude != 0.0 || longitude != 0.0)) {
       lat = latitude;
       lng = longitude;
@@ -1525,6 +1529,10 @@ class LocationService {
         longitude != null &&
         latitude.isFinite &&
         longitude.isFinite &&
+        latitude >= -90.0 &&
+        latitude <= 90.0 &&
+        longitude >= -180.0 &&
+        longitude <= 180.0 &&
         (latitude != 0.0 || longitude != 0.0)) {
       lat = latitude;
       lng = longitude;
@@ -1624,9 +1632,10 @@ class LocationService {
     const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
     final dir = dirs[((degInt + 22.5) ~/ 45) % 8];
 
-    final distStr = meters >= 1000.0
+    final roundedMeters = meters.round();
+    final distStr = roundedMeters >= 1000
         ? '${(meters / 1000.0).toStringAsFixed(2)}km'
-        : '${meters.round()}m';
+        : '${roundedMeters}m';
 
     return (
       meters: meters,
@@ -1739,7 +1748,7 @@ class LocationService {
       } else if (_gpsStatus == GpsStatus.disabled ||
           _gpsStatus == GpsStatus.denied) {
         _updateStatus(GpsStatus.searching);
-        unawaited(getCurrentPosition());
+        _startPositionStream();
       }
       return true;
     } catch (e) {
@@ -1754,7 +1763,14 @@ class LocationService {
     required bool isLive,
     bool resolveOnlineAddress = true,
   }) {
-    if (!position.latitude.isFinite || !position.longitude.isFinite) return;
+    if (!position.latitude.isFinite ||
+        !position.longitude.isFinite ||
+        position.latitude < -90.0 ||
+        position.latitude > 90.0 ||
+        position.longitude < -180.0 ||
+        position.longitude > 180.0) {
+      return;
+    }
     if (position.latitude == 0.0 && position.longitude == 0.0) return;
 
     _currentPosition = position;
@@ -2462,8 +2478,13 @@ class LocationService {
   }
 
   static String formatCoordinatesFromLatLng(double latitude, double longitude) {
-    final latDir = latitude >= 0 ? 'N' : 'S';
-    final lonDir = longitude >= 0 ? 'E' : 'W';
+    if (!latitude.isFinite || !longitude.isFinite) {
+      return 'Chưa có tín hiệu GPS';
+    }
+    final latZero = (latitude.abs() * 10000.0).round() == 0;
+    final lonZero = (longitude.abs() * 10000.0).round() == 0;
+    final latDir = (latZero || latitude >= 0) ? 'N' : 'S';
+    final lonDir = (lonZero || longitude >= 0) ? 'E' : 'W';
     return '${latitude.abs().toStringAsFixed(4)}° $latDir, ${longitude.abs().toStringAsFixed(4)}° $lonDir';
   }
 

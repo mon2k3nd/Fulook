@@ -623,14 +623,14 @@ Uint8List? _stitchBeforeAfterIsolate(_StitchRequest req) {
     resizedBefore,
     dstX: 0,
     dstY: 0,
-    blend: img.BlendMode.direct,
+    blend: img.BlendMode.alpha,
   );
   img.compositeImage(
     canvas,
     resizedAfter,
     dstX: wBefore + dividerWidth,
     dstY: 0,
-    blend: img.BlendMode.direct,
+    blend: img.BlendMode.alpha,
   );
 
   return Uint8List.fromList(img.encodeJpg(canvas, quality: 92));
@@ -929,13 +929,17 @@ class StorageService {
     final millis = now.millisecond.toString().padLeft(3, '0');
     var candidate = '${dir.path}/${prefix}_${timestamp}_$millis.$ext';
     var counter = 1;
-    while (_reservedPaths.contains(_cacheKey(candidate)) ||
-        await File(candidate).exists()) {
+    while (true) {
+      final key = _cacheKey(candidate);
+      if (_reservedPaths.add(key)) {
+        if (!await File(candidate).exists()) {
+          return candidate;
+        }
+        _reservedPaths.remove(key);
+      }
       candidate = '${dir.path}/${prefix}_${timestamp}_${millis}_$counter.$ext';
       counter++;
     }
-    _reservedPaths.add(_cacheKey(candidate));
-    return candidate;
   }
 
   /// Inspect the first 4 bytes to verify actual image encoding (PNG vs JPEG),
@@ -1778,6 +1782,12 @@ class StorageService {
       );
       if (stitchedBytes == null || stitchedBytes.isEmpty) return null;
 
+      String? pickNonEmpty(String? primary, String? fallback) {
+        if (primary != null && primary.trim().isNotEmpty) return primary;
+        if (fallback != null && fallback.trim().isNotEmpty) return fallback;
+        return null;
+      }
+
       final baseMeta = afterMeta ?? beforeMeta;
       final mergedMeta = MediaMetadata(
         timestamp: DateTime.now(),
@@ -1786,8 +1796,8 @@ class StorageService {
         altitude: afterMeta?.altitude ?? beforeMeta?.altitude,
         accuracy: afterMeta?.accuracy ?? beforeMeta?.accuracy,
         heading: afterMeta?.heading ?? beforeMeta?.heading,
-        address: afterMeta?.address ?? beforeMeta?.address,
-        appName: baseMeta?.appName ?? 'FULOOK',
+        address: pickNonEmpty(afterMeta?.address, beforeMeta?.address),
+        appName: pickNonEmpty(baseMeta?.appName, beforeMeta?.appName) ?? 'FULOOK',
         showAppName: baseMeta?.showAppName ?? true,
         customNote: 'Đối chiếu Trước – Sau',
         showCustomNote: true,
@@ -1795,10 +1805,17 @@ class StorageService {
             baseMeta?.watermarkPosition ?? WatermarkPosition.bottomLeft,
         burnedIn: (beforeMeta?.burnedIn ?? false) ||
             (afterMeta?.burnedIn ?? false),
-        projectName: baseMeta?.projectName ?? '',
-        inspectorName: baseMeta?.inspectorName ?? '',
+        projectName:
+            pickNonEmpty(afterMeta?.projectName, beforeMeta?.projectName) ?? '',
+        inspectorName:
+            pickNonEmpty(afterMeta?.inspectorName, beforeMeta?.inspectorName) ??
+                '',
+        watermarkStyle: baseMeta?.watermarkStyle ?? 0,
         coordinateFormat: baseMeta?.coordinateFormat ?? 'dec',
-        satelliteSummary: baseMeta?.satelliteSummary,
+        satelliteSummary: pickNonEmpty(
+          afterMeta?.satelliteSummary,
+          beforeMeta?.satelliteSummary,
+        ),
       );
 
       if (kIsWeb ||
@@ -1895,6 +1912,7 @@ class StorageService {
       final MediaMetadata? existing;
       final int oldLen;
       Uint8List? sourceBytes;
+      bool usedOriginalFile = false;
 
       if (isWebEntry) {
         webEntry = _webEntriesMap[_cacheKey(photoFile.path)];
@@ -1915,6 +1933,7 @@ class StorageService {
             final raw = await origFile.readAsBytes();
             if (raw.isNotEmpty) {
               sourceBytes = raw;
+              usedOriginalFile = true;
             }
           }
         }
@@ -1983,10 +2002,25 @@ class StorageService {
               existing.customNote.trim().isNotEmpty)
           ? existing.customNote.trim()
           : null;
+      final preservedProject = (settings.showProject &&
+              settings.projectName.trim().isEmpty &&
+              existing != null &&
+              existing.projectName.trim().isNotEmpty)
+          ? existing.projectName.trim()
+          : null;
+      final preservedInspector = (settings.showInspector &&
+              settings.inspectorName.trim().isEmpty &&
+              existing != null &&
+              existing.inspectorName.trim().isNotEmpty)
+          ? existing.inspectorName.trim()
+          : null;
 
       final effectiveStampSettings = settings.copyWith(
         aspectRatio: CameraAspectRatio.ratioFull,
+        colorFilter: CameraFilterPreset.none,
         customNote: preservedNote,
+        projectName: preservedProject,
+        inspectorName: preservedInspector,
       );
       final stampedBytes = await WatermarkService.instance.applyWatermarkToBytes(
         imageBytes: sourceBytes,
@@ -2000,12 +2034,15 @@ class StorageService {
       );
       if (stampedBytes.isEmpty) return null;
 
+      final nextBurnedIn = settings.showWatermark ||
+          (!usedOriginalFile && (existing?.burnedIn ?? false));
+
       if (webEntry != null) {
         webEntry.bytes = stampedBytes;
         _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
         final newHash = await _hashBytesInMemory(stampedBytes);
         final updatedMeta = webEntry.metadata.copyWith(
-          burnedIn: settings.showWatermark,
+          burnedIn: nextBurnedIn,
           sha256Hash: newHash,
           watermarkPosition: settings.watermarkPosition,
           watermarkStyle: settings.watermarkStyle,
@@ -2023,7 +2060,7 @@ class StorageService {
       final newHash = await _hashBytes(photoFile, stampedBytes);
       final updatedMeta = (existing ?? MediaMetadata(timestamp: timestamp))
           .copyWith(
-        burnedIn: settings.showWatermark,
+        burnedIn: nextBurnedIn,
         sha256Hash: newHash,
         watermarkPosition: settings.watermarkPosition,
         watermarkStyle: settings.watermarkStyle,
@@ -2112,10 +2149,13 @@ class StorageService {
       debugPrint('StorageService deletePhoto sidecar cleanup error: $e');
     }
 
+    final key = _cacheKey(photoFile.path);
+    final wasInCache = _cachedPhotos?.any((f) => _cacheKey(f.path) == key) ?? false;
+
     _cacheMutationEpoch++;
     _removeCachedPhoto(photoFile.path);
     _removeMetaCache(photoFile.path);
-    if (deleted) {
+    if (deleted || wasInCache) {
       _adjustCachedStats(
         deltaBytes: -removedBytes,
         deltaPhotos: wasVideo ? 0 : -1,

@@ -319,7 +319,7 @@ ThemeData buildFulookTheme(FulookThemeMode mode) {
     sliderTheme: SliderThemeData(
       activeTrackColor: c.skyDeep,
       inactiveTrackColor: c.bgControl,
-      thumbColor: Colors.white,
+      thumbColor: c.skyDeep,
       overlayColor: c.sky.withValues(alpha: 0.16),
       trackHeight: 4,
     ),
