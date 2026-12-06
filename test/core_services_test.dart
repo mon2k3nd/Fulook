@@ -100,6 +100,7 @@ void main() {
       expect(settings.videoQuality, VideoQualityPreset.fhd1080);
       expect(settings.useCustomAddress, isFalse);
       expect(settings.customAddress, '');
+      expect(settings.compassHudBackground, isFalse);
     });
 
     test('copyWith works correctly and clamps timerSeconds and style bounds', () {

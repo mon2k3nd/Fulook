@@ -2697,6 +2697,24 @@ void main() {
           expect(find.byKey(const ValueKey('compass_hud_expanded')), findsOneWidget);
           expect(find.text('5° N · Bắc'), findsOneWidget);
           expect(
+            SettingsController.instance.settings.compassHudBackground,
+            isFalse,
+          );
+          final bgToggle = find.byKey(const ValueKey('compass_bg_toggle'));
+          expect(bgToggle, findsOneWidget);
+          await tester.tap(bgToggle);
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(
+            SettingsController.instance.settings.compassHudBackground,
+            isTrue,
+          );
+          await tester.tap(bgToggle);
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(
+            SettingsController.instance.settings.compassHudBackground,
+            isFalse,
+          );
+          expect(
             find.descendant(
               of: find.byKey(const ValueKey('compass_hud_expanded')),
               matching: find.byType(CustomPaint),

@@ -3680,6 +3680,27 @@ class _CameraScreenState extends State<CameraScreen>
                                 );
                               },
                             ),
+                            if (settings.showCompassHud)
+                              _drawerChip(
+                                colors: colors,
+                                icon: settings.compassHudBackground
+                                    ? Icons.layers_rounded
+                                    : Icons.layers_clear_outlined,
+                                label: 'Nền la bàn',
+                                active: settings.compassHudBackground,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  final next = !settings.compassHudBackground;
+                                  SettingsController.instance.updateSettings(
+                                    compassHudBackground: next,
+                                  );
+                                  _showMicroToast(
+                                    next
+                                        ? 'Nền la bàn: Có nền'
+                                        : 'Nền la bàn: Không nền',
+                                  );
+                                },
+                              ),
                             _drawerChip(
                               colors: colors,
                               icon: Icons.format_list_numbered_rounded,
@@ -4768,10 +4789,20 @@ class _CameraScreenState extends State<CameraScreen>
   }) {
     final raw =
         _compassHeading ?? LocationService.instance.effectiveHeading(_currentPosition);
+    final showBg = SettingsController.instance.settings.compassHudBackground;
     return _LiveCompassHud(
       headingDeg: raw,
       alignLeft: alignLeft,
       maxExpandedHeight: maxExpandedHeight,
+      showBackground: showBg,
+      onToggleBackground: () {
+        HapticFeedback.selectionClick();
+        final next = !SettingsController.instance.settings.compassHudBackground;
+        SettingsController.instance.updateSettings(compassHudBackground: next);
+        _showMicroToast(
+          next ? 'Nền la bàn: Có nền' : 'Nền la bàn: Không nền',
+        );
+      },
     );
   }
 
@@ -8149,11 +8180,15 @@ class _LiveCompassHud extends StatefulWidget {
   final double? headingDeg;
   final bool alignLeft;
   final double maxExpandedHeight;
+  final bool showBackground;
+  final VoidCallback? onToggleBackground;
 
   const _LiveCompassHud({
     required this.headingDeg,
     this.alignLeft = false,
     this.maxExpandedHeight = 154.0,
+    this.showBackground = false,
+    this.onToggleBackground,
   });
 
   @override
@@ -8274,71 +8309,87 @@ class _LiveCompassHudState extends State<_LiveCompassHud>
           final String dir = _dirs[((displayDeg + 22.5) ~/ 45) % 8];
           final bool isNorth = dir == 'N';
 
+          final bool showBg = widget.showBackground;
+          const List<Shadow> hudShadows = [
+            Shadow(
+              color: Color(0xCC000000),
+              blurRadius: 6,
+              offset: Offset(0, 1),
+            ),
+          ];
+
           if (!_expanded) {
             return Semantics(
               button: true,
               label: hasValue ? 'La bàn $displayDeg độ $dir' : 'La bàn chờ cảm biến',
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key: const ValueKey('compass_hud_compact'),
-                  onTap: _toggleExpanded,
-                  borderRadius: BorderRadius.circular(18),
-                  child: Ink(
-                    padding: const EdgeInsets.fromLTRB(6, 4, 9, 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xCC0F172A),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.16),
-                        width: 0.9,
+              child: GestureDetector(
+                key: const ValueKey('compass_hud_compact'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _toggleExpanded,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  padding: showBg
+                      ? const EdgeInsets.fromLTRB(6, 4, 9, 4)
+                      : const EdgeInsets.fromLTRB(2, 2, 4, 2),
+                  decoration: showBg
+                      ? BoxDecoration(
+                          color: const Color(0xCC0F172A),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            width: 0.9,
+                          ),
+                        )
+                      : null,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CustomPaint(
+                          painter: _CompassDialPainter(
+                            unwrappedHeadingDeg: animDeg,
+                            hasHeading: hasValue,
+                            compact: true,
+                            showWellBg: showBg,
+                          ),
+                        ),
                       ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CustomPaint(
-                            painter: _CompassDialPainter(
-                              unwrappedHeadingDeg: animDeg,
-                              hasHeading: hasValue,
-                              compact: true,
-                            ),
-                          ),
+                      const SizedBox(width: 6),
+                      Text(
+                        hasValue ? '$displayDeg°' : '--°',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          shadows: showBg ? null : hudShadows,
                         ),
-                        const SizedBox(width: 6),
+                      ),
+                      if (hasValue) ...[
+                        const SizedBox(width: 3),
                         Text(
-                          hasValue ? '$displayDeg°' : '--°',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
+                          dir,
+                          style: TextStyle(
+                            color: isNorth
+                                ? const Color(0xFFF87171)
+                                : Colors.white.withValues(alpha: 0.84),
+                            fontSize: 11,
                             fontWeight: FontWeight.w700,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                            shadows: showBg ? null : hudShadows,
                           ),
-                        ),
-                        if (hasValue) ...[
-                          const SizedBox(width: 3),
-                          Text(
-                            dir,
-                            style: TextStyle(
-                              color: isNorth
-                                  ? const Color(0xFFF87171)
-                                  : Colors.white.withValues(alpha: 0.78),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.open_in_full_rounded,
-                          size: 11,
-                          color: Colors.white.withValues(alpha: 0.5),
                         ),
                       ],
-                    ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.open_in_full_rounded,
+                        size: 11,
+                        color: Colors.white.withValues(alpha: showBg ? 0.55 : 0.72),
+                        shadows: showBg ? null : hudShadows,
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -8355,24 +8406,28 @@ class _LiveCompassHudState extends State<_LiveCompassHud>
               behavior: HitTestBehavior.opaque,
               onTap: _toggleExpanded,
               onHorizontalDragUpdate: _onDialDragUpdate,
-              child: Container(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
                 width: dialSize + 18,
                 padding: const EdgeInsets.fromLTRB(9, 8, 9, 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xD90B1120),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    width: 1.0,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.45),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
+                decoration: showBg
+                    ? BoxDecoration(
+                        color: const Color(0xD90B1120),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.18),
+                          width: 1.0,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      )
+                    : null,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -8384,6 +8439,7 @@ class _LiveCompassHudState extends State<_LiveCompassHud>
                           unwrappedHeadingDeg: animDeg,
                           hasHeading: hasValue,
                           compact: false,
+                          showWellBg: showBg,
                         ),
                       ),
                     ),
@@ -8398,19 +8454,49 @@ class _LiveCompassHudState extends State<_LiveCompassHud>
                                 : '--°',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: Colors.white,
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                              shadows: showBg ? null : hudShadows,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 4),
+                        if (widget.onToggleBackground != null) ...[
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: showBg
+                                ? 'Tắt nền la bàn'
+                                : 'Bật nền la bàn',
+                            child: GestureDetector(
+                              key: const ValueKey('compass_bg_toggle'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: widget.onToggleBackground,
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  showBg
+                                      ? Icons.layers_rounded
+                                      : Icons.layers_clear_outlined,
+                                  size: 13,
+                                  color: showBg
+                                      ? Colors.white
+                                      : Colors.white.withValues(alpha: 0.72),
+                                  shadows: showBg ? null : hudShadows,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 2),
                         Icon(
                           Icons.close_fullscreen_rounded,
                           size: 11,
-                          color: Colors.white.withValues(alpha: 0.55),
+                          color: Colors.white.withValues(
+                            alpha: showBg ? 0.55 : 0.75,
+                          ),
+                          shadows: showBg ? null : hudShadows,
                         ),
                       ],
                     ),
@@ -8429,11 +8515,13 @@ class _CompassDialPainter extends CustomPainter {
   final double unwrappedHeadingDeg;
   final bool hasHeading;
   final bool compact;
+  final bool showWellBg;
 
   const _CompassDialPainter({
     required this.unwrappedHeadingDeg,
     required this.hasHeading,
     required this.compact,
+    this.showWellBg = false,
   });
 
   @override
@@ -8444,11 +8532,14 @@ class _CompassDialPainter extends CustomPainter {
     final double r = side / 2.0;
     final double dialRad = -unwrappedHeadingDeg * math.pi / 180.0;
 
-    // 1. Matte dark compass well & metallic outer rim
+    // 1. Matte dark compass well (subtle when frameless, rich when pill bg active)
     canvas.drawCircle(
       center,
       r - 0.5,
-      Paint()..color = const Color(0xFF0A0F1A),
+      Paint()
+        ..color = showWellBg
+            ? const Color(0xFF0A0F1A)
+            : Color(compact ? 0x4D0A0F1A : 0x800A0F1A),
     );
     canvas.drawCircle(
       center,
@@ -8690,7 +8781,8 @@ class _CompassDialPainter extends CustomPainter {
   bool shouldRepaint(covariant _CompassDialPainter old) =>
       old.unwrappedHeadingDeg != unwrappedHeadingDeg ||
       old.hasHeading != hasHeading ||
-      old.compact != compact;
+      old.compact != compact ||
+      old.showWellBg != showWellBg;
 }
 
 class _FilterTriadIconPainter extends CustomPainter {

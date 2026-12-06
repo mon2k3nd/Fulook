@@ -306,6 +306,7 @@ class SettingsModel {
   final bool showAnchorDistance;
   final String customLogoBase64;
   final double logoSizePercent;
+  final bool compassHudBackground;
 
   const SettingsModel({
     this.showWatermark = true,
@@ -359,6 +360,7 @@ class SettingsModel {
     this.showAnchorDistance = false,
     this.customLogoBase64 = '',
     this.logoSizePercent = 100.0,
+    this.compassHudBackground = false,
   });
 
   /// Backward-compatible boolean view of [gridType].
@@ -432,6 +434,7 @@ class SettingsModel {
   static const String _keyShowAnchorDistance = 'fulook_show_anchor_distance';
   static const String _keyCustomLogoBase64 = 'fulook_custom_logo_b64';
   static const String _keyLogoSizePercent = 'fulook_logo_size_percent';
+  static const String _keyCompassHudBackground = 'fulook_compass_hud_bg';
 
   static double _clampFiniteDouble(
     double? value,
@@ -497,6 +500,7 @@ class SettingsModel {
     bool? showAnchorDistance,
     String? customLogoBase64,
     double? logoSizePercent,
+    bool? compassHudBackground,
   }) {
     return SettingsModel(
       showWatermark: showWatermark ?? this.showWatermark,
@@ -570,6 +574,7 @@ class SettingsModel {
         60.0,
         200.0,
       ),
+      compassHudBackground: compassHudBackground ?? this.compassHudBackground,
     );
   }
 
@@ -627,6 +632,7 @@ class SettingsModel {
       'showAnchorDistance': showAnchorDistance,
       'customLogoBase64': customLogoBase64,
       'logoSizePercent': logoSizePercent,
+      'compassHudBackground': compassHudBackground,
     };
   }
 
@@ -753,6 +759,7 @@ class SettingsModel {
       customLogoBase64: readString('customLogoBase64', ''),
       logoSizePercent:
           readDouble('logoSizePercent', 100.0, min: 60.0, max: 200.0),
+      compassHudBackground: readBool('compassHudBackground', false),
     );
   }
 
@@ -1028,6 +1035,7 @@ class SettingsModel {
         customLogoBase64: readString(_keyCustomLogoBase64, ''),
         logoSizePercent:
             readDouble(_keyLogoSizePercent, 100.0, min: 60.0, max: 200.0),
+        compassHudBackground: readBool(_keyCompassHudBackground, false),
       );
     } catch (e) {
       debugPrint('SettingsModel.load error (using defaults): $e');
@@ -1107,6 +1115,7 @@ class SettingsModel {
           _keyLogoSizePercent,
           logoSizePercent.clamp(60.0, 200.0).toDouble(),
         ),
+        prefs.setBool(_keyCompassHudBackground, compassHudBackground),
       ]);
     } catch (e) {
       debugPrint('SettingsModel.save error: $e');
@@ -1168,7 +1177,8 @@ class SettingsModel {
           photoCounter == other.photoCounter &&
           showAnchorDistance == other.showAnchorDistance &&
           customLogoBase64 == other.customLogoBase64 &&
-          logoSizePercent == other.logoSizePercent;
+          logoSizePercent == other.logoSizePercent &&
+          compassHudBackground == other.compassHudBackground;
 
   @override
   int get hashCode => Object.hashAll([
@@ -1223,6 +1233,7 @@ class SettingsModel {
         showAnchorDistance,
         customLogoBase64,
         logoSizePercent,
+        compassHudBackground,
       ]);
 
   @override
@@ -1505,6 +1516,7 @@ class SettingsController extends ChangeNotifier {
     bool? showAnchorDistance,
     String? customLogoBase64,
     double? logoSizePercent,
+    bool? compassHudBackground,
   }) async {
     final updated = _settings.copyWith(
       showWatermark: showWatermark,
@@ -1560,6 +1572,7 @@ class SettingsController extends ChangeNotifier {
       showAnchorDistance: showAnchorDistance,
       customLogoBase64: customLogoBase64,
       logoSizePercent: logoSizePercent,
+      compassHudBackground: compassHudBackground,
     );
     await update(updated);
   }

@@ -682,6 +682,16 @@ class _SettingsScreenState extends State<SettingsScreen>
           value: settings.showCompassHud,
           onChanged: (v) => _controller.updateSettings(showCompassHud: v),
         ),
+        if (settings.showCompassHud) ...[
+          _insetDivider(c),
+          _buildSwitchRow(
+            c,
+            title: 'Nền tối cho la bàn',
+            value: settings.compassHudBackground,
+            onChanged: (v) =>
+                _controller.updateSettings(compassHudBackground: v),
+          ),
+        ],
         _insetDivider(c),
         _buildColorFilterRow(c, settings),
         _insetDivider(c),
