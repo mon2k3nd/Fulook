@@ -1456,10 +1456,11 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  Future<void> _openStampStudio() => _pushRoute<void>(
+  Future<void> _openStampStudio({int initialTab = 0}) => _pushRoute<void>(
         StampStudioScreen(
           previewPhotoFile:
               _latestPhotoOnlyPath != null ? File(_latestPhotoOnlyPath!) : null,
+          initialTab: initialTab,
         ),
         reloadSettings: true,
       );
@@ -3849,6 +3850,22 @@ class _CameraScreenState extends State<CameraScreen>
                           ),
                           const SizedBox(height: 12),
                           _buildQuickScaleControl(colors, settings),
+                          const SizedBox(height: 10),
+                          _buildQuickLogoScaleControl(colors, settings),
+                          const SizedBox(height: 10),
+                          _drawerActionCard(
+                            colors: colors,
+                            icon: Icons.image_outlined,
+                            title: 'Ảnh logo & Giao diện tem',
+                            subtitle: settings.customLogoBase64.trim().isNotEmpty
+                                ? 'Đang dùng logo tùy chỉnh · Chạm để đổi'
+                                : 'Đang dùng logo mặc định · Chạm để đổi ảnh',
+                            active: settings.customLogoBase64.trim().isNotEmpty,
+                            onTap: () {
+                              _closeQuickTools();
+                              _openStampStudio(initialTab: 2);
+                            },
+                          ),
                         ],
                         const SizedBox(height: 12),
                         _drawerActionCard(
@@ -4078,6 +4095,123 @@ class _CameraScreenState extends State<CameraScreen>
               icon: Icons.add_rounded,
               enabled: scaleVal < 180.0,
               onTap: () => applyScale((scaleVal + 5.0).roundToDouble()),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildQuickLogoScaleControl(
+    FulookColors colors,
+    SettingsModel settings,
+  ) {
+    final logoVal = settings.logoSizePercent.clamp(40.0, 300.0);
+    final logoPct = logoVal.round();
+
+    void applyLogoScale(double next) {
+      final clamped = next.clamp(40.0, 300.0);
+      HapticFeedback.selectionClick();
+      SettingsController.instance.updateSettings(logoSizePercent: clamped);
+    }
+
+    Widget stepButton({
+      required IconData icon,
+      required bool enabled,
+      required VoidCallback onTap,
+    }) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? onTap : null,
+        child: Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: colors.bgControl,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(
+            icon,
+            size: 15,
+            color: enabled ? colors.ink : colors.muted,
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Text(
+              'Cỡ logo',
+              style: TextStyle(
+                color: colors.ink2,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: colors.skyTint,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                '$logoPct%',
+                style: TextStyle(
+                  color: colors.skyText,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Row(
+          children: [
+            stepButton(
+              icon: Icons.remove_rounded,
+              enabled: logoVal > 40.0,
+              onTap: () => applyLogoScale((logoVal - 10.0).roundToDouble()),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  activeTrackColor: colors.skyDeep,
+                  inactiveTrackColor: colors.bgControl,
+                  thumbColor: colors.skyDeep,
+                  overlayColor: colors.sky.withValues(alpha: 0.16),
+                  trackHeight: 3,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 7,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 13,
+                  ),
+                ),
+                child: Slider(
+                  min: 40,
+                  max: 300,
+                  divisions: 26,
+                  value: logoVal,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    SettingsController.instance.updateSettings(
+                      logoSizePercent: v.roundToDouble(),
+                    );
+                  },
+                ),
+              ),
+            ),
+            stepButton(
+              icon: Icons.add_rounded,
+              enabled: logoVal < 300.0,
+              onTap: () => applyLogoScale((logoVal + 10.0).roundToDouble()),
             ),
           ],
         ),

@@ -97,8 +97,13 @@ String? _encodeCustomLogoBase64Isolate(Uint8List rawBytes) {
 /// Screen 2: Studio Chỉnh sửa Ghim (Live interactive watermark studio).
 class StampStudioScreen extends StatefulWidget {
   final File? previewPhotoFile;
+  final int initialTab;
 
-  const StampStudioScreen({super.key, this.previewPhotoFile});
+  const StampStudioScreen({
+    super.key,
+    this.previewPhotoFile,
+    this.initialTab = 0,
+  });
 
   static String styleShortName(int index) {
     final safeIdx = index.clamp(0, _kStampStyles.length - 1);
@@ -146,10 +151,32 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   EnvironmentData _currentEnv = const EnvironmentData();
   List<SavedPlace> _savedPlaces = const [];
   File? _fallbackPhotoFile;
+  String _cachedLogoB64 = '';
+  Uint8List? _cachedLogoBytes;
+
+  Uint8List? _decodedCustomLogo(String rawB64) {
+    final trimmed = rawB64.trim();
+    if (trimmed.isEmpty) {
+      _cachedLogoB64 = '';
+      _cachedLogoBytes = null;
+      return null;
+    }
+    if (trimmed != _cachedLogoB64) {
+      _cachedLogoB64 = trimmed;
+      try {
+        final decoded = base64Decode(trimmed);
+        _cachedLogoBytes = decoded.isEmpty ? null : decoded;
+      } catch (_) {
+        _cachedLogoBytes = null;
+      }
+    }
+    return _cachedLogoBytes;
+  }
 
   @override
   void initState() {
     super.initState();
+    _activeTab = widget.initialTab.clamp(0, 2);
     final initial = _controller.settings;
     _projectController = TextEditingController(text: initial.projectName);
     _inspectorController = TextEditingController(text: initial.inspectorName);
@@ -2280,7 +2307,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
 
     final glassPct = (settings.stampBgOpacity * 100).round().clamp(0, 65);
     final glassLabel = glassPct == 0 ? '0% (Không nền)' : '$glassPct%';
-    final logoPct = settings.logoSizePercent.round().clamp(60, 200);
+    final logoPct = settings.logoSizePercent.round().clamp(40, 300);
 
     return [
       _buildCardContainer(
@@ -2640,8 +2667,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       final String? b64 = await compute(_encodeCustomLogoBase64Isolate, rawBytes);
       if (!mounted) return;
       if (b64 == null || b64.isEmpty) {
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
           ..showSnackBar(
             const SnackBar(
               content: Text('Không đọc được định dạng ảnh logo đã chọn'),
@@ -2655,8 +2682,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         showAppName: true,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
+      ScaffoldMessenger.maybeOf(context)
+        ?..clearSnackBars()
         ..showSnackBar(
           const SnackBar(
             content: Text('Đã cập nhật ảnh logo cho tem'),
@@ -2718,11 +2745,23 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     SettingsModel settings,
     int logoPct,
   ) {
-    Uint8List? customBytes;
-    if (settings.customLogoBase64.trim().isNotEmpty) {
-      try {
-        customBytes = base64Decode(settings.customLogoBase64.trim());
-      } catch (_) {}
+    final Uint8List? customBytes = _decodedCustomLogo(settings.customLogoBase64);
+    final double clampedLogo = settings.logoSizePercent.clamp(40.0, 300.0);
+
+    Widget stepBtn(IconData icon, bool enabled, VoidCallback onTap) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? onTap : null,
+        child: Container(
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            color: c.bgControl,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(icon, size: 16, color: enabled ? c.ink : c.muted),
+        ),
+      );
     }
 
     return Column(
@@ -2866,25 +2905,51 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        SliderTheme(
-          data: _sliderTheme(c),
-          child: Slider(
-            key: const ValueKey('studio_logo_size_slider'),
-            min: 60,
-            max: 200,
-            divisions: 14,
-            value: settings.logoSizePercent.clamp(60.0, 200.0),
-            onChanged: (v) {
-              HapticFeedback.selectionClick();
-              _controller.updateSettings(logoSizePercent: v.roundToDouble());
-            },
-          ),
+        Row(
+          children: [
+            stepBtn(
+              Icons.remove_rounded,
+              clampedLogo > 40.0,
+              () {
+                HapticFeedback.selectionClick();
+                _controller.updateSettings(
+                  logoSizePercent: (clampedLogo - 10.0).clamp(40.0, 300.0),
+                );
+              },
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: _sliderTheme(c),
+                child: Slider(
+                  key: const ValueKey('studio_logo_size_slider'),
+                  min: 40,
+                  max: 300,
+                  divisions: 26,
+                  value: clampedLogo,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    _controller.updateSettings(logoSizePercent: v.roundToDouble());
+                  },
+                ),
+              ),
+            ),
+            stepBtn(
+              Icons.add_rounded,
+              clampedLogo < 300.0,
+              () {
+                HapticFeedback.selectionClick();
+                _controller.updateSettings(
+                  logoSizePercent: (clampedLogo + 10.0).clamp(40.0, 300.0),
+                );
+              },
+            ),
+          ],
         ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final pct in const [80, 100, 140, 180])
+            for (final pct in const [60, 100, 160, 240])
               _TactilePressScale(
                 onTap: () {
                   HapticFeedback.selectionClick();

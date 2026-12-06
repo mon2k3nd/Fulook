@@ -571,8 +571,8 @@ class SettingsModel {
       logoSizePercent: _clampFiniteDouble(
         logoSizePercent,
         this.logoSizePercent,
-        60.0,
-        200.0,
+        40.0,
+        300.0,
       ),
       compassHudBackground: compassHudBackground ?? this.compassHudBackground,
     );
@@ -758,7 +758,7 @@ class SettingsModel {
       showAnchorDistance: readBool('showAnchorDistance', false),
       customLogoBase64: readString('customLogoBase64', ''),
       logoSizePercent:
-          readDouble('logoSizePercent', 100.0, min: 60.0, max: 200.0),
+          readDouble('logoSizePercent', 100.0, min: 40.0, max: 300.0),
       compassHudBackground: readBool('compassHudBackground', false),
     );
   }
@@ -1034,7 +1034,7 @@ class SettingsModel {
         showAnchorDistance: readBool(_keyShowAnchorDistance, false),
         customLogoBase64: readString(_keyCustomLogoBase64, ''),
         logoSizePercent:
-            readDouble(_keyLogoSizePercent, 100.0, min: 60.0, max: 200.0),
+            readDouble(_keyLogoSizePercent, 100.0, min: 40.0, max: 300.0),
         compassHudBackground: readBool(_keyCompassHudBackground, false),
       );
     } catch (e) {
@@ -1113,7 +1113,7 @@ class SettingsModel {
           prefs.remove(_keyCustomLogoBase64),
         prefs.setDouble(
           _keyLogoSizePercent,
-          logoSizePercent.clamp(60.0, 200.0).toDouble(),
+          logoSizePercent.clamp(40.0, 300.0).toDouble(),
         ),
         prefs.setBool(_keyCompassHudBackground, compassHudBackground),
       ]);

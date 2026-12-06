@@ -778,7 +778,7 @@ class WatermarkService {
     // 1. Top badge row (Brand + optional Project pill)
     final includeProjectInBadge = styleIndex != 1 && showProject;
     if (showBrand || includeProjectInBadge) {
-      final logoScale = settings.logoSizePercent.clamp(60.0, 200.0) / 100.0;
+      final logoScale = settings.logoSizePercent.clamp(40.0, 300.0) / 100.0;
       final iconSize = 18.0 * s * logoScale;
       final iconGap = cleanBrand.isNotEmpty ? 6.0 * s : 0.0;
       final gapBetween = 6.0 * s;

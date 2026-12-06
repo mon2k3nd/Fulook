@@ -624,7 +624,7 @@ class FulookWatermarkWidget extends StatelessWidget {
     double fs,
     List<Shadow> shadows,
   ) {
-    final logoScale = settings.logoSizePercent.clamp(60.0, 200.0) / 100.0;
+    final logoScale = settings.logoSizePercent.clamp(40.0, 300.0) / 100.0;
     final logoSide = 18.0 * s * logoScale;
     final customBytes = _decodeCustomLogo(settings.customLogoBase64);
     final Widget logoWidget = ClipRRect(
