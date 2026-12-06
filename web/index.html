@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="vi">
 
 <head>
   <base href="$FLUTTER_BASE_HREF">
@@ -46,8 +46,15 @@
             );
           }
           return Promise.all(tasks).then(function () {
-            if (hadController && regs.length > 0 && !sessionStorage.getItem('fulook_sw_purged')) {
-              sessionStorage.setItem('fulook_sw_purged', '1');
+            if (!hadController || regs.length === 0) return;
+            var shouldReload = false;
+            try {
+              if (!sessionStorage.getItem('fulook_sw_purged')) {
+                sessionStorage.setItem('fulook_sw_purged', '1');
+                shouldReload = true;
+              }
+            } catch (e) {}
+            if (shouldReload) {
               location.reload();
             }
           });

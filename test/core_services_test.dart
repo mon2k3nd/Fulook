@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:camera/camera.dart' show ResolutionPreset;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/logo_picker.dart';
 import 'package:fulook/services/offline_pdf_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
@@ -174,6 +177,7 @@ void main() {
         customAddress: 'Tầng 4, Trạm biến áp 110kV',
         customLogoBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
         logoSizePercent: 145.0,
+        compassHudBackground: true,
       );
       final jsonStr = settings.toJson();
       final restored = SettingsModel.fromJson(jsonStr);
@@ -279,6 +283,66 @@ void main() {
       expect(ctrl.settings.videoQuality, VideoQualityPreset.hd720);
 
       ctrl.debugResetForTest();
+    });
+
+    test('SettingsController.probeHardwareVideoCapabilitiesIfNeeded parses Android MethodChannel & clamps gracefully', () async {
+      final ctrl = SettingsController.instance;
+      ctrl.debugResetForTest();
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+      const lensChannel = MethodChannel('com.fulook.fulook/camera_lens');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(lensChannel, (call) async {
+        if (call.method == 'getVideoQualityCapabilities') {
+          return <String, dynamic>{
+            '0': <String>['hd720', 'fhd1080'],
+            '1': <String>['hd720'],
+          };
+        }
+        return null;
+      });
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(lensChannel, null);
+        ctrl.debugResetForTest();
+      });
+
+      await ctrl.updateSettings(videoQuality: VideoQualityPreset.uhd4k);
+      await ctrl.setActiveCameraId('1');
+      await ctrl.probeHardwareVideoCapabilitiesIfNeeded();
+
+      expect(ctrl.hasVideoCapabilityProbe, isTrue);
+      expect(ctrl.maxSupportedVideoQuality, VideoQualityPreset.hd720);
+      expect(ctrl.settings.videoQuality, VideoQualityPreset.hd720);
+      expect(ctrl.isVideoQualitySupported(VideoQualityPreset.uhd4k), isFalse);
+
+      await ctrl.setActiveCameraId('0');
+      expect(ctrl.maxSupportedVideoQuality, VideoQualityPreset.fhd1080);
+      expect(ctrl.isVideoQualitySupported(VideoQualityPreset.fhd1080), isTrue);
+    });
+
+    test('pickCustomLogoImageBytes handles valid bytes, empty bytes & PlatformException via media_picker channel', () async {
+      const pickerChannel = MethodChannel('com.fulook.fulook/media_picker');
+      var mode = 'valid';
+      final samplePng = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pickerChannel, (call) async {
+        if (call.method != 'pickImageBytes') return null;
+        if (mode == 'valid') return samplePng;
+        if (mode == 'empty') return Uint8List(0);
+        throw PlatformException(code: 'CANCELLED');
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pickerChannel, null);
+      });
+
+      expect(await pickCustomLogoImageBytes(), equals(samplePng));
+      mode = 'empty';
+      expect(await pickCustomLogoImageBytes(), isNull);
+      mode = 'error';
+      expect(await pickCustomLogoImageBytes(), isNull);
     });
 
     test('WatermarkPosition display names', () {
@@ -2059,6 +2123,16 @@ void main() {
         photoNumber: 7,
       );
       expect(img.decodeImage(stampedFiltered), isNotNull);
+
+      // Invalid/corrupted customLogoBase64 falls back cleanly without crashing
+      final fallbackLogoBytes = await WatermarkService.instance.applyWatermarkToBytes(
+        imageBytes: rawJpeg,
+        settings: settings.copyWith(customLogoBase64: '!!!not-valid-base64!!!'),
+        position: pos,
+        address: 'Cầu Giấy, Hà Nội',
+        photoNumber: 8,
+      );
+      expect(img.decodeImage(fallbackLogoBytes), isNotNull);
     });
 
     test('StorageService prewarmIndex, cropPhotoToAspectRatio, enhancePhotoClarity, stitchBeforeAfterPhotos & buildCsvLocationLog', () async {

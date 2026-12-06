@@ -1488,6 +1488,12 @@ void main() {
               SettingsController.instance.settings.showCompassHud,
               isTrue,
             );
+
+            await scrollAndToggleSwitch('Nền tối cho la bàn');
+            expect(
+              SettingsController.instance.settings.compassHudBackground,
+              isTrue,
+            );
           }
         }
       },
@@ -2962,6 +2968,26 @@ void main() {
           await tester.pump(const Duration(milliseconds: 160));
           expect(SettingsController.instance.settings.customLogoBase64, '');
         }
+
+        // Corrupted Base64 custom logo in FulookWatermarkWidget renders cleanly via fallback without crashing
+        _setViewport(tester, const Size(320, 568));
+        await _pumpAndCheckNoOverflow(
+          tester,
+          Scaffold(
+            body: Center(
+              child: FulookWatermarkWidget(
+                settings: const SettingsModel(
+                  showAppName: true,
+                  customLogoBase64: '!!!corrupted_base64!!!',
+                ),
+                timestamp: DateTime(2026, 12, 6, 10, 0, 0),
+                address: 'Cầu Giấy, Hà Nội',
+                maxWidth: 240.0,
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(FulookWatermarkWidget), findsOneWidget);
       },
     );
   });

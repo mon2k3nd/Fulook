@@ -1,6 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 
-void main() async {
+Future<void> main() async {
   final staticDir = Directory('build/web');
   if (!await staticDir.exists()) {
     stderr.writeln('build/web directory does not exist');
@@ -14,113 +15,156 @@ void main() async {
   final server = await HttpServer.bind(InternetAddress.anyIPv4, 8085);
   stdout.writeln('Fulook Web Server ready at http://localhost:8085/');
 
-  await for (HttpRequest request in server) {
-    try {
-      if (request.method != 'GET' && request.method != 'HEAD') {
-        request.response.statusCode = HttpStatus.methodNotAllowed;
-        request.response.headers.set(HttpHeaders.allowHeader, 'GET, HEAD');
-        continue;
-      }
+  final signalSubs = <StreamSubscription<ProcessSignal>>[];
+  var shuttingDown = false;
+  Future<void> shutdown() async {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stdout.writeln('Shutting down Fulook Web Server...');
+    for (final sub in signalSubs) {
+      await sub.cancel();
+    }
+    await server.close(force: false);
+  }
 
-      request.response.headers.set('X-Content-Type-Options', 'nosniff');
+  signalSubs.add(ProcessSignal.sigint.watch().listen((_) => unawaited(shutdown())));
+  if (!Platform.isWindows) {
+    signalSubs.add(
+      ProcessSignal.sigterm.watch().listen((_) => unawaited(shutdown())),
+    );
+  }
 
-      final rawPath = request.uri.path;
-      if (rawPath == '/fulook_app.apk') {
-        final apkFile = await _resolveApkFile(staticRootCanonical);
-        if (apkFile != null) {
-          request.response.headers.contentType =
-              ContentType('application', 'vnd.android.package-archive');
-          request.response.headers.set(
-            'Content-Disposition',
-            'attachment; filename="fulook_app.apk"',
-          );
-          request.response.headers.contentLength = await apkFile.length();
-          if (request.method == 'GET') {
-            await request.response.addStream(apkFile.openRead());
-          }
-        } else {
-          request.response.statusCode = HttpStatus.notFound;
-          request.response.headers.contentType = ContentType.text;
-          if (request.method == 'GET') {
-            request.response.write('APK not found');
-          }
+  try {
+    await for (final request in server) {
+      unawaited(_handleRequest(request, staticRootCanonical, rootPrefix));
+    }
+  } finally {
+    for (final sub in signalSubs) {
+      await sub.cancel();
+    }
+  }
+}
+
+Future<void> _handleRequest(
+  HttpRequest request,
+  String staticRootCanonical,
+  String rootPrefix,
+) async {
+  try {
+    if (request.method != 'GET' && request.method != 'HEAD') {
+      request.response.statusCode = HttpStatus.methodNotAllowed;
+      request.response.headers.set(HttpHeaders.allowHeader, 'GET, HEAD');
+      return;
+    }
+
+    request.response.headers.set('X-Content-Type-Options', 'nosniff');
+
+    final rawPath = request.uri.path;
+    if (rawPath == '/fulook_app.apk') {
+      final apkFile = await _resolveApkFile(staticRootCanonical);
+      if (apkFile != null) {
+        request.response.headers.contentType =
+            ContentType('application', 'vnd.android.package-archive');
+        request.response.headers.set(
+          HttpHeaders.cacheControlHeader,
+          'no-cache',
+        );
+        request.response.headers.set(
+          'Content-Disposition',
+          'attachment; filename="fulook_app.apk"',
+        );
+        request.response.headers.contentLength = await apkFile.length();
+        if (request.method == 'GET') {
+          await request.response.addStream(apkFile.openRead());
         }
-        continue;
-      }
-
-      String decodedPath;
-      try {
-        decodedPath = Uri.decodeComponent(rawPath);
-      } catch (_) {
-        request.response.statusCode = HttpStatus.badRequest;
-        continue;
-      }
-
-      if (decodedPath == '/' || decodedPath.isEmpty) {
-        decodedPath = '/index.html';
-      }
-
-      final normalizedSegments = <String>[];
-      var invalidTraversal = false;
-      for (final segment in decodedPath.split('/')) {
-        if (segment.isEmpty || segment == '.') continue;
-        if (segment == '..' || segment.contains('\\') || segment.contains('\u0000')) {
-          invalidTraversal = true;
-          break;
-        }
-        normalizedSegments.add(segment);
-      }
-
-      if (invalidTraversal) {
-        request.response.statusCode = HttpStatus.forbidden;
-        continue;
-      }
-
-      final relativePath = normalizedSegments.join(Platform.pathSeparator);
-      final candidate = File('$rootPrefix$relativePath');
-
-      File? targetFile;
-      if (await candidate.exists()) {
-        final resolved = await candidate.resolveSymbolicLinks();
-        if (!resolved.startsWith(rootPrefix)) {
-          request.response.statusCode = HttpStatus.forbidden;
-          continue;
-        }
-        targetFile = File(resolved);
-      } else if (!_looksLikeStaticAsset(decodedPath)) {
-        // Extensionless SPA route fallback to index.html
-        final indexFile = File('${rootPrefix}index.html');
-        if (await indexFile.exists()) {
-          targetFile = indexFile;
-        }
-      }
-
-      if (targetFile == null) {
+      } else {
         request.response.statusCode = HttpStatus.notFound;
         request.response.headers.contentType = ContentType.text;
         if (request.method == 'GET') {
-          request.response.write('404 Not Found');
+          request.response.write('APK not found');
         }
-        continue;
       }
+      return;
+    }
 
-      _applyContentTypeAndCacheHeaders(request.response, targetFile.path);
-      request.response.headers.contentLength = await targetFile.length();
-      if (request.method == 'GET') {
-        await request.response.addStream(targetFile.openRead());
-      }
+    String decodedPath;
+    try {
+      decodedPath = Uri.decodeComponent(rawPath);
     } catch (_) {
-      try {
-        request.response.statusCode = HttpStatus.internalServerError;
-      } catch (_) {
-        // Headers already sent while streaming
+      request.response.statusCode = HttpStatus.badRequest;
+      return;
+    }
+
+    final normalizedSegments = <String>[];
+    var invalidTraversal = false;
+    for (final segment in decodedPath.split('/')) {
+      if (segment.isEmpty || segment == '.') continue;
+      if (segment == '..' ||
+          segment.contains('\\') ||
+          segment.contains('\u0000') ||
+          segment.contains(':')) {
+        invalidTraversal = true;
+        break;
       }
-    } finally {
-      try {
-        await request.response.close();
-      } catch (_) {
-        // Ignore socket close errors
+      normalizedSegments.add(segment);
+    }
+
+    if (invalidTraversal) {
+      request.response.statusCode = HttpStatus.forbidden;
+      return;
+    }
+
+    if (normalizedSegments.isEmpty) {
+      normalizedSegments.add('index.html');
+    }
+
+    final relativePath = normalizedSegments.join(Platform.pathSeparator);
+    final candidate = File('$rootPrefix$relativePath');
+
+    File? targetFile;
+    if (await candidate.exists()) {
+      final resolved = await candidate.resolveSymbolicLinks();
+      final isWithinRoot = Platform.isWindows
+          ? resolved.toLowerCase().startsWith(rootPrefix.toLowerCase())
+          : resolved.startsWith(rootPrefix);
+      if (!isWithinRoot) {
+        request.response.statusCode = HttpStatus.forbidden;
+        return;
       }
+      targetFile = File(resolved);
+    } else if (!_looksLikeStaticAsset(decodedPath)) {
+      // Extensionless SPA route fallback to index.html
+      final indexFile = File('${rootPrefix}index.html');
+      if (await indexFile.exists()) {
+        targetFile = indexFile;
+      }
+    }
+
+    if (targetFile == null) {
+      request.response.statusCode = HttpStatus.notFound;
+      request.response.headers.contentType = ContentType.text;
+      if (request.method == 'GET') {
+        request.response.write('404 Not Found');
+      }
+      return;
+    }
+
+    _applyContentTypeAndCacheHeaders(request.response, targetFile.path);
+    request.response.headers.contentLength = await targetFile.length();
+    if (request.method == 'GET') {
+      await request.response.addStream(targetFile.openRead());
+    }
+  } catch (_) {
+    try {
+      request.response.statusCode = HttpStatus.internalServerError;
+    } catch (_) {
+      // Headers already sent while streaming
+    }
+  } finally {
+    try {
+      await request.response.close();
+    } catch (_) {
+      // Ignore socket close errors
     }
   }
 }
@@ -159,6 +203,12 @@ void _applyContentTypeAndCacheHeaders(HttpResponse response, String filePath) {
       'application/javascript; charset=utf-8',
     );
     response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+  } else if (lower.endsWith('.webmanifest')) {
+    response.headers.set(
+      HttpHeaders.contentTypeHeader,
+      'application/manifest+json; charset=utf-8',
+    );
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   } else if (lower.endsWith('.json') || lower.endsWith('.map')) {
     response.headers.contentType = ContentType.json;
     response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
@@ -177,6 +227,7 @@ void _applyContentTypeAndCacheHeaders(HttpResponse response, String filePath) {
     response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   } else if (lower.endsWith('.css')) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'text/css; charset=utf-8');
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   } else if (lower.endsWith('.ttf')) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'font/ttf');
   } else if (lower.endsWith('.otf')) {
@@ -185,8 +236,11 @@ void _applyContentTypeAndCacheHeaders(HttpResponse response, String filePath) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'font/woff');
   } else if (lower.endsWith('.woff2')) {
     response.headers.set(HttpHeaders.contentTypeHeader, 'font/woff2');
+  } else if (lower.endsWith('.bin')) {
+    response.headers.set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
   } else if (lower.endsWith('.apk')) {
     response.headers.contentType =
         ContentType('application', 'vnd.android.package-archive');
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   }
 }

@@ -3,6 +3,7 @@ package com.fulook.fulook
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -90,6 +91,8 @@ class MainActivity : FlutterActivity() {
         private const val CAMERA_LENS_CHANNEL = "com.fulook.fulook/camera_lens"
         private const val MEDIA_PICKER_CHANNEL = "com.fulook.fulook/media_picker"
         private const val REQ_PICK_LOGO_IMAGE = 7401
+        private const val MAX_LOGO_PICKER_BYTES = 12 * 1024 * 1024
+        private const val GEOCODER_API33_TIMEOUT_MS = 4000L
 
         // Orientation hysteresis: switch only when within <= 30 deg of the new cardinal angle
         // (deadband +/- 15 deg around 45 / 135 / 225 / 315 deg).
@@ -334,18 +337,32 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, MEDIA_PICKER_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickImageBytes" -> {
-                    if (pendingLogoPickerResult != null) {
+                    if (isActivityDestroyed || isDestroyed || isFinishing || pendingLogoPickerResult != null) {
                         result.success(null)
                         return@setMethodCallHandler
                     }
+                    pendingLogoPickerResult = result
+                    val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        type = "image/*"
+                    }
                     try {
-                        pendingLogoPickerResult = result
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "image/*"
-                        }
                         @Suppress("DEPRECATION")
-                        startActivityForResult(intent, REQ_PICK_LOGO_IMAGE)
+                        startActivityForResult(docIntent, REQ_PICK_LOGO_IMAGE)
+                    } catch (_: ActivityNotFoundException) {
+                        try {
+                            val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                type = "image/*"
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(fallbackIntent, REQ_PICK_LOGO_IMAGE)
+                        } catch (_: Exception) {
+                            pendingLogoPickerResult = null
+                            result.success(null)
+                        }
                     } catch (_: Exception) {
                         pendingLogoPickerResult = null
                         result.success(null)
@@ -362,34 +379,60 @@ class MainActivity : FlutterActivity() {
             val pending = pendingLogoPickerResult
             pendingLogoPickerResult = null
             if (pending != null) {
-                if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+                if (uri == null || isActivityDestroyed || isDestroyed || isFinishing) {
                     pending.success(null)
                     return
                 }
-                val uri = data.data!!
-                imageEncodeExecutor.execute {
-                    try {
-                        val bytes = contentResolver.openInputStream(uri)?.use { stream ->
-                            stream.readBytes()
+                val replied = AtomicBoolean(false)
+                fun replyOnMain(bytes: ByteArray?) {
+                    mainHandler.post {
+                        if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                            replied.compareAndSet(false, true)
+                        ) {
+                            pending.success(bytes)
                         }
-                        val valid = if (bytes != null && bytes.isNotEmpty() && bytes.size <= 12 * 1024 * 1024) {
-                            bytes
-                        } else {
+                    }
+                }
+                try {
+                    imageEncodeExecutor.execute {
+                        if (isActivityDestroyed) {
+                            replyOnMain(null)
+                            return@execute
+                        }
+                        val valid = try {
+                            readBoundedUriBytes(uri, MAX_LOGO_PICKER_BYTES)
+                        } catch (_: Throwable) {
                             null
                         }
-                        Handler(Looper.getMainLooper()).post {
-                            pending.success(valid)
-                        }
-                    } catch (_: Exception) {
-                        Handler(Looper.getMainLooper()).post {
-                            pending.success(null)
-                        }
+                        replyOnMain(valid)
+                    }
+                } catch (_: Exception) {
+                    if (replied.compareAndSet(false, true)) {
+                        pending.success(null)
                     }
                 }
                 return
             }
         }
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun readBoundedUriBytes(uri: Uri, maxBytes: Int): ByteArray? {
+        return contentResolver.openInputStream(uri)?.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16384)
+            var total = 0
+            while (true) {
+                if (isActivityDestroyed) return@use null
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return@use null
+                out.write(buffer, 0, read)
+            }
+            if (total == 0) null else out.toByteArray()
+        }
     }
 
     override fun onStart() {
@@ -436,6 +479,14 @@ class MainActivity : FlutterActivity() {
         isActivityDestroyed = true
         volumeShutterEnabled = false
         volumeShutterSink = null
+        pendingLogoPickerResult?.let { pending ->
+            pendingLogoPickerResult = null
+            try {
+                pending.success(null)
+            } catch (_: Exception) {
+                // Ignore if engine already detached
+            }
+        }
         stopOrientationListener()
         stopCompassListener()
         stopGnssListener()
@@ -447,6 +498,7 @@ class MainActivity : FlutterActivity() {
         imageEncodeExecutor.shutdownNow()
         geocoderExecutor.shutdownNow()
         connectivityManager = null
+        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -765,6 +817,10 @@ class MainActivity : FlutterActivity() {
 
     @OptIn(UnstableApi::class)
     private fun handleBurnWatermark(call: MethodCall, result: MethodChannel.Result) {
+        if (isActivityDestroyed || isDestroyed || isFinishing) {
+            result.error("CANCELLED", "Activity destroyed before watermark burn-in started.", null)
+            return
+        }
         val inputPath = call.argument<String>("inputPath")?.trim().orEmpty()
         val outputPath = call.argument<String>("outputPath")?.trim().orEmpty()
         val watermarkPngPath = call.argument<String>("watermarkPngPath")?.trim().orEmpty()
@@ -782,7 +838,9 @@ class MainActivity : FlutterActivity() {
         val replied = AtomicBoolean(false)
         fun replyErrorOnMain(code: String, message: String, details: Any? = null) {
             mainHandler.post {
-                if (replied.compareAndSet(false, true)) {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                    replied.compareAndSet(false, true)
+                ) {
                     result.error(code, message, details)
                 }
             }
@@ -790,119 +848,123 @@ class MainActivity : FlutterActivity() {
 
         try {
             videoBurnExecutor.execute {
-                if (isActivityDestroyed) {
-                    replyErrorOnMain("CANCELLED", "Activity destroyed before watermark burn-in started.")
-                    return@execute
-                }
-
-                val inputFile = File(inputPath)
-                val watermarkFile = File(watermarkPngPath)
-                val finalOutputFile = File(outputPath).absoluteFile
-
-                if (!inputFile.exists() || inputFile.length() == 0L) {
-                    replyErrorOnMain("INPUT_NOT_FOUND", "Input video not found: $inputPath")
-                    return@execute
-                }
-                if (!watermarkFile.exists() || watermarkFile.length() == 0L) {
-                    replyErrorOnMain("WATERMARK_NOT_FOUND", "Watermark PNG not found: $watermarkPngPath")
-                    return@execute
-                }
-
-                // Decode watermark PNG off the UI thread, guarding invalid/corrupted bitmaps
-                val bitmapOptions = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val watermarkBitmap: Bitmap = try {
-                    BitmapFactory.decodeFile(watermarkFile.absolutePath, bitmapOptions)
-                } catch (_: OutOfMemoryError) {
-                    null
-                } ?: run {
-                    replyErrorOnMain("DECODE_ERROR", "Failed to decode watermark PNG: $watermarkPngPath")
-                    return@execute
-                }
-
-                if (watermarkBitmap.width <= 0 || watermarkBitmap.height <= 0) {
-                    watermarkBitmap.recycle()
-                    replyErrorOnMain("DECODE_ERROR", "Decoded watermark bitmap has invalid dimensions.")
-                    return@execute
-                }
-
-                // Inspect video display dimensions (accounting for rotation metadata!)
-                val (displayW, displayH) = readVideoDisplaySize(inputFile)
-
-                // Compute uniform aspect-preserving scale factor matching WatermarkService (minDim / referenceWidth).
-                // Media3's OverlayMatrixProvider already scales by (bmpW / displayW, bmpH / displayH), so
-                // uniform scale (s, s) preserves exact bitmap aspect ratio on both portrait & landscape videos.
-                val minDim = min(displayW, displayH).toFloat()
-                val maxMargin = minDim * 0.25f
-                val minMargin = min(8f, maxMargin)
-                val marginPx = (minDim * marginFraction.toFloat()).coerceIn(minMargin, maxMargin)
-                val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 6.0f)
-
-                val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
-                val maxAvailHeight = displayH.toFloat() * 0.45f
-                val maxScaleX = maxAvailWidth / watermarkBitmap.width.toFloat()
-                val maxScaleY = maxAvailHeight / watermarkBitmap.height.toFloat()
-                val finalScale = minOf(targetScale, maxScaleX, maxScaleY).coerceAtLeast(0.05f)
-
-                // Media3 StaticOverlaySettings uses OpenGL NDC [-1, 1]:
-                //   x: -1 = left, +1 = right
-                //   y: -1 = bottom, +1 = top
-                // Pixel margin converted to NDC spans: 2 * marginPx / displayDim
-                val marginNdcX = ((marginPx / displayW.toFloat()) * 2f).coerceIn(0f, 0.5f)
-                val marginNdcY = ((marginPx / displayH.toFloat()) * 2f).coerceIn(0f, 0.5f)
-
-                val (bgAnchorX, bgAnchorY, ovAnchorX, ovAnchorY) = when (position) {
-                    "bottomRight" -> Quad(1f - marginNdcX, -1f + marginNdcY, 1f, -1f)
-                    "topLeft" -> Quad(-1f + marginNdcX, 1f - marginNdcY, -1f, 1f)
-                    "topRight" -> Quad(1f - marginNdcX, 1f - marginNdcY, 1f, 1f)
-                    else -> Quad(-1f + marginNdcX, -1f + marginNdcY, -1f, -1f) // bottomLeft (default)
-                }
-
-                val overlaySettings = StaticOverlaySettings.Builder()
-                    .setBackgroundFrameAnchor(bgAnchorX, bgAnchorY)
-                    .setOverlayFrameAnchor(ovAnchorX, ovAnchorY)
-                    .setScale(finalScale, finalScale)
-                    .setAlphaScale(1.0f)
-                    .build()
-
-                // Ensure parent directory exists and handle in-place overwrite safely via temp output file
-                val outputParent = finalOutputFile.parentFile
-                outputParent?.mkdirs()
-                val needsTempSwap = try {
-                    inputFile.canonicalPath == finalOutputFile.canonicalPath
-                } catch (_: Exception) {
-                    inputFile.absolutePath == finalOutputFile.absolutePath
-                }
-                val workOutputFile = if (needsTempSwap) {
-                    File(outputParent, "${finalOutputFile.nameWithoutExtension}_wm_tmp_${System.nanoTime()}.mp4")
-                } else {
-                    finalOutputFile
-                }
-
-                val job = PendingBurnJob(
-                    inputFile = inputFile,
-                    finalOutputFile = finalOutputFile,
-                    workOutputFile = workOutputFile,
-                    needsTempSwap = needsTempSwap,
-                    bitmap = watermarkBitmap,
-                    overlaySettings = overlaySettings,
-                    result = result,
-                    replied = replied
-                )
-
-                mainHandler.post {
-                    if (isActivityDestroyed || isDestroyed || isFinishing) {
-                        if (!watermarkBitmap.isRecycled) {
-                            watermarkBitmap.recycle()
-                        }
-                        if (replied.compareAndSet(false, true)) {
-                            result.error("CANCELLED", "Activity destroyed before watermark export started.", null)
-                        }
-                        return@post
+                try {
+                    if (isActivityDestroyed) {
+                        replyErrorOnMain("CANCELLED", "Activity destroyed before watermark burn-in started.")
+                        return@execute
                     }
-                    burnJobQueue.addLast(job)
-                    startNextBurnJobIfIdle()
+
+                    val inputFile = File(inputPath)
+                    val watermarkFile = File(watermarkPngPath)
+                    val finalOutputFile = File(outputPath).absoluteFile
+
+                    if (!inputFile.exists() || inputFile.length() == 0L) {
+                        replyErrorOnMain("INPUT_NOT_FOUND", "Input video not found: $inputPath")
+                        return@execute
+                    }
+                    if (!watermarkFile.exists() || watermarkFile.length() == 0L) {
+                        replyErrorOnMain("WATERMARK_NOT_FOUND", "Watermark PNG not found: $watermarkPngPath")
+                        return@execute
+                    }
+
+                    // Decode watermark PNG off the UI thread, guarding invalid/corrupted bitmaps
+                    val bitmapOptions = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val watermarkBitmap: Bitmap = try {
+                        BitmapFactory.decodeFile(watermarkFile.absolutePath, bitmapOptions)
+                    } catch (_: OutOfMemoryError) {
+                        null
+                    } ?: run {
+                        replyErrorOnMain("DECODE_ERROR", "Failed to decode watermark PNG: $watermarkPngPath")
+                        return@execute
+                    }
+
+                    if (watermarkBitmap.width <= 0 || watermarkBitmap.height <= 0) {
+                        watermarkBitmap.recycle()
+                        replyErrorOnMain("DECODE_ERROR", "Decoded watermark bitmap has invalid dimensions.")
+                        return@execute
+                    }
+
+                    // Inspect video display dimensions (accounting for rotation metadata!)
+                    val (displayW, displayH) = readVideoDisplaySize(inputFile)
+
+                    // Compute uniform aspect-preserving scale factor matching WatermarkService (minDim / referenceWidth).
+                    // Media3's OverlayMatrixProvider already scales by (bmpW / displayW, bmpH / displayH), so
+                    // uniform scale (s, s) preserves exact bitmap aspect ratio on both portrait & landscape videos.
+                    val minDim = min(displayW, displayH).toFloat()
+                    val maxMargin = minDim * 0.25f
+                    val minMargin = min(8f, maxMargin)
+                    val marginPx = (minDim * marginFraction.toFloat()).coerceIn(minMargin, maxMargin)
+                    val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 6.0f)
+
+                    val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
+                    val maxAvailHeight = displayH.toFloat() * 0.45f
+                    val maxScaleX = maxAvailWidth / watermarkBitmap.width.toFloat()
+                    val maxScaleY = maxAvailHeight / watermarkBitmap.height.toFloat()
+                    val finalScale = minOf(targetScale, maxScaleX, maxScaleY).coerceAtLeast(0.05f)
+
+                    // Media3 StaticOverlaySettings uses OpenGL NDC [-1, 1]:
+                    //   x: -1 = left, +1 = right
+                    //   y: -1 = bottom, +1 = top
+                    // Pixel margin converted to NDC spans: 2 * marginPx / displayDim
+                    val marginNdcX = ((marginPx / displayW.toFloat()) * 2f).coerceIn(0f, 0.5f)
+                    val marginNdcY = ((marginPx / displayH.toFloat()) * 2f).coerceIn(0f, 0.5f)
+
+                    val (bgAnchorX, bgAnchorY, ovAnchorX, ovAnchorY) = when (position) {
+                        "bottomRight" -> Quad(1f - marginNdcX, -1f + marginNdcY, 1f, -1f)
+                        "topLeft" -> Quad(-1f + marginNdcX, 1f - marginNdcY, -1f, 1f)
+                        "topRight" -> Quad(1f - marginNdcX, 1f - marginNdcY, 1f, 1f)
+                        else -> Quad(-1f + marginNdcX, -1f + marginNdcY, -1f, -1f) // bottomLeft (default)
+                    }
+
+                    val overlaySettings = StaticOverlaySettings.Builder()
+                        .setBackgroundFrameAnchor(bgAnchorX, bgAnchorY)
+                        .setOverlayFrameAnchor(ovAnchorX, ovAnchorY)
+                        .setScale(finalScale, finalScale)
+                        .setAlphaScale(1.0f)
+                        .build()
+
+                    // Ensure parent directory exists and handle in-place overwrite safely via temp output file
+                    val outputParent = finalOutputFile.parentFile
+                    outputParent?.mkdirs()
+                    val needsTempSwap = try {
+                        inputFile.canonicalPath == finalOutputFile.canonicalPath
+                    } catch (_: Exception) {
+                        inputFile.absolutePath == finalOutputFile.absolutePath
+                    }
+                    val workOutputFile = if (needsTempSwap) {
+                        File(outputParent, "${finalOutputFile.nameWithoutExtension}_wm_tmp_${System.nanoTime()}.mp4")
+                    } else {
+                        finalOutputFile
+                    }
+
+                    val job = PendingBurnJob(
+                        inputFile = inputFile,
+                        finalOutputFile = finalOutputFile,
+                        workOutputFile = workOutputFile,
+                        needsTempSwap = needsTempSwap,
+                        bitmap = watermarkBitmap,
+                        overlaySettings = overlaySettings,
+                        result = result,
+                        replied = replied
+                    )
+
+                    mainHandler.post {
+                        if (isActivityDestroyed || isDestroyed || isFinishing) {
+                            if (!watermarkBitmap.isRecycled) {
+                                watermarkBitmap.recycle()
+                            }
+                            if (replied.compareAndSet(false, true)) {
+                                result.error("CANCELLED", "Activity destroyed before watermark export started.", null)
+                            }
+                            return@post
+                        }
+                        burnJobQueue.addLast(job)
+                        startNextBurnJobIfIdle()
+                    }
+                } catch (t: Throwable) {
+                    replyErrorOnMain("BURN_PREPARE_ERROR", t.message ?: "Failed to prepare video watermark burn-in.")
                 }
             }
         } catch (_: Exception) {
@@ -947,8 +1009,11 @@ class MainActivity : FlutterActivity() {
                         var swapError: String? = null
                         if (job.needsTempSwap) {
                             try {
-                                if (job.finalOutputFile.exists()) job.finalOutputFile.delete()
-                                if (!job.workOutputFile.renameTo(job.finalOutputFile)) {
+                                if (!job.workOutputFile.exists() || job.workOutputFile.length() == 0L) {
+                                    finalSuccess = false
+                                    swapError = "Exported temporary video file is missing or empty."
+                                    job.workOutputFile.delete()
+                                } else if (!job.workOutputFile.renameTo(job.finalOutputFile)) {
                                     job.workOutputFile.copyTo(job.finalOutputFile, overwrite = true)
                                     job.workOutputFile.delete()
                                 }
@@ -1570,7 +1635,9 @@ class MainActivity : FlutterActivity() {
         val replied = AtomicBoolean(false)
         fun replySuccessOnMain(value: Any) {
             mainHandler.post {
-                if (replied.compareAndSet(false, true)) {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                    replied.compareAndSet(false, true)
+                ) {
                     result.success(value)
                 }
             }
@@ -1578,7 +1645,9 @@ class MainActivity : FlutterActivity() {
 
         fun replyErrorOnMain(code: String, message: String, details: Any? = null) {
             mainHandler.post {
-                if (replied.compareAndSet(false, true)) {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                    replied.compareAndSet(false, true)
+                ) {
                     result.error(code, message, details)
                 }
             }
@@ -1735,11 +1804,20 @@ class MainActivity : FlutterActivity() {
         }
 
         val replied = AtomicBoolean(false)
+        lateinit var timeoutRunnable: Runnable
         fun replySuccessOnMain(value: Any?) {
             mainHandler.post {
-                if (replied.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(timeoutRunnable)
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                    replied.compareAndSet(false, true)
+                ) {
                     result.success(value)
                 }
+            }
+        }
+        timeoutRunnable = Runnable {
+            if (replied.compareAndSet(false, true)) {
+                result.success(null)
             }
         }
 
@@ -1749,13 +1827,15 @@ class MainActivity : FlutterActivity() {
                 return
             }
 
+            mainHandler.postDelayed(timeoutRunnable, GEOCODER_API33_TIMEOUT_MS)
             geocoderExecutor.execute {
                 if (isActivityDestroyed || isDestroyed || isFinishing) {
                     replySuccessOnMain(null)
                     return@execute
                 }
                 try {
-                    val geocoder = Geocoder(applicationContext, Locale("vi", "VN"))
+                    val locale = Locale.Builder().setLanguage("vi").setRegion("VN").build()
+                    val geocoder = Geocoder(applicationContext, locale)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         reverseGeocodeApi33(geocoder, lat, lng) { payload ->
                             replySuccessOnMain(payload)
@@ -2054,7 +2134,7 @@ class MainActivity : FlutterActivity() {
 
     private fun handleGetBackCameraFocalSpecs(result: MethodChannel.Result) {
         try {
-            val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             if (manager == null) {
                 result.success(emptyMap<String, Double>())
                 return
@@ -2085,9 +2165,25 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun hasCamcorderQuality(cameraId: String, idInt: Int?, quality: Int): Boolean? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val profiles = CamcorderProfile.getAll(cameraId, quality) ?: return false
+                profiles.videoProfiles.isNotEmpty()
+            } else if (idInt != null) {
+                @Suppress("DEPRECATION")
+                CamcorderProfile.hasProfile(idInt, quality)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun handleGetVideoQualityCapabilities(result: MethodChannel.Result) {
         try {
-            val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             if (manager == null) {
                 result.success(emptyMap<String, List<String>>())
                 return
@@ -2108,33 +2204,29 @@ class MainActivity : FlutterActivity() {
                     }
 
                     val idInt = id.toIntOrNull()
-                    val hasLegacyProfiles = idInt != null && (
-                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_720P) ||
-                            CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_1080P) ||
-                            CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_2160P)
-                        )
+                    val profile720 = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_720P)
+                    val profile1080 = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_1080P)
+                    val profile4k = hasCamcorderQuality(id, idInt, CamcorderProfile.QUALITY_2160P)
+                    val hasProfiles = profile720 == true || profile1080 == true || profile4k == true
 
-                    val has720 = if (hasLegacyProfiles) {
-                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_720P) &&
-                            (recorderSizes == null || supportsSize(1280, 720))
+                    val has720 = if (hasProfiles) {
+                        profile720 == true && (recorderSizes == null || supportsSize(1280, 720))
                     } else if (recorderSizes != null) {
                         supportsSize(1280, 720)
                     } else {
                         true
                     }
 
-                    val has1080 = if (hasLegacyProfiles) {
-                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_1080P) &&
-                            (recorderSizes == null || supportsSize(1920, 1080))
+                    val has1080 = if (hasProfiles) {
+                        profile1080 == true && (recorderSizes == null || supportsSize(1920, 1080))
                     } else if (recorderSizes != null) {
                         supportsSize(1920, 1080)
                     } else {
                         false
                     }
 
-                    val has4k = if (hasLegacyProfiles) {
-                        CamcorderProfile.hasProfile(idInt, CamcorderProfile.QUALITY_2160P) &&
-                            (recorderSizes == null || supportsSize(3840, 2160))
+                    val has4k = if (hasProfiles) {
+                        profile4k == true && (recorderSizes == null || supportsSize(3840, 2160))
                     } else if (recorderSizes != null) {
                         supportsSize(3840, 2160)
                     } else {
