@@ -698,14 +698,18 @@ class WatermarkService {
 
     final logoImage = showBrand ? await _getLogoImage(settings) : null;
     final now = timestamp ?? DateTime.now();
+    final rawFontScale = settings.fontScalePercent;
     final clusterScale =
-        settings.fontScalePercent.clamp(60.0, 180.0) / 100.0;
+        (rawFontScale.isFinite ? rawFontScale : 100.0).clamp(60.0, 180.0) /
+            100.0;
     final s = scale * clusterScale;
     final fs = s;
     final styleIndex = settings.watermarkStyle.clamp(0, 4);
     final accentColor = Color(settings.accentBarColorValue);
     final shadows = FulookWatermarkFormatter.shadowsFor(settings.shadowStyle, s);
-    final bgOpacity = settings.stampBgOpacity.clamp(0.0, 0.65);
+    final rawBgOpacity = settings.stampBgOpacity;
+    final bgOpacity =
+        (rawBgOpacity.isFinite ? rawBgOpacity : 0.0).clamp(0.0, 0.65);
 
     final padX = bgOpacity > 0.005 ? 12.0 * s : 0.0;
     final padY = bgOpacity > 0.005 ? 10.0 * s : 0.0;
@@ -738,7 +742,9 @@ class WatermarkService {
       return tp;
     }
 
-    final miniMapSize = styleIndex == 4 ? 64.0 * s : 0.0;
+    final miniMapSize = styleIndex == 4
+        ? math.min(64.0 * s, math.max(24.0, innerMaxW * 0.38))
+        : 0.0;
     final miniMapGap = styleIndex == 4 ? 10.0 * s : 0.0;
     final textColumnMaxW = styleIndex == 4
         ? math.max(40.0, innerMaxW - miniMapSize - miniMapGap)
@@ -778,9 +784,16 @@ class WatermarkService {
     // 1. Top badge row (Brand + optional Project pill)
     final includeProjectInBadge = styleIndex != 1 && showProject;
     if (showBrand || includeProjectInBadge) {
-      final logoScale = settings.logoSizePercent.clamp(40.0, 300.0) / 100.0;
-      final iconSize = 18.0 * s * logoScale;
+      final rawLogoPercent = settings.logoSizePercent;
+      final logoScale =
+          (rawLogoPercent.isFinite ? rawLogoPercent : 100.0).clamp(40.0, 300.0) /
+              100.0;
+      final rawIconSize = 18.0 * s * logoScale;
       final iconGap = cleanBrand.isNotEmpty ? 6.0 * s : 0.0;
+      final maxIconSize = (showBrand && cleanBrand.isNotEmpty)
+          ? math.max(12.0 * s, textColumnMaxW - iconGap - 24.0 * fs)
+          : textColumnMaxW;
+      final iconSize = math.min(rawIconSize, maxIconSize);
       final gapBetween = 6.0 * s;
 
       final brandTp = (showBrand && cleanBrand.isNotEmpty)

@@ -1554,7 +1554,7 @@ class LocationService {
             ? _currentAddress!.trim()
             : null);
 
-    _anchorEpoch++;
+    final writeEpoch = ++_anchorEpoch;
     _anchorLatitude = lat;
     _anchorLongitude = lng;
     _anchorLabel = resolvedLabel;
@@ -1564,6 +1564,7 @@ class LocationService {
 
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_anchorEpoch != writeEpoch) return true;
       await prefs.setDouble(_keyAnchorLat, lat);
       await prefs.setDouble(_keyAnchorLng, lng);
       if (resolvedLabel != null && resolvedLabel.isNotEmpty) {
@@ -1578,7 +1579,7 @@ class LocationService {
 
   /// Clear the persisted offline Distance Anchor.
   Future<void> clearDistanceAnchor() async {
-    _anchorEpoch++;
+    final clearEpoch = ++_anchorEpoch;
     _anchorLatitude = null;
     _anchorLongitude = null;
     _anchorLabel = null;
@@ -1587,6 +1588,7 @@ class LocationService {
     }
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_anchorEpoch != clearEpoch) return;
       await Future.wait([
         prefs.remove(_keyAnchorLat),
         prefs.remove(_keyAnchorLng),

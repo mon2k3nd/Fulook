@@ -239,8 +239,13 @@ class FulookWatermarkWidget extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    final clusterScale = settings.fontScalePercent.clamp(60.0, 180.0) / 100.0;
-    final s = previewScale.clamp(0.35, 24.0) * clusterScale;
+    final rawFontScale = settings.fontScalePercent;
+    final clusterScale =
+        (rawFontScale.isFinite ? rawFontScale : 100.0).clamp(60.0, 180.0) /
+            100.0;
+    final safePreviewScale =
+        (previewScale.isFinite ? previewScale : 1.0).clamp(0.35, 24.0);
+    final s = safePreviewScale * clusterScale;
     final fs = s;
     final styleIndex = settings.watermarkStyle.clamp(0, 4);
     final accentColor = Color(settings.accentBarColorValue);
@@ -248,6 +253,18 @@ class FulookWatermarkWidget extends StatelessWidget {
     final textAlign = rightAligned ? TextAlign.right : TextAlign.left;
     final crossAlign =
         rightAligned ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+    final rawBgOpacity = settings.stampBgOpacity;
+    final bgOpacity =
+        (rawBgOpacity.isFinite ? rawBgOpacity : 0.0).clamp(0.0, 0.65);
+    final padX = bgOpacity > 0.005 ? 12.0 * s : 0.0;
+    final innerMaxW = math.max(40.0, maxWidth - padX * 2);
+    final miniMapSize = styleIndex == 4
+        ? math.min(64.0 * s, math.max(24.0, innerMaxW * 0.38))
+        : 0.0;
+    final miniMapGap = styleIndex == 4 ? 10.0 * s : 0.0;
+    final textColumnMaxW = styleIndex == 4
+        ? math.max(40.0, innerMaxW - miniMapSize - miniMapGap)
+        : innerMaxW;
 
     final timeStr = FulookWatermarkFormatter.formatTime(timestamp, settings);
     final telemetryItems = FulookWatermarkFormatter.buildTelemetryItems(
@@ -297,6 +314,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       styleIndex: styleIndex,
       s: s,
       fs: fs,
+      maxBadgeWidth: textColumnMaxW,
       accentColor: accentColor,
       shadows: shadows,
       textAlign: textAlign,
@@ -321,12 +339,12 @@ class FulookWatermarkWidget extends StatelessWidget {
     final Widget content = styleIndex == 4
         ? _wrapMiniMap(
             s: s,
+            mapSize: miniMapSize,
             accentColor: accentColor,
             infoColumn: infoColumn,
           )
         : infoColumn;
 
-    final bgOpacity = settings.stampBgOpacity.clamp(0.0, 0.65);
     if (bgOpacity <= 0.005) {
       return ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
@@ -359,10 +377,10 @@ class FulookWatermarkWidget extends StatelessWidget {
 
   Widget _wrapMiniMap({
     required double s,
+    required double mapSize,
     required Color accentColor,
     required Widget infoColumn,
   }) {
-    final mapSize = 64.0 * s;
     final miniMap = Container(
       width: mapSize,
       height: mapSize,
@@ -414,6 +432,7 @@ class FulookWatermarkWidget extends StatelessWidget {
     required int styleIndex,
     required double s,
     required double fs,
+    required double maxBadgeWidth,
     required Color accentColor,
     required List<Shadow> shadows,
     required TextAlign textAlign,
@@ -498,10 +517,24 @@ class FulookWatermarkWidget extends StatelessWidget {
               children: styleIndex == 3
                   ? [
                       if (showProjectBadge) _buildProjectPill(cleanProject, s, fs),
-                      if (showBrand) _buildBrandBadge(cleanBrand, s, fs, shadows),
+                      if (showBrand)
+                        _buildBrandBadge(
+                          cleanBrand,
+                          s,
+                          fs,
+                          maxBadgeWidth,
+                          shadows,
+                        ),
                     ]
                   : [
-                      if (showBrand) _buildBrandBadge(cleanBrand, s, fs, shadows),
+                      if (showBrand)
+                        _buildBrandBadge(
+                          cleanBrand,
+                          s,
+                          fs,
+                          maxBadgeWidth,
+                          shadows,
+                        ),
                       if (showProjectBadge) _buildProjectPill(cleanProject, s, fs),
                     ],
             ),
@@ -622,10 +655,18 @@ class FulookWatermarkWidget extends StatelessWidget {
     String name,
     double s,
     double fs,
+    double maxBadgeWidth,
     List<Shadow> shadows,
   ) {
-    final logoScale = settings.logoSizePercent.clamp(40.0, 300.0) / 100.0;
-    final logoSide = 18.0 * s * logoScale;
+    final rawLogoPercent = settings.logoSizePercent;
+    final logoScale =
+        (rawLogoPercent.isFinite ? rawLogoPercent : 100.0).clamp(40.0, 300.0) /
+            100.0;
+    final rawLogoSide = 18.0 * s * logoScale;
+    final maxLogoSide = name.isEmpty
+        ? maxBadgeWidth
+        : math.max(12.0 * s, maxBadgeWidth - 6.0 * s - 24.0 * fs);
+    final logoSide = math.min(rawLogoSide, maxLogoSide);
     final customBytes = _decodeCustomLogo(settings.customLogoBase64);
     final Widget logoWidget = ClipRRect(
       borderRadius: BorderRadius.circular(4 * s),

@@ -59,6 +59,9 @@ class _FulookAppState extends State<FulookApp> {
     '/offline-hub': (_) => const OfflineHubScreen(),
     '/stamp-studio': (_) => const StampStudioScreen(),
   };
+  static final List<NavigatorObserver> _navigatorObservers = [
+    fulookRouteObserver,
+  ];
 
   late FulookThemeMode _themeMode;
   late ThemeData _themeData;
@@ -104,7 +107,7 @@ class _FulookAppState extends State<FulookApp> {
       darkTheme: _themeData,
       home: const CameraScreen(),
       routes: _routes,
-      navigatorObservers: [fulookRouteObserver],
+      navigatorObservers: _navigatorObservers,
     );
   }
 }
