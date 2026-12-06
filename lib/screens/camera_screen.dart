@@ -1258,38 +1258,6 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  Future<void> _togglePreviewTorch() async {
-    if (_isRecordingVideo) {
-      await _toggleVideoTorch();
-      return;
-    }
-    if (!_hasFlash) {
-      _showMicroToast('Camera trước không có Đèn');
-      return;
-    }
-    HapticFeedback.selectionClick();
-    final nextMode =
-        _currentFlashMode == FlashMode.torch ? FlashMode.off : FlashMode.torch;
-    if (_isDemoMode || _controller == null || !_isCameraInitialized) {
-      setState(() => _currentFlashMode = nextMode);
-      _showMicroToast(
-        nextMode == FlashMode.torch ? 'Đèn pin: Bật' : 'Đèn pin: Tắt',
-      );
-      return;
-    }
-    try {
-      await _controller!.setFlashMode(nextMode);
-      if (mounted) {
-        setState(() => _currentFlashMode = nextMode);
-        _showMicroToast(
-          nextMode == FlashMode.torch ? 'Đèn pin: Bật' : 'Đèn pin: Tắt',
-        );
-      }
-    } catch (e) {
-      debugPrint('Preview torch error: $e');
-    }
-  }
-
   Future<void> _setTimerSeconds(int seconds) async {
     if (_isRecordingVideo) return;
     if (_countdownRemaining > 0) _cancelCountdown();
@@ -1353,15 +1321,6 @@ class _CameraScreenState extends State<CameraScreen>
     } else {
       _showMicroToast('Đèn selfie: Tắt');
     }
-  }
-
-  Future<void> _setAspectRatio(CameraAspectRatio next) async {
-    if (_isRecordingVideo || _isCapturing || _isBurstRunning) return;
-    if (_countdownRemaining > 0) _cancelCountdown();
-    if (SettingsController.instance.settings.aspectRatio == next) return;
-    HapticFeedback.selectionClick();
-    await SettingsController.instance.updateSettings(aspectRatio: next);
-    _showMicroToast('Tỷ lệ: ${next.displayName}');
   }
 
   Future<void> _cycleAspectRatio() async {
@@ -3513,9 +3472,6 @@ class _CameraScreenState extends State<CameraScreen>
     required _CameraGeometry geo,
     required double drawerWidth,
   }) {
-    final isTorchOn = _isRecordingVideo
-        ? _isVideoTorchOn
-        : _currentFlashMode == FlashMode.torch;
     final hasQuickNote =
         (settings.showCustomNote && settings.customNote.trim().isNotEmpty) ||
             (settings.showProject && settings.projectName.trim().isNotEmpty);
@@ -3528,6 +3484,173 @@ class _CameraScreenState extends State<CameraScreen>
         'Quay video · ${SettingsController.instance.clampVideoQuality(settings.videoQuality).displayName}',
       CameraMode.compare => 'Đối chiếu trước / sau',
     };
+    final hPad = drawerWidth < 260 ? 12.0 : 16.0;
+
+    final captureTiles = <Widget>[
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.burst_mode_outlined,
+        label: 'Chụp 3×',
+        active: settings.burstMode,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.burstMode;
+          SettingsController.instance.updateSettings(burstMode: next);
+          _showMicroToast(next ? 'Chụp 3×: Bật' : 'Chụp 3×: Tắt');
+        },
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.touch_app_outlined,
+        label: 'Chạm chụp',
+        active: settings.touchToCapture,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.touchToCapture;
+          SettingsController.instance.updateSettings(touchToCapture: next);
+          _showMicroToast(next ? 'Chạm chụp: Bật' : 'Chạm chụp: Tắt');
+        },
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: _isAeAfLocked ? Icons.lock_rounded : Icons.lock_open_rounded,
+        label: 'Khóa AE/AF',
+        active: _isAeAfLocked,
+        onTap: () => _toggleQuickAeAfLock(
+          geo.vfRect.size,
+          geo.isLandscape,
+          closeQuickTools: false,
+        ),
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.straighten_rounded,
+        label: 'Thước cân',
+        active: settings.showLevel,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.showLevel;
+          SettingsController.instance.updateSettings(showLevel: next);
+          _showMicroToast(next ? 'Thước cân: Bật' : 'Thước cân: Tắt');
+        },
+      ),
+      if (_isFrontCameraActive)
+        _drawerGridTile(
+          colors: colors,
+          icon: Icons.wb_incandescent_outlined,
+          label: 'Đèn selfie',
+          active: _selfieFillLight,
+          onTap: _toggleSelfieFillLight,
+        ),
+    ];
+
+    final fieldTiles = <Widget>[
+      _drawerGridTile(
+        colors: colors,
+        icon: settings.showWatermark
+            ? Icons.location_on_outlined
+            : Icons.location_off_outlined,
+        label: 'Tem ảnh',
+        active: settings.showWatermark,
+        onTap: _toggleWatermark,
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.my_location_rounded,
+        label: 'Tọa độ',
+        active: settings.showCoordinates,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.showCoordinates;
+          SettingsController.instance.updateSettings(showCoordinates: next);
+          _showMicroToast(next ? 'Tọa độ: Bật' : 'Tọa độ: Tắt');
+        },
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.explore_outlined,
+        label: 'La bàn nổi',
+        active: settings.showCompassHud,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.showCompassHud;
+          SettingsController.instance.updateSettings(showCompassHud: next);
+          _showMicroToast(next ? 'La bàn nổi: Bật' : 'La bàn nổi: Tắt');
+        },
+      ),
+      if (settings.showCompassHud)
+        _drawerGridTile(
+          colors: colors,
+          icon: settings.compassHudBackground
+              ? Icons.layers_rounded
+              : Icons.layers_clear_outlined,
+          label: 'Nền la bàn',
+          active: settings.compassHudBackground,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            final next = !settings.compassHudBackground;
+            SettingsController.instance.updateSettings(
+              compassHudBackground: next,
+            );
+            _showMicroToast(
+              next ? 'Nền la bàn: Có nền' : 'Nền la bàn: Không nền',
+            );
+          },
+        ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.format_list_numbered_rounded,
+        label: 'Đếm #001',
+        active: settings.showCounter,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.showCounter;
+          SettingsController.instance.updateSettings(showCounter: next);
+          _showMicroToast(next ? 'Đếm #001: Bật' : 'Đếm #001: Tắt');
+        },
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.straighten_outlined,
+        label: 'Đo mốc 0m',
+        active: settings.showAnchorDistance,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.showAnchorDistance;
+          SettingsController.instance.updateSettings(showAnchorDistance: next);
+          _showMicroToast(next ? 'Đo mốc 0m: Bật' : 'Đo mốc 0m: Tắt');
+        },
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.pin_drop_outlined,
+        label: 'Đặt mốc 0m',
+        active: LocationService.instance.hasDistanceAnchor,
+        onTap: _handleSetDistanceAnchor,
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.edit_note_rounded,
+        label: 'Ghi chú / Dự án',
+        active: hasQuickNote,
+        onTap: () {
+          _closeQuickTools();
+          _openQuickSurveyNoteSheet();
+        },
+      ),
+      _drawerGridTile(
+        colors: colors,
+        icon: hasSavedPlaceActive
+            ? Icons.bookmark_rounded
+            : Icons.bookmark_border_rounded,
+        label: 'Địa điểm',
+        active: hasSavedPlaceActive,
+        onTap: () {
+          _closeQuickTools();
+          _openSavedPlacesQuickPicker();
+        },
+      ),
+    ];
 
     return GestureDetector(
       key: const ValueKey('left_push_drawer'),
@@ -3551,13 +3674,13 @@ class _CameraScreenState extends State<CameraScreen>
           child: Padding(
             padding: EdgeInsets.only(
               top: math.max(10.0, geo.safeTop + 6.0),
-              bottom: math.max(10.0, geo.safeBottom + 6.0),
+              bottom: math.max(12.0, geo.safeBottom + 8.0),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 10, 10),
+                  padding: EdgeInsets.fromLTRB(hPad, 4, 12, 10),
                   child: Row(
                     children: [
                       Expanded(
@@ -3616,452 +3739,114 @@ class _CameraScreenState extends State<CameraScreen>
                 Divider(height: 1, thickness: 0.8, color: colors.hairline),
                 Expanded(
                   child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(
-                      drawerWidth < 260 ? 12 : 16,
-                      12,
-                      drawerWidth < 260 ? 12 : 16,
-                      14,
-                    ),
+                    padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _drawerSectionHeader(colors, 'CHỤP & QUAY'),
+                        _drawerSectionHeader(colors, 'CHỤP & KHUNG HÌNH'),
                         const SizedBox(height: 10),
-                        _drawerRow(
+                        _drawerSegmentedControl(
                           colors: colors,
                           label: 'Hẹn giờ',
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (final s in const [0, 3, 5, 10])
-                                _drawerChip(
-                                  colors: colors,
-                                  label: s == 0 ? 'Tắt' : '${s}s',
-                                  active: settings.timerSeconds == s,
-                                  onTap: () => _setTimerSeconds(s),
-                                ),
-                            ],
-                          ),
+                          items: [
+                            for (final s in const [0, 3, 5, 10])
+                              _DrawerSegItem(
+                                label: s == 0 ? 'Tắt' : '${s}s',
+                                active: settings.timerSeconds == s,
+                                onTap: () => _setTimerSeconds(s),
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 10),
-                        _drawerRow(
+                        _drawerSegmentedControl(
                           colors: colors,
                           label: 'Tự động',
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (final s in const [0, 3, 5, 10])
-                                _drawerChip(
-                                  colors: colors,
-                                  label: s == 0 ? 'Tắt' : '${s}s',
-                                  active: settings.intervalSeconds == s,
-                                  onTap: () => _setIntervalSeconds(s),
-                                ),
-                            ],
-                          ),
+                          items: [
+                            for (final s in const [0, 3, 5, 10])
+                              _DrawerSegItem(
+                                label: s == 0 ? 'Tắt' : '${s}s',
+                                active: settings.intervalSeconds == s,
+                                onTap: () => _setIntervalSeconds(s),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        _drawerSegmentedControl(
+                          colors: colors,
+                          label: 'Lưới',
+                          items: [
+                            for (final g in GridOverlayType.values)
+                              _DrawerSegItem(
+                                label: g.displayName,
+                                active: settings.gridType == g,
+                                onTap: () => _setGridType(g),
+                              ),
+                          ],
                         ),
                         if (_cameraMode == CameraMode.video) ...[
                           const SizedBox(height: 10),
-                          _drawerRow(
+                          _drawerSegmentedControl(
                             colors: colors,
                             label: 'Chất lượng Video',
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (final preset in VideoQualityPreset.values)
-                                  _drawerChip(
-                                    colors: colors,
-                                    label: preset.displayName,
-                                    active: settings.videoQuality == preset &&
-                                        SettingsController.instance
-                                            .isVideoQualitySupported(preset),
-                                    enabled: SettingsController.instance
-                                        .isVideoQualitySupported(preset),
-                                    onTap: () => _setVideoQuality(preset),
-                                  ),
-                              ],
-                            ),
+                            items: [
+                              for (final preset in VideoQualityPreset.values)
+                                _DrawerSegItem(
+                                  label: preset.displayName,
+                                  active: settings.videoQuality == preset &&
+                                      SettingsController.instance
+                                          .isVideoQualitySupported(preset),
+                                  enabled: SettingsController.instance
+                                      .isVideoQualitySupported(preset),
+                                  onTap: () => _setVideoQuality(preset),
+                                ),
+                            ],
                           ),
                         ],
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.burst_mode_outlined,
-                              label: 'Chụp 3×',
-                              active: settings.burstMode,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                final next = !settings.burstMode;
-                                SettingsController.instance.updateSettings(
-                                  burstMode: next,
-                                );
-                                _showMicroToast(
-                                  next ? 'Chụp 3×: Bật' : 'Chụp 3×: Tắt',
-                                );
-                              },
-                            ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.touch_app_outlined,
-                              label: 'Chạm chụp',
-                              active: settings.touchToCapture,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                final next = !settings.touchToCapture;
-                                SettingsController.instance.updateSettings(
-                                  touchToCapture: next,
-                                );
-                                _showMicroToast(
-                                  next ? 'Chạm chụp: Bật' : 'Chạm chụp: Tắt',
-                                );
-                              },
-                            ),
-                          ],
-                        ),
+                        const SizedBox(height: 12),
+                        _drawerTileGrid(captureTiles),
                         Divider(
-                          height: 22,
-                          thickness: 0.8,
-                          color: colors.hairline,
-                        ),
-                        _drawerSectionHeader(colors, 'KHUNG HÌNH & ÁNH SÁNG'),
-                        const SizedBox(height: 10),
-                        _drawerRow(
-                          colors: colors,
-                          label: 'Tỷ lệ',
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (final r in CameraAspectRatio.values)
-                                _drawerChip(
-                                  colors: colors,
-                                  label: r == CameraAspectRatio.ratioFull
-                                      ? 'Full'
-                                      : r.displayName,
-                                  active: settings.aspectRatio == r,
-                                  onTap: () => _setAspectRatio(r),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        _drawerRow(
-                          colors: colors,
-                          label: 'Lưới',
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (final g in GridOverlayType.values)
-                                _drawerChip(
-                                  colors: colors,
-                                  icon: g == GridOverlayType.thirds
-                                      ? Icons.grid_3x3_rounded
-                                      : (g == GridOverlayType.crosshair
-                                          ? Icons.center_focus_weak_rounded
-                                          : null),
-                                  label: g.displayName,
-                                  active: settings.gridType == g,
-                                  onTap: () => _setGridType(g),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        _drawerRow(
-                          colors: colors,
-                          label: 'Bộ lọc',
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (final preset in CameraFilterPreset.values)
-                                _drawerChip(
-                                  colors: colors,
-                                  label: preset.displayName,
-                                  active: settings.colorFilter == preset,
-                                  onTap: () => _setColorFilter(preset),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            _drawerChip(
-                              colors: colors,
-                              icon: _isAeAfLocked
-                                  ? Icons.lock_rounded
-                                  : Icons.lock_open_rounded,
-                              label: 'Khóa AE/AF',
-                              active: _isAeAfLocked,
-                              onTap: () => _toggleQuickAeAfLock(
-                                geo.vfRect.size,
-                                geo.isLandscape,
-                                closeQuickTools: false,
-                              ),
-                            ),
-                            if (_hasFlash)
-                              _drawerChip(
-                                colors: colors,
-                                icon: isTorchOn
-                                    ? Icons.flashlight_on_rounded
-                                    : Icons.flashlight_off_rounded,
-                                label: 'Đèn pin',
-                                active: isTorchOn,
-                                onTap: _togglePreviewTorch,
-                              ),
-                            if (_isFrontCameraActive)
-                              _drawerChip(
-                                colors: colors,
-                                icon: Icons.wb_incandescent_outlined,
-                                label: 'Đèn selfie',
-                                active: _selfieFillLight,
-                                onTap: _toggleSelfieFillLight,
-                              ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.straighten_rounded,
-                              label: 'Thước cân',
-                              active: settings.showLevel,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                final next = !settings.showLevel;
-                                SettingsController.instance.updateSettings(
-                                  showLevel: next,
-                                );
-                                _showMicroToast(
-                                  next ? 'Thước cân: Bật' : 'Thước cân: Tắt',
-                                );
-                              },
-                            ),
-                          ],
-                        ),
-                        Divider(
-                          height: 22,
+                          height: 24,
                           thickness: 0.8,
                           color: colors.hairline,
                         ),
                         _drawerSectionHeader(colors, 'TEM & THỰC ĐỊA'),
                         const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            _drawerChip(
-                              colors: colors,
-                              icon: settings.showWatermark
-                                  ? Icons.location_on_outlined
-                                  : Icons.location_off_outlined,
-                              label: 'Tem ảnh',
-                              active: settings.showWatermark,
-                              onTap: _toggleWatermark,
-                            ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.my_location_rounded,
-                              label: 'Tọa độ',
-                              active: settings.showCoordinates,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                final next = !settings.showCoordinates;
-                                SettingsController.instance.updateSettings(
-                                  showCoordinates: next,
-                                );
-                                _showMicroToast(
-                                  next ? 'Tọa độ: Bật' : 'Tọa độ: Tắt',
-                                );
-                              },
-                            ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.explore_outlined,
-                              label: 'La bàn nổi',
-                              active: settings.showCompassHud,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                final next = !settings.showCompassHud;
-                                SettingsController.instance.updateSettings(
-                                  showCompassHud: next,
-                                );
-                                _showMicroToast(
-                                  next
-                                      ? 'La bàn nổi: Bật'
-                                      : 'La bàn nổi: Tắt',
-                                );
-                              },
-                            ),
-                            if (settings.showCompassHud)
-                              _drawerChip(
-                                colors: colors,
-                                icon: settings.compassHudBackground
-                                    ? Icons.layers_rounded
-                                    : Icons.layers_clear_outlined,
-                                label: 'Nền la bàn',
-                                active: settings.compassHudBackground,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  final next = !settings.compassHudBackground;
-                                  SettingsController.instance.updateSettings(
-                                    compassHudBackground: next,
-                                  );
-                                  _showMicroToast(
-                                    next
-                                        ? 'Nền la bàn: Có nền'
-                                        : 'Nền la bàn: Không nền',
-                                  );
-                                },
-                              ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.format_list_numbered_rounded,
-                              label: 'Đếm #001',
-                              active: settings.showCounter,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                final next = !settings.showCounter;
-                                SettingsController.instance.updateSettings(
-                                  showCounter: next,
-                                );
-                                _showMicroToast(
-                                  next ? 'Đếm #001: Bật' : 'Đếm #001: Tắt',
-                                );
-                              },
-                            ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.straighten_outlined,
-                              label: 'Đo mốc 0m',
-                              active: settings.showAnchorDistance,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                final next = !settings.showAnchorDistance;
-                                SettingsController.instance.updateSettings(
-                                  showAnchorDistance: next,
-                                );
-                                _showMicroToast(
-                                  next
-                                      ? 'Đo mốc 0m: Bật'
-                                      : 'Đo mốc 0m: Tắt',
-                                );
-                              },
-                            ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.pin_drop_outlined,
-                              label: 'Đặt mốc 0m',
-                              active: LocationService.instance.hasDistanceAnchor,
-                              onTap: _handleSetDistanceAnchor,
-                            ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: Icons.edit_note_rounded,
-                              label: 'Ghi chú / Dự án',
-                              active: hasQuickNote,
-                              onTap: () {
-                                _closeQuickTools();
-                                _openQuickSurveyNoteSheet();
-                              },
-                            ),
-                            _drawerChip(
-                              colors: colors,
-                              icon: hasSavedPlaceActive
-                                  ? Icons.bookmark_rounded
-                                  : Icons.bookmark_border_rounded,
-                              label: 'Địa điểm',
-                              active: hasSavedPlaceActive,
-                              onTap: () {
-                                _closeQuickTools();
-                                _openSavedPlacesQuickPicker();
-                              },
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        _buildQuickScaleControl(colors, settings),
+                        _drawerTileGrid(fieldTiles),
                         const SizedBox(height: 14),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: GestureDetector(
-                                onTap: () {
-                                  _closeQuickTools();
-                                  _openStampStudio();
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 9,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.bgControl,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: colors.hairline,
-                                      width: 1.0,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'Sửa mẫu tem →',
-                                    textAlign: TextAlign.center,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: colors.ink,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: GestureDetector(
-                                onTap: () {
-                                  _closeQuickTools();
-                                  _openSettings();
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 9,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.bgControl,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: colors.hairline,
-                                      width: 1.0,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'Cài đặt →',
-                                    textAlign: TextAlign.center,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: colors.ink,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                        _buildQuickScaleControl(colors, settings),
                       ],
                     ),
+                  ),
+                ),
+                Divider(height: 1, thickness: 0.8, color: colors.hairline),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 0),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _drawerFooterButton(
+                          colors: colors,
+                          icon: Icons.style_outlined,
+                          label: 'Sửa mẫu tem',
+                          onTap: () {
+                            _closeQuickTools();
+                            _openStampStudio();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _drawerFooterButton(
+                          colors: colors,
+                          icon: Icons.tune_rounded,
+                          label: 'Cài đặt',
+                          onTap: () {
+                            _closeQuickTools();
+                            _openSettings();
+                          },
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -4197,20 +3982,6 @@ class _CameraScreenState extends State<CameraScreen>
             ),
           ],
         ),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final preset in const [75, 100, 130, 160])
-              _drawerChip(
-                colors: colors,
-                label: '$preset%',
-                active: (scalePct - preset).abs() <= 2,
-                onTap: () => applyScale(preset.toDouble()),
-              ),
-          ],
-        ),
       ],
     );
   }
@@ -4320,10 +4091,10 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  Widget _drawerRow({
+  Widget _drawerSegmentedControl({
     required FulookColors colors,
     required String label,
-    required Widget child,
+    required List<_DrawerSegItem> items,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -4338,58 +4109,164 @@ class _CameraScreenState extends State<CameraScreen>
           ),
         ),
         const SizedBox(height: 6),
-        child,
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: colors.bgControl,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: colors.hairline, width: 0.8),
+          ),
+          child: Row(
+            children: [
+              for (final item in items)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: item.onTap,
+                    child: Opacity(
+                      opacity: item.enabled ? 1.0 : 0.36,
+                      child: AnimatedContainer(
+                        duration: _snapDur,
+                        curve: _snapCurve,
+                        padding: const EdgeInsets.symmetric(vertical: 6.5),
+                        decoration: BoxDecoration(
+                          color: (item.active && item.enabled)
+                              ? colors.skyDeep
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(8.5),
+                        ),
+                        child: Text(
+                          item.label,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: (item.active && item.enabled)
+                                ? colors.onAccent
+                                : colors.ink,
+                            fontSize: 11.5,
+                            fontWeight: (item.active && item.enabled)
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }
 
-  Widget _drawerChip({
+  Widget _drawerTileGrid(List<Widget> tiles) {
+    final rows = <Widget>[];
+    for (int i = 0; i < tiles.length; i += 2) {
+      final hasSecond = i + 1 < tiles.length;
+      rows.add(
+        Row(
+          children: [
+            Expanded(child: tiles[i]),
+            const SizedBox(width: 8),
+            Expanded(
+              child: hasSecond ? tiles[i + 1] : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      );
+      if (i + 2 < tiles.length) {
+        rows.add(const SizedBox(height: 8));
+      }
+    }
+    return Column(mainAxisSize: MainAxisSize.min, children: rows);
+  }
+
+  Widget _drawerGridTile({
     required FulookColors colors,
-    IconData? icon,
+    required IconData icon,
     required String label,
     required bool active,
-    bool enabled = true,
     required VoidCallback onTap,
   }) {
-    final bool isActive = active && enabled;
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Opacity(
-        opacity: enabled ? 1.0 : 0.36,
-        child: AnimatedContainer(
-          duration: _snapDur,
-          curve: _snapCurve,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: isActive ? colors.skyDeep : colors.bgControl,
-            borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: _snapDur,
+        curve: _snapCurve,
+        height: 38,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: active ? colors.skyDeep : colors.bgControl,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: active ? Colors.transparent : colors.hairline,
+            width: 0.8,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...[
-                Icon(
-                  icon,
-                  size: 14,
-                  color: isActive ? colors.onAccent : colors.ink2,
-                ),
-                const SizedBox(width: 5),
-              ],
-              Flexible(
-                fit: FlexFit.loose,
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: isActive ? colors.onAccent : colors.ink,
-                    fontSize: 11.5,
-                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
-                  ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: active ? colors.onAccent : colors.ink2,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? colors.onAccent : colors.ink,
+                  fontSize: 11.5,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w600,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _drawerFooterButton({
+    required FulookColors colors,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: colors.bgControl,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: colors.hairline, width: 0.9),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 15, color: colors.ink2),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: colors.ink,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -9155,4 +9032,18 @@ class _FilterSampleThumbPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _FilterSampleThumbPainter old) => false;
+}
+
+class _DrawerSegItem {
+  final String label;
+  final bool active;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  const _DrawerSegItem({
+    required this.label,
+    required this.active,
+    this.enabled = true,
+    required this.onTap,
+  });
 }
