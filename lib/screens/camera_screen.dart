@@ -3167,57 +3167,6 @@ class _CameraScreenState extends State<CameraScreen>
                             ),
                     ),
                   ),
-
-                  // Layer 4.5: Bottom zoom-row right-side quick actions bar
-                  if (_isBottomQuickMenuOpen)
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _closeBottomQuickMenu,
-                        child: const SizedBox.expand(),
-                      ),
-                    ),
-                  if (!geo.isLandscape)
-                    Positioned(
-                      bottom: geo.bottomDeckTotalH + 8.0,
-                      left: 12.0,
-                      right: 12.0,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 200),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (child, anim) => FadeTransition(
-                          opacity: anim,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0, 0.10),
-                              end: Offset.zero,
-                            ).animate(anim),
-                            child: ScaleTransition(
-                              scale: Tween<double>(begin: 0.94, end: 1.0)
-                                  .animate(anim),
-                              alignment: Alignment.bottomRight,
-                              child: child,
-                            ),
-                          ),
-                        ),
-                        child: (_isBottomQuickMenuOpen &&
-                                !_isRecordingVideo &&
-                                !_isQuickToolsOpen &&
-                                !_isZoomDialExpanded)
-                            ? KeyedSubtree(
-                                key: const ValueKey('bottom_quick_actions_bar'),
-                                child: _buildBottomQuickActionsBar(
-                                  colors,
-                                  settings,
-                                  geo,
-                                ),
-                              )
-                            : const SizedBox.shrink(
-                                key: ValueKey('bottom_quick_actions_empty'),
-                              ),
-                      ),
-                    ),
                 ],
               );
 
@@ -6464,6 +6413,7 @@ class _CameraScreenState extends State<CameraScreen>
                 height: geo.zoomRowH,
                 overlayT: overlayT,
                 quickButtonRightPad: geo.screenW < 340 ? 20.0 : 32.0,
+                geo: geo,
               ),
               SizedBox(
                 height: geo.shutterRowH,
@@ -6528,6 +6478,7 @@ class _CameraScreenState extends State<CameraScreen>
     required double height,
     double overlayT = 0.0,
     double? quickButtonRightPad,
+    _CameraGeometry? geo,
   }) {
     final hideCompact =
         _isZoomDialExpanded && _canZoom && !_isQuickToolsOpen;
@@ -6538,39 +6489,60 @@ class _CameraScreenState extends State<CameraScreen>
       t,
     )!;
     final showQuickBtn = quickButtonRightPad != null && !_isRecordingVideo;
+    final showInlineQuickMenu =
+        showQuickBtn && _isBottomQuickMenuOpen && geo != null;
 
     return SizedBox(
       height: height,
       width: double.infinity,
       child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 200),
+        duration: const Duration(milliseconds: 220),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
         transitionBuilder: (child, anim) => FadeTransition(
           opacity: anim,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.94, end: 1.0).animate(anim),
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.10, 0),
+              end: Offset.zero,
+            ).animate(anim),
             child: child,
           ),
         ),
         child: hideCompact
             ? const SizedBox.shrink(key: ValueKey('compact_zoom_stops_empty'))
             : Stack(
-                key: const ValueKey('compact_zoom_stops'),
+                key: ValueKey(
+                  showInlineQuickMenu
+                      ? 'compact_zoom_quick_menu'
+                      : 'compact_zoom_stops',
+                ),
                 alignment: Alignment.center,
                 children: [
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onHorizontalDragStart: _handleZoomDialDragStart,
-                    onHorizontalDragUpdate: _handleZoomDialDragUpdate,
-                    onHorizontalDragEnd: _handleZoomDialDragEnd,
-                    onHorizontalDragCancel: _handleZoomDialDragCancel,
-                    child: _buildCompactZoomStops(
-                      colors,
-                      iconTurns,
-                      overlayT: overlayT,
+                  if (showInlineQuickMenu)
+                    Positioned.fill(
+                      left: quickButtonRightPad - 4.0,
+                      right: quickButtonRightPad + 36.0,
+                      child: _buildInlineQuickActionsStrip(
+                        colors,
+                        SettingsController.instance.settings,
+                        geo,
+                        overlayT: overlayT,
+                      ),
+                    )
+                  else
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onHorizontalDragStart: _handleZoomDialDragStart,
+                      onHorizontalDragUpdate: _handleZoomDialDragUpdate,
+                      onHorizontalDragEnd: _handleZoomDialDragEnd,
+                      onHorizontalDragCancel: _handleZoomDialDragCancel,
+                      child: _buildCompactZoomStops(
+                        colors,
+                        iconTurns,
+                        overlayT: overlayT,
+                      ),
                     ),
-                  ),
                   if (showQuickBtn)
                     Positioned(
                       right: quickButtonRightPad,
@@ -6582,32 +6554,33 @@ class _CameraScreenState extends State<CameraScreen>
                             behavior: HitTestBehavior.opaque,
                             onTap: _toggleBottomQuickMenu,
                             child: Semantics(
-                            button: true,
-                            toggled: _isBottomQuickMenuOpen,
-                            label: 'Chức năng nhanh',
-                            child: SizedBox(
-                              key: const ValueKey('zoom_row_quick_btn'),
-                              width: 34,
-                              height: 32,
-                              child: AnimatedRotation(
-                                turns: _isBottomQuickMenuOpen ? 0.5 : 0.0,
-                                duration: _snapDur,
-                                curve: _snapCurve,
-                                child: Icon(
-                                  Icons.keyboard_arrow_up_rounded,
-                                  size: 22,
-                                  color: _isBottomQuickMenuOpen
-                                      ? btnColor
-                                      : btnColor.withValues(alpha: 0.85),
-                                  shadows: t > 0.3
-                                      ? const [
-                                          Shadow(
-                                            color: Color(0x88000000),
-                                            blurRadius: 6,
-                                            offset: Offset(0, 1),
-                                          ),
-                                        ]
-                                      : null,
+                              button: true,
+                              toggled: _isBottomQuickMenuOpen,
+                              label: 'Chức năng nhanh',
+                              child: SizedBox(
+                                key: const ValueKey('zoom_row_quick_btn'),
+                                width: 34,
+                                height: 32,
+                                child: AnimatedRotation(
+                                  turns: _isBottomQuickMenuOpen ? 0.5 : 0.0,
+                                  duration: _snapDur,
+                                  curve: _snapCurve,
+                                  child: Icon(
+                                    Icons.chevron_left_rounded,
+                                    size: 22,
+                                    color: _isBottomQuickMenuOpen
+                                        ? btnColor
+                                        : btnColor.withValues(alpha: 0.85),
+                                    shadows: t > 0.3
+                                        ? const [
+                                            Shadow(
+                                              color: Color(0x88000000),
+                                              blurRadius: 6,
+                                              offset: Offset(0, 1),
+                                            ),
+                                          ]
+                                        : null,
+                                  ),
                                 ),
                               ),
                             ),
@@ -6615,21 +6588,42 @@ class _CameraScreenState extends State<CameraScreen>
                         ),
                       ),
                     ),
-                  ),
                 ],
               ),
       ),
     );
   }
 
-  Widget _buildBottomQuickActionsBar(
+  Widget _buildInlineQuickActionsStrip(
     FulookColors colors,
     SettingsModel settings,
-    _CameraGeometry geo,
-  ) {
+    _CameraGeometry geo, {
+    double overlayT = 0.0,
+  }) {
+    final t = overlayT.clamp(0.0, 1.0);
+    final activeInk = Color.lerp(
+      colors.isDark ? Colors.white : colors.ink,
+      Colors.white,
+      t,
+    )!;
+    final inactiveInk = Color.lerp(
+      colors.ink2.withValues(alpha: 0.68),
+      Colors.white.withValues(alpha: 0.56),
+      t,
+    )!;
+    final List<Shadow>? iconShadows = t > 0.3
+        ? const [
+            Shadow(
+              color: Color(0x88000000),
+              blurRadius: 6,
+              offset: Offset(0, 1),
+            ),
+          ]
+        : null;
+
     Widget quickItem({
       required IconData icon,
-      required String label,
+      required String tooltip,
       required bool active,
       required VoidCallback onTap,
     }) {
@@ -6637,33 +6631,36 @@ class _CameraScreenState extends State<CameraScreen>
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: active
-                  ? Colors.white
-                  : Colors.white.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  icon,
-                  size: 16,
-                  color: active ? const Color(0xFF0B1120) : Colors.white,
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  label,
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: active ? const Color(0xFF0B1120) : Colors.white,
-                    fontSize: 10,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+          child: Semantics(
+            button: true,
+            toggled: active,
+            label: tooltip,
+            child: SizedBox(
+              width: 36,
+              height: 32,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Icon(
+                    icon,
+                    size: 19,
+                    color: active ? activeInk : inactiveInk,
+                    shadows: iconShadows,
                   ),
-                ),
-              ],
+                  if (active)
+                    Positioned(
+                      bottom: 1.5,
+                      child: Container(
+                        width: 3.5,
+                        height: 3.5,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: activeInk,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -6682,105 +6679,83 @@ class _CameraScreenState extends State<CameraScreen>
       _ => 0,
     };
 
-    return Center(
-      child: Container(
+    return Align(
+      alignment: Alignment.centerRight,
+      child: SingleChildScrollView(
         key: const ValueKey('bottom_quick_menu_panel'),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: const Color(0xD90B1120),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.16),
-            width: 0.9,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.42),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
+        scrollDirection: Axis.horizontal,
+        reverse: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            quickItem(
+              icon: _isAeAfLocked ? Icons.lock_rounded : Icons.lock_open_rounded,
+              tooltip: 'Khóa nét & sáng',
+              active: _isAeAfLocked,
+              onTap: () => _toggleQuickAeAfLock(
+                geo.vfRect.size,
+                geo.isLandscape,
+                closeQuickTools: false,
+              ),
+            ),
+            quickItem(
+              icon: settings.gridType == GridOverlayType.crosshair
+                  ? Icons.center_focus_weak_rounded
+                  : (settings.gridType == GridOverlayType.thirds
+                      ? Icons.grid_3x3_rounded
+                      : Icons.grid_off_rounded),
+              tooltip: 'Lưới căn khung',
+              active: settings.gridType != GridOverlayType.none,
+              onTap: () => _setGridType(nextGrid),
+            ),
+            quickItem(
+              icon: settings.timerSeconds > 0
+                  ? Icons.timer_rounded
+                  : Icons.timer_off_outlined,
+              tooltip: 'Hẹn giờ chụp',
+              active: settings.timerSeconds > 0,
+              onTap: () => _setTimerSeconds(nextTimer),
+            ),
+            quickItem(
+              icon: settings.showWatermark
+                  ? Icons.location_on_rounded
+                  : Icons.location_off_outlined,
+              tooltip: 'Tem GPS',
+              active: settings.showWatermark,
+              onTap: _toggleWatermark,
+            ),
+            quickItem(
+              icon: Icons.explore_outlined,
+              tooltip: 'La bàn nổi',
+              active: settings.showCompassHud,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                final next = !settings.showCompassHud;
+                SettingsController.instance.updateSettings(
+                  showCompassHud: next,
+                );
+                _showMicroToast(next ? 'La bàn nổi: Bật' : 'La bàn nổi: Tắt');
+              },
+            ),
+            quickItem(
+              icon: Icons.style_outlined,
+              tooltip: 'Mẫu tem & Logo',
+              active: false,
+              onTap: () {
+                _closeBottomQuickMenu();
+                _openStampStudio(initialTab: 2);
+              },
+            ),
+            quickItem(
+              icon: Icons.satellite_alt_rounded,
+              tooltip: 'Thực địa & GNSS',
+              active: false,
+              onTap: () {
+                _closeBottomQuickMenu();
+                _openOfflineHub();
+              },
             ),
           ],
-        ),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              quickItem(
-                icon: _isAeAfLocked ? Icons.lock_rounded : Icons.lock_open_rounded,
-                label: 'Khóa nét',
-                active: _isAeAfLocked,
-                onTap: () => _toggleQuickAeAfLock(
-                  geo.vfRect.size,
-                  geo.isLandscape,
-                  closeQuickTools: false,
-                ),
-              ),
-              const SizedBox(width: 6),
-              quickItem(
-                icon: settings.gridType == GridOverlayType.crosshair
-                    ? Icons.center_focus_weak_rounded
-                    : Icons.grid_3x3_rounded,
-                label: settings.gridType == GridOverlayType.none
-                    ? 'Lưới'
-                    : settings.gridType.displayName,
-                active: settings.gridType != GridOverlayType.none,
-                onTap: () => _setGridType(nextGrid),
-              ),
-              const SizedBox(width: 6),
-              quickItem(
-                icon: Icons.timer_outlined,
-                label: settings.timerSeconds == 0
-                    ? 'Hẹn giờ'
-                    : '${settings.timerSeconds}s',
-                active: settings.timerSeconds > 0,
-                onTap: () => _setTimerSeconds(nextTimer),
-              ),
-              const SizedBox(width: 6),
-              quickItem(
-                icon: settings.showWatermark
-                    ? Icons.location_on_outlined
-                    : Icons.location_off_outlined,
-                label: 'Tem GPS',
-                active: settings.showWatermark,
-                onTap: _toggleWatermark,
-              ),
-              const SizedBox(width: 6),
-              quickItem(
-                icon: Icons.explore_outlined,
-                label: 'La bàn',
-                active: settings.showCompassHud,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  final next = !settings.showCompassHud;
-                  SettingsController.instance.updateSettings(
-                    showCompassHud: next,
-                  );
-                  _showMicroToast(next ? 'La bàn nổi: Bật' : 'La bàn nổi: Tắt');
-                },
-              ),
-              const SizedBox(width: 6),
-              quickItem(
-                icon: Icons.style_outlined,
-                label: 'Mẫu tem',
-                active: false,
-                onTap: () {
-                  _closeBottomQuickMenu();
-                  _openStampStudio(initialTab: 2);
-                },
-              ),
-              const SizedBox(width: 6),
-              quickItem(
-                icon: Icons.satellite_alt_rounded,
-                label: 'Thực địa',
-                active: false,
-                onTap: () {
-                  _closeBottomQuickMenu();
-                  _openOfflineHub();
-                },
-              ),
-            ],
-          ),
         ),
       ),
     );
