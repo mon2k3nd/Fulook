@@ -243,8 +243,14 @@ class WatermarkService {
     }
     final rawFile = File(imagePath);
 
-    // Fast-path when watermark is OFF, no mirror, no color filter, and full aspect ratio is already JPEG
+    final hasCompassBurn =
+        settings.showCompassHud &&
+        compassHeading != null &&
+        compassHeading.isFinite;
+
+    // Fast-path when watermark & compass HUD are OFF, no mirror, no color filter, and full aspect ratio is already JPEG
     if (!settings.showWatermark &&
+        !hasCompassBurn &&
         !mirrorPhoto &&
         settings.colorFilter.colorMatrix == null &&
         settings.aspectRatio == CameraAspectRatio.ratioFull) {
@@ -365,8 +371,14 @@ class WatermarkService {
     int? photoNumber,
     bool mirrorPhoto = false,
   }) async {
-    // Fast-path when watermark is OFF, no mirror, no color filter, ratioFull is selected, and input is JPEG
+    final hasCompassBurn =
+        settings.showCompassHud &&
+        compassHeading != null &&
+        compassHeading.isFinite;
+
+    // Fast-path when watermark & compass HUD are OFF, no mirror, no color filter, ratioFull is selected, and input is JPEG
     if (!settings.showWatermark &&
+        !hasCompassBurn &&
         !mirrorPhoto &&
         settings.colorFilter.colorMatrix == null &&
         settings.aspectRatio == CameraAspectRatio.ratioFull &&
@@ -498,8 +510,14 @@ class WatermarkService {
 
       final filterMatrix = settings.colorFilter.colorMatrix;
 
-      // Fast-path: watermark OFF, no aspect-ratio crop needed, no mirror, no color filter, already JPEG
+      final hasCompassBurn =
+          settings.showCompassHud &&
+          compassHeading != null &&
+          compassHeading.isFinite;
+
+      // Fast-path: watermark & compass HUD OFF, no aspect-ratio crop needed, no mirror, no color filter, already JPEG
       if (!settings.showWatermark &&
+          !hasCompassBurn &&
           !needsCrop &&
           !mirrorPhoto &&
           filterMatrix == null &&
@@ -538,7 +556,7 @@ class WatermarkService {
         );
       }
 
-      if (settings.showWatermark) {
+      if (settings.showWatermark || hasCompassBurn) {
         final minDim = math.min(outW.toDouble(), outH.toDouble());
         final frameScale =
             (minDim / FulookWatermarkFormatter.referenceShortEdge)
@@ -547,56 +565,70 @@ class WatermarkService {
         final margin = (minDim * FulookWatermarkFormatter.marginFraction)
             .clamp(8.0, minDim * 0.25)
             .toDouble();
-        final availableTextWidth = math.max(1.0, outW - margin * 2);
-        final maxTextWidth = math
-            .min(
-              availableTextWidth,
-              minDim * FulookWatermarkFormatter.maxWidthFraction,
-            )
-            .toDouble();
 
-        prepared = await _prepareWatermark(
-          settings: settings,
-          scale: frameScale,
-          maxTextWidth: maxTextWidth,
-          position: position,
-          address: address,
-          compassHeading: compassHeading,
-          timestamp: timestamp,
-          gnss: gnss,
-          env: env,
-          shortHash: shortHash,
-          photoNumber: photoNumber,
-        );
+        if (settings.showWatermark) {
+          final availableTextWidth = math.max(1.0, outW - margin * 2);
+          final maxTextWidth = math
+              .min(
+                availableTextWidth,
+                minDim * FulookWatermarkFormatter.maxWidthFraction,
+              )
+              .toDouble();
 
-        if (!prepared.isEmpty) {
-          final double startX;
-          final double startY;
-          switch (settings.watermarkPosition) {
-            case WatermarkPosition.topLeft:
-              startX = margin;
-              startY = margin;
-              break;
-            case WatermarkPosition.topRight:
-              startX = outW - margin - prepared.totalWidth;
-              startY = margin;
-              break;
-            case WatermarkPosition.bottomRight:
-              startX = outW - margin - prepared.totalWidth;
-              startY = outH - margin - prepared.totalHeight;
-              break;
-            case WatermarkPosition.bottomLeft:
-              startX = margin;
-              startY = outH - margin - prepared.totalHeight;
-              break;
+          prepared = await _prepareWatermark(
+            settings: settings,
+            scale: frameScale,
+            maxTextWidth: maxTextWidth,
+            position: position,
+            address: address,
+            compassHeading: compassHeading,
+            timestamp: timestamp,
+            gnss: gnss,
+            env: env,
+            shortHash: shortHash,
+            photoNumber: photoNumber,
+          );
+
+          if (!prepared.isEmpty) {
+            final double startX;
+            final double startY;
+            switch (settings.watermarkPosition) {
+              case WatermarkPosition.topLeft:
+                startX = margin;
+                startY = margin;
+                break;
+              case WatermarkPosition.topRight:
+                startX = outW - margin - prepared.totalWidth;
+                startY = margin;
+                break;
+              case WatermarkPosition.bottomRight:
+                startX = outW - margin - prepared.totalWidth;
+                startY = outH - margin - prepared.totalHeight;
+                break;
+              case WatermarkPosition.bottomLeft:
+                startX = margin;
+                startY = outH - margin - prepared.totalHeight;
+                break;
+            }
+
+            prepared.paint(
+              canvas,
+              Offset(
+                startX.clamp(0.0, math.max(0.0, outW - prepared.totalWidth)),
+                startY.clamp(0.0, math.max(0.0, outH - prepared.totalHeight)),
+              ),
+            );
           }
+        }
 
-          prepared.paint(
+        if (hasCompassBurn) {
+          _paintCompassHudOnCanvas(
             canvas,
-            Offset(
-              startX.clamp(0.0, math.max(0.0, outW - prepared.totalWidth)),
-              startY.clamp(0.0, math.max(0.0, outH - prepared.totalHeight)),
-            ),
+            outW: outW,
+            margin: margin,
+            s: frameScale,
+            headingDeg: compassHeading,
+            settings: settings,
           );
         }
       }
@@ -1459,6 +1491,157 @@ class WatermarkService {
       outImage?.dispose();
       picture?.dispose();
     }
+  }
+
+  void _paintCompassHudOnCanvas(
+    Canvas canvas, {
+    required int outW,
+    required double margin,
+    required double s,
+    required double headingDeg,
+    required SettingsModel settings,
+  }) {
+    final normalized = ((headingDeg % 360) + 360) % 360;
+    final deg = normalized.round() % 360;
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    final dir = dirs[((normalized + 22.5) / 45.0).floor() % 8];
+
+    final dialSize = 26.0 * s;
+    final hPad = settings.compassHudBackground ? 10.0 * s : 2.0 * s;
+    final vPad = settings.compassHudBackground ? 5.0 * s : 2.0 * s;
+    final gap = 6.0 * s;
+
+    const textShadows = [
+      Shadow(
+        color: Color(0xCC000000),
+        blurRadius: 6,
+        offset: Offset(0, 1),
+      ),
+    ];
+
+    final tp = TextPainter(
+      text: TextSpan(
+        children: [
+          TextSpan(
+            text: '$deg° ',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 13.5 * s,
+              fontWeight: FontWeight.w800,
+              shadows: settings.compassHudBackground ? null : textShadows,
+            ),
+          ),
+          TextSpan(
+            text: dir,
+            style: TextStyle(
+              color: dir == 'N'
+                  ? const Color(0xFFFF6B6B)
+                  : Colors.white.withValues(alpha: 0.92),
+              fontSize: 13.0 * s,
+              fontWeight: FontWeight.w800,
+              shadows: settings.compassHudBackground ? null : textShadows,
+            ),
+          ),
+        ],
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+
+    final totalW = hPad * 2 + dialSize + gap + tp.width;
+    final totalH = math.max(dialSize, tp.height) + vPad * 2;
+
+    final bool placeTopLeft =
+        settings.showWatermark &&
+        settings.watermarkPosition == WatermarkPosition.topRight;
+    final double x = placeTopLeft
+        ? margin
+        : math.max(margin, outW - margin - totalW);
+    final double y = margin;
+
+    if (settings.compassHudBackground) {
+      final rrect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, y, totalW, totalH),
+        Radius.circular(totalH / 2),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()..color = const Color(0xA60B1120),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.22)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8 * s,
+      );
+    }
+
+    final dialCenter = Offset(x + hPad + dialSize / 2, y + totalH / 2);
+    final radius = dialSize / 2;
+    canvas.drawCircle(
+      dialCenter,
+      radius,
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.28)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawCircle(
+      dialCenter,
+      radius,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.55)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9 * s,
+    );
+
+    final dialAngle = -normalized * math.pi / 180.0;
+    canvas.save();
+    canvas.translate(dialCenter.dx, dialCenter.dy);
+    canvas.rotate(dialAngle);
+    for (int i = 0; i < 12; i++) {
+      final a = (i * 30.0 - 90.0) * math.pi / 180.0;
+      final isCardinal = i % 3 == 0;
+      final r1 = radius * (isCardinal ? 0.72 : 0.82);
+      final r2 = radius * 0.94;
+      canvas.drawLine(
+        Offset(math.cos(a) * r1, math.sin(a) * r1),
+        Offset(math.cos(a) * r2, math.sin(a) * r2),
+        Paint()
+          ..color = i == 0
+              ? const Color(0xFFFF6B6B)
+              : Colors.white.withValues(alpha: isCardinal ? 0.88 : 0.45)
+          ..strokeWidth = (isCardinal ? 1.4 : 0.8) * s
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+    final northNeedle = Path()
+      ..moveTo(0, -radius * 0.68)
+      ..lineTo(radius * 0.16, 0)
+      ..lineTo(-radius * 0.16, 0)
+      ..close();
+    canvas.drawPath(northNeedle, Paint()..color = const Color(0xFFFF5252));
+    final southNeedle = Path()
+      ..moveTo(0, radius * 0.68)
+      ..lineTo(radius * 0.16, 0)
+      ..lineTo(-radius * 0.16, 0)
+      ..close();
+    canvas.drawPath(
+      southNeedle,
+      Paint()..color = Colors.white.withValues(alpha: 0.88),
+    );
+    canvas.drawCircle(
+      Offset.zero,
+      radius * 0.12,
+      Paint()..color = Colors.white,
+    );
+    canvas.restore();
+
+    tp.paint(
+      canvas,
+      Offset(x + hPad + dialSize + gap, y + (totalH - tp.height) / 2),
+    );
+    tp.dispose();
   }
 }
 
