@@ -6387,11 +6387,6 @@ class _CameraScreenState extends State<CameraScreen>
                 height: geo.zoomRowH,
                 overlayT: overlayT,
               ),
-              _buildModeSwitcherRow(
-                colors,
-                height: geo.modeRowH,
-                overlayT: overlayT,
-              ),
               SizedBox(
                 height: geo.shutterRowH,
                 child: Padding(
@@ -6435,6 +6430,11 @@ class _CameraScreenState extends State<CameraScreen>
                     ],
                   ),
                 ),
+              ),
+              _buildModeSwitcherRow(
+                colors,
+                height: geo.modeRowH,
+                overlayT: overlayT,
               ),
               SizedBox(height: geo.bottomPad),
             ],
@@ -6755,7 +6755,7 @@ class _CameraScreenState extends State<CameraScreen>
       (CameraMode.compare, 'TRƯỚC-SAU'),
     ];
     final activeIndex = tabs.indexWhere((tab) => tab.$1 == _cameraMode);
-    const double trackW = 264.0;
+    const double trackW = 276.0;
     const double itemW = trackW / 3.0;
     final activeInk = Color.lerp(
       colors.isDark ? Colors.white : colors.ink,
@@ -7808,10 +7808,10 @@ class _CameraGeometry {
       final t = ((screenH - 540.0) / (720.0 - 540.0)).clamp(0.0, 1.0);
       final topBarH = ui.lerpDouble(42.0, 46.0, t)!;
       final zoomRowH = ui.lerpDouble(40.0, 46.0, t)!;
-      final modeRowH = ui.lerpDouble(28.0, 32.0, t)!;
+      final modeRowH = ui.lerpDouble(30.0, 34.0, t)!;
       final shutterSize = ui.lerpDouble(62.0, 72.0, t)!;
       final shutterRowH = shutterSize + ui.lerpDouble(10.0, 14.0, t)!;
-      final bottomPad = ui.lerpDouble(4.0, 6.0, t)!;
+      final bottomPad = ui.lerpDouble(6.0, 8.0, t)!;
       final bottomContentH = zoomRowH + modeRowH + shutterRowH + bottomPad;
 
       final topChromeEnd = safeTop + topBarH;
