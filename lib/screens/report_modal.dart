@@ -723,11 +723,12 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
     final note = meta?.customNote.trim() ?? '';
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
             child: SizedBox(
@@ -799,6 +800,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -812,6 +814,21 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         size: 20,
       ),
     );
+    Widget fadeFrameBuilder(
+      BuildContext context,
+      Widget child,
+      int? frame,
+      bool wasSynchronouslyLoaded,
+    ) {
+      if (wasSynchronouslyLoaded) return child;
+      return AnimatedOpacity(
+        opacity: frame == null ? 0.0 : 1.0,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        child: child,
+      );
+    }
+
     final webBytes = StorageService.instance.peekWebPhotoBytes(file.path);
     if (webBytes != null) {
       return Image.memory(
@@ -820,6 +837,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         height: 60,
         fit: BoxFit.cover,
         cacheWidth: 160,
+        gaplessPlayback: true,
+        frameBuilder: fadeFrameBuilder,
         errorBuilder: (_, _, _) => fallback,
       );
     }
@@ -835,6 +854,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       height: 60,
       fit: BoxFit.cover,
       cacheWidth: 160,
+      gaplessPlayback: true,
+      frameBuilder: fadeFrameBuilder,
       errorBuilder: (_, _, _) => fallback,
     );
   }

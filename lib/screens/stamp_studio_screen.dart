@@ -132,7 +132,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
 
   Timer? _clockTimer;
   Timer? _addressSavedTimer;
-  DateTime _now = DateTime.now();
+  final ValueNotifier<DateTime> _nowNotifier = ValueNotifier<DateTime>(
+    DateTime.now(),
+  );
   bool _addressSavedFlash = false;
   bool _isPickingLogo = false;
 
@@ -228,7 +230,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     });
 
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
+      if (mounted) _nowNotifier.value = DateTime.now();
     });
 
     if (widget.previewPhotoFile == null) {
@@ -265,6 +267,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   void dispose() {
     _clockTimer?.cancel();
     _addressSavedTimer?.cancel();
+    _nowNotifier.dispose();
     _positionSub?.cancel();
     _addressSub?.cancel();
     _headingSub?.cancel();
@@ -520,12 +523,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                   child: _buildSegmentedControl(c),
                 ),
                 Expanded(
-                  child: ListView(
-                    key: ValueKey('studio_portrait_tab_$_activeTab'),
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
+                  child: _buildAnimatedTabBody(
+                    c,
+                    settings,
+                    tabKey: ValueKey('studio_portrait_tab_$_activeTab'),
                     padding: EdgeInsets.fromLTRB(16, 2, 16, bottomPad),
-                    children: _buildActiveTabChildren(c, settings),
                   ),
                 ),
               ],
@@ -603,12 +605,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                         child: _buildSegmentedControl(c),
                       ),
                       Expanded(
-                        child: ListView(
-                          key: ValueKey('studio_landscape_tab_$_activeTab'),
-                          keyboardDismissBehavior:
-                              ScrollViewKeyboardDismissBehavior.onDrag,
+                        child: _buildAnimatedTabBody(
+                          c,
+                          settings,
+                          tabKey: ValueKey('studio_landscape_tab_$_activeTab'),
                           padding: EdgeInsets.fromLTRB(10, 2, 14, bottomPad),
-                          children: _buildActiveTabChildren(c, settings),
                         ),
                       ),
                     ],
@@ -619,6 +620,35 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildAnimatedTabBody(
+    FulookColors c,
+    SettingsModel settings, {
+    required Key tabKey,
+    required EdgeInsets padding,
+  }) {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animation) {
+        final slide = Tween<Offset>(
+          begin: const Offset(0.03, 0),
+          end: Offset.zero,
+        ).animate(animation);
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(position: slide, child: child),
+        );
+      },
+      child: ListView(
+        key: tabKey,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: padding,
+        children: _buildActiveTabChildren(c, settings),
+      ),
     );
   }
 
@@ -661,9 +691,10 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       ),
     );
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: LayoutBuilder(
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: LayoutBuilder(
           builder: (context, constraints) {
             final maxStampWidth = math.max(1.0, constraints.maxWidth - 24.0);
             final maxStampHeight = math.max(1.0, constraints.maxHeight - 20.0);
@@ -741,21 +772,26 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: cornerAlignment,
-                          child: FulookWatermarkWidget(
-                            settings: settings,
-                            timestamp: _now,
-                            position: _currentPosition,
-                            address: previewAddress,
-                            compassHeading: _liveHeading,
-                            gnss: _currentGnss,
-                            env: _currentEnv,
-                            shortHash: settings.showHash
-                                ? 'SHA256:9F4A1C2E...8B2E'
-                                : null,
-                            photoNumber: settings.photoCounter,
-                            previewScale: cardPreviewScale,
-                            rightAligned: isRight,
-                            maxWidth: math.max(200.0, maxStampWidth),
+                          child: ValueListenableBuilder<DateTime>(
+                            valueListenable: _nowNotifier,
+                            builder: (context, now, _) {
+                              return FulookWatermarkWidget(
+                                settings: settings,
+                                timestamp: now,
+                                position: _currentPosition,
+                                address: previewAddress,
+                                compassHeading: _liveHeading,
+                                gnss: _currentGnss,
+                                env: _currentEnv,
+                                shortHash: settings.showHash
+                                    ? 'SHA256:9F4A1C2E...8B2E'
+                                    : null,
+                                photoNumber: settings.photoCounter,
+                                previewScale: cardPreviewScale,
+                                rightAligned: isRight,
+                                maxWidth: math.max(200.0, maxStampWidth),
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -764,6 +800,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               ],
             );
           },
+        ),
       ),
     );
   }

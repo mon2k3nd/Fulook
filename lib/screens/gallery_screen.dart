@@ -31,8 +31,29 @@ Widget _buildGalleryPhotoImage(
   double? width,
   double? height,
   int? cacheWidth,
+  int? cacheHeight,
+  ImageFrameBuilder? frameBuilder,
+  bool fadeIn = false,
   required ImageErrorWidgetBuilder errorBuilder,
 }) {
+  final effectiveFrameBuilder =
+      frameBuilder ??
+      (fadeIn
+          ? (
+              BuildContext context,
+              Widget child,
+              int? frame,
+              bool wasSynchronouslyLoaded,
+            ) {
+              if (wasSynchronouslyLoaded) return child;
+              return AnimatedOpacity(
+                opacity: frame == null ? 0.0 : 1.0,
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                child: child,
+              );
+            }
+          : null);
   final webBytes = StorageService.instance.peekWebPhotoBytes(file.path);
   if (webBytes != null) {
     return Image.memory(
@@ -42,7 +63,9 @@ Widget _buildGalleryPhotoImage(
       width: width,
       height: height,
       cacheWidth: cacheWidth,
+      cacheHeight: cacheHeight,
       gaplessPlayback: true,
+      frameBuilder: effectiveFrameBuilder,
       errorBuilder: errorBuilder,
     );
   }
@@ -53,6 +76,9 @@ Widget _buildGalleryPhotoImage(
     width: width,
     height: height,
     cacheWidth: cacheWidth,
+    cacheHeight: cacheHeight,
+    gaplessPlayback: true,
+    frameBuilder: effectiveFrameBuilder,
     errorBuilder: errorBuilder,
   );
 }
@@ -920,26 +946,38 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 Expanded(
                   child: SizedBox(
                     width: double.infinity,
-                    child: _isLoading
-                        ? Center(
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.2,
-                              color: c.skyDeep,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 200),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: _isLoading
+                          ? Center(
+                              key: const ValueKey('gallery_loading'),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: c.skyDeep,
+                              ),
+                            )
+                          : _viewMode == GalleryViewMode.photos
+                          ? KeyedSubtree(
+                              key: const ValueKey('gallery_mode_photos'),
+                              child: _buildPhotosGrid(
+                                c: c,
+                                filtered: filtered,
+                                isLandscape: isLandscape,
+                                padding: padding,
+                              ),
+                            )
+                          : KeyedSubtree(
+                              key: const ValueKey('gallery_mode_map'),
+                              child: _buildOfflineVectorMap(
+                                c: c,
+                                filtered: filtered,
+                                settings: settings,
+                                padding: padding,
+                              ),
                             ),
-                          )
-                        : _viewMode == GalleryViewMode.photos
-                        ? _buildPhotosGrid(
-                            c: c,
-                            filtered: filtered,
-                            isLandscape: isLandscape,
-                            padding: padding,
-                          )
-                        : _buildOfflineVectorMap(
-                            c: c,
-                            filtered: filtered,
-                            settings: settings,
-                            padding: padding,
-                          ),
+                    ),
                   ),
                 ),
                 if (_isSelectionMode && _viewMode == GalleryViewMode.photos)
@@ -1477,6 +1515,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
               key: ValueKey('grid_${file.path}_$_gridImageRevision'),
               fit: BoxFit.cover,
               cacheWidth: 320,
+              fadeIn: true,
               errorBuilder: (_, _, _) => Container(
                 color: c.bgControl,
                 child: Center(
@@ -1585,22 +1624,25 @@ class _GalleryScreenState extends State<GalleryScreen> {
       tile = Hero(tag: 'gallery_photo_${file.path}', child: tile);
     }
 
-    return GestureDetector(
-      onTap: () {
-        if (_isSelectionMode) {
-          _toggleSelection(file.path);
-        } else {
-          _openViewer(filtered, index);
-        }
-      },
-      onLongPress: () {
-        if (!_isSelectionMode) {
-          _enterSelectionMode(file.path);
-        } else {
-          _toggleSelection(file.path);
-        }
-      },
-      child: tile,
+    return RepaintBoundary(
+      child: _TactileGridTilePress(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          if (_isSelectionMode) {
+            _toggleSelection(file.path);
+          } else {
+            _openViewer(filtered, index);
+          }
+        },
+        onLongPress: () {
+          if (!_isSelectionMode) {
+            _enterSelectionMode(file.path);
+          } else {
+            _toggleSelection(file.path);
+          }
+        },
+        child: tile,
+      ),
     );
   }
 
@@ -2547,6 +2589,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           height: 52,
                           fit: BoxFit.cover,
                           cacheWidth: 160,
+                          fadeIn: true,
                           errorBuilder: (_, _, _) => Container(
                             color: c.bgControl,
                             child: Icon(
@@ -4801,6 +4844,7 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
   String? _skipFeedbackLabel;
   TapDownDetails? _videoDoubleTapDetails;
   int _loadGeneration = 0;
+  DateTime? _fallbackLastModified;
 
   static const List<double> _speedOptions = [0.5, 1.0, 1.5, 2.0];
 
@@ -4874,6 +4918,7 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
       setState(() {
         _metadata = null;
         _metadataLoaded = false;
+        _fallbackLastModified = null;
         _isInitialized = false;
         _hasError = false;
         _errorMessage = '';
@@ -4891,15 +4936,25 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
 
   Future<void> _loadMetadata(int gen) async {
     MediaMetadata? loaded;
+    DateTime? fallbackModified;
     try {
       loaded = await StorageService.instance.loadMediaMetadata(
         widget.videoFile,
       );
     } catch (_) {}
 
+    if (loaded == null &&
+        !kIsWeb &&
+        !widget.videoFile.path.startsWith('web://')) {
+      try {
+        fallbackModified = await widget.videoFile.lastModified();
+      } catch (_) {}
+    }
+
     if (!mounted || gen != _loadGeneration) return;
     setState(() {
       _metadata = loaded;
+      _fallbackLastModified = fallbackModified;
       _metadataLoaded = true;
     });
     _reportVideoInfo();
@@ -5575,14 +5630,8 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
         DateTime recordedDate;
         if (meta != null) {
           recordedDate = meta.timestamp;
-        } else if (!kIsWeb && !widget.videoFile.path.startsWith('web://')) {
-          try {
-            recordedDate = widget.videoFile.lastModifiedSync();
-          } catch (_) {
-            recordedDate = DateTime.now();
-          }
         } else {
-          recordedDate = DateTime.now();
+          recordedDate = _fallbackLastModified ?? DateTime.now();
         }
 
         final coordFmt = CoordinateFormat.values.firstWhere(
@@ -5681,6 +5730,51 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
           ),
         );
       },
+    );
+  }
+}
+
+class _TactileGridTilePress extends StatefulWidget {
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+  final Widget child;
+
+  const _TactileGridTilePress({
+    required this.onTap,
+    required this.onLongPress,
+    required this.child,
+  });
+
+  @override
+  State<_TactileGridTilePress> createState() => _TactileGridTilePressState();
+}
+
+class _TactileGridTilePressState extends State<_TactileGridTilePress> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _setPressed(true),
+      onTapUp: (_) => _setPressed(false),
+      onTapCancel: () => _setPressed(false),
+      onTap: widget.onTap,
+      onLongPress: () {
+        _setPressed(false);
+        widget.onLongPress();
+      },
+      child: AnimatedScale(
+        scale: _pressed ? 0.96 : 1.0,
+        duration: const Duration(milliseconds: 90),
+        curve: Curves.easeOutCubic,
+        child: widget.child,
+      ),
     );
   }
 }

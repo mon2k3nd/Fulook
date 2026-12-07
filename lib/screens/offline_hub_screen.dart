@@ -31,9 +31,19 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   StreamSubscription<List<SavedPlace>>? _savedPlacesSub;
   StreamSubscription<bool>? _anchorSub;
 
-  GnssSnapshot _gnss = const GnssSnapshot();
-  Position? _position;
-  GpsStatus _gpsStatus = GpsStatus.searching;
+  final ValueNotifier<GnssSnapshot> _gnssNotifier =
+      ValueNotifier<GnssSnapshot>(const GnssSnapshot());
+  final ValueNotifier<Position?> _positionNotifier = ValueNotifier<Position?>(
+    null,
+  );
+  final ValueNotifier<GpsStatus> _gpsStatusNotifier = ValueNotifier<GpsStatus>(
+    GpsStatus.searching,
+  );
+
+  GnssSnapshot get _gnss => _gnssNotifier.value;
+  Position? get _position => _positionNotifier.value;
+  GpsStatus get _gpsStatus => _gpsStatusNotifier.value;
+
   StorageStats? _storageStats;
   List<SavedPlace> _savedPlaces = const [];
   bool _loadingStorage = true;
@@ -42,9 +52,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   @override
   void initState() {
     super.initState();
-    _gnss = _locationService.currentGnss;
-    _position = _locationService.currentPosition;
-    _gpsStatus = _locationService.gpsStatus;
+    _gnssNotifier.value = _locationService.currentGnss;
+    _positionNotifier.value = _locationService.currentPosition;
+    _gpsStatusNotifier.value = _locationService.gpsStatus;
     _savedPlaces = _locationService.savedPlaces;
 
     final cachedStats = StorageService.instance.peekCachedStats;
@@ -58,13 +68,13 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     _settingsController.addListener(_onSettingsChanged);
 
     _gnssSub = _locationService.gnssStream.listen((snapshot) {
-      if (mounted) setState(() => _gnss = snapshot);
+      if (mounted) _gnssNotifier.value = snapshot;
     });
     _positionSub = _locationService.positionStream.listen((pos) {
-      if (mounted) setState(() => _position = pos);
+      if (mounted) _positionNotifier.value = pos;
     });
     _statusSub = _locationService.statusStream.listen((status) {
-      if (mounted) setState(() => _gpsStatus = status);
+      if (mounted) _gpsStatusNotifier.value = status;
     });
     _savedPlacesSub = _locationService.savedPlacesStream.listen((places) {
       if (mounted) setState(() => _savedPlaces = places);
@@ -84,6 +94,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     _statusSub?.cancel();
     _savedPlacesSub?.cancel();
     _anchorSub?.cancel();
+    _gnssNotifier.dispose();
+    _positionNotifier.dispose();
+    _gpsStatusNotifier.dispose();
     super.dispose();
   }
 
@@ -123,10 +136,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     } catch (_) {
     } finally {
       if (mounted) {
+        _gnssNotifier.value = _locationService.currentGnss;
+        _positionNotifier.value = _locationService.currentPosition;
+        _gpsStatusNotifier.value = _locationService.gpsStatus;
         setState(() {
-          _gnss = _locationService.currentGnss;
-          _position = _locationService.currentPosition;
-          _gpsStatus = _locationService.gpsStatus;
           _isRefreshingLocation = false;
         });
       }
@@ -162,7 +175,16 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   child: ListView(
                     padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
-                      _buildGnssSection(c),
+                      RepaintBoundary(
+                        child: ListenableBuilder(
+                          listenable: Listenable.merge([
+                            _gnssNotifier,
+                            _positionNotifier,
+                            _gpsStatusNotifier,
+                          ]),
+                          builder: (context, _) => _buildGnssSection(c),
+                        ),
+                      ),
                       const SizedBox(height: 18),
                       Divider(
                         height: 1,
@@ -174,7 +196,11 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                       const SizedBox(height: 16),
                       _buildSectionLabel(c, 'THƯỚC ĐO KHOẢNG CÁCH GPS (0M)'),
                       const SizedBox(height: 8),
-                      _buildDistanceAnchorSection(c),
+                      ValueListenableBuilder<Position?>(
+                        valueListenable: _positionNotifier,
+                        builder: (context, _, _) =>
+                            _buildDistanceAnchorSection(c),
+                      ),
                       const SizedBox(height: 18),
                       Divider(
                         height: 1,
@@ -413,14 +439,16 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   188.0,
                   math.max(120.0, constraints.maxWidth),
                 );
-                return SizedBox(
-                  width: skySize,
-                  height: skySize,
-                  child: CustomPaint(
-                    size: Size(skySize, skySize),
-                    painter: _GnssSkyplotPainter(
-                      satellites: _gnss.satellites,
-                      colors: c,
+                return RepaintBoundary(
+                  child: SizedBox(
+                    width: skySize,
+                    height: skySize,
+                    child: CustomPaint(
+                      size: Size(skySize, skySize),
+                      painter: _GnssSkyplotPainter(
+                        satellites: _gnss.satellites,
+                        colors: c,
+                      ),
                     ),
                   ),
                 );

@@ -30,9 +30,19 @@ class _SettingsScreenState extends State<SettingsScreen>
   StreamSubscription<Position>? _positionSub;
   StreamSubscription<GnssSnapshot>? _gnssSub;
 
-  GpsStatus _gpsStatus = GpsStatus.searching;
-  Position? _currentPosition;
-  GnssSnapshot _currentGnss = const GnssSnapshot();
+  final ValueNotifier<GpsStatus> _gpsStatusNotifier = ValueNotifier<GpsStatus>(
+    GpsStatus.searching,
+  );
+  final ValueNotifier<Position?> _positionNotifier = ValueNotifier<Position?>(
+    null,
+  );
+  final ValueNotifier<GnssSnapshot> _gnssNotifier =
+      ValueNotifier<GnssSnapshot>(const GnssSnapshot());
+
+  GpsStatus get _gpsStatus => _gpsStatusNotifier.value;
+  Position? get _currentPosition => _positionNotifier.value;
+  GnssSnapshot get _currentGnss => _gnssNotifier.value;
+
   StorageStats? _storageStats;
   bool _isRequestingPermission = false;
   bool _isRefreshingGps = false;
@@ -43,19 +53,19 @@ class _SettingsScreenState extends State<SettingsScreen>
     WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onSettingsChanged);
 
-    _gpsStatus = _locationService.gpsStatus;
-    _currentPosition = _locationService.currentPosition;
-    _currentGnss = _locationService.currentGnss;
+    _gpsStatusNotifier.value = _locationService.gpsStatus;
+    _positionNotifier.value = _locationService.currentPosition;
+    _gnssNotifier.value = _locationService.currentGnss;
     _storageStats = StorageService.instance.peekCachedStats;
 
     _gpsStatusSub = _locationService.statusStream.listen((status) {
-      if (mounted) setState(() => _gpsStatus = status);
+      if (mounted) _gpsStatusNotifier.value = status;
     });
     _positionSub = _locationService.positionStream.listen((pos) {
-      if (mounted) setState(() => _currentPosition = pos);
+      if (mounted) _positionNotifier.value = pos;
     });
     _gnssSub = _locationService.gnssStream.listen((gnss) {
-      if (mounted) setState(() => _currentGnss = gnss);
+      if (mounted) _gnssNotifier.value = gnss;
     });
 
     _loadStorageStats();
@@ -68,6 +78,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     _gpsStatusSub?.cancel();
     _positionSub?.cancel();
     _gnssSub?.cancel();
+    _gpsStatusNotifier.dispose();
+    _positionNotifier.dispose();
+    _gnssNotifier.dispose();
     _controller.removeListener(_onSettingsChanged);
     super.dispose();
   }
@@ -89,11 +102,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _refreshGpsAfterSettingsReturn() async {
     await _locationService.checkAndRequestPermission();
     if (mounted) {
-      setState(() {
-        _gpsStatus = _locationService.gpsStatus;
-        _currentPosition = _locationService.currentPosition;
-        _currentGnss = _locationService.currentGnss;
-      });
+      _gpsStatusNotifier.value = _locationService.gpsStatus;
+      _positionNotifier.value = _locationService.currentPosition;
+      _gnssNotifier.value = _locationService.currentGnss;
     }
   }
 
@@ -106,10 +117,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     } catch (_) {
     } finally {
       if (mounted) {
+        _gpsStatusNotifier.value = _locationService.gpsStatus;
+        _positionNotifier.value = _locationService.currentPosition;
+        _gnssNotifier.value = _locationService.currentGnss;
         setState(() {
-          _gpsStatus = _locationService.gpsStatus;
-          _currentPosition = _locationService.currentPosition;
-          _currentGnss = _locationService.currentGnss;
           _isRefreshingGps = false;
         });
       }
@@ -123,7 +134,26 @@ class _SettingsScreenState extends State<SettingsScreen>
   void _openOfflineHub() {
     HapticFeedback.lightImpact();
     Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => const OfflineHubScreen()))
+        .push(
+          PageRouteBuilder<void>(
+            transitionDuration: const Duration(milliseconds: 180),
+            reverseTransitionDuration: const Duration(milliseconds: 160),
+            pageBuilder: (_, _, _) => const OfflineHubScreen(),
+            transitionsBuilder: (_, animation, _, child) {
+              final curved = CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutCubic,
+              );
+              return SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.08),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: FadeTransition(opacity: curved, child: child),
+              );
+            },
+          ),
+        )
         .then((_) => _loadStorageStats());
   }
 
@@ -199,9 +229,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       }
     } finally {
       if (mounted) {
+        _gpsStatusNotifier.value = _locationService.gpsStatus;
+        _positionNotifier.value = _locationService.currentPosition;
         setState(() {
-          _gpsStatus = _locationService.gpsStatus;
-          _currentPosition = _locationService.currentPosition;
           _isRequestingPermission = false;
         });
       }
@@ -263,7 +293,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                   child: ListView(
                     padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
-                      _buildGpsStatusSection(c),
+                      RepaintBoundary(
+                        child: ListenableBuilder(
+                          listenable: Listenable.merge([
+                            _gpsStatusNotifier,
+                            _positionNotifier,
+                            _gnssNotifier,
+                          ]),
+                          builder: (context, _) => _buildGpsStatusSection(c),
+                        ),
+                      ),
                       const SizedBox(height: 10),
                       _insetDivider(c),
                       const SizedBox(height: 14),
@@ -281,7 +320,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                       const SizedBox(height: 14),
                       _buildSectionLabel(c, 'MÁY ẢNH & ĐỊNH VỊ'),
                       const SizedBox(height: 4),
-                      _buildCameraSection(c, settings),
+                      ValueListenableBuilder<Position?>(
+                        valueListenable: _positionNotifier,
+                        builder: (context, _, _) =>
+                            _buildCameraSection(c, settings),
+                      ),
                       const SizedBox(height: 10),
                       _insetDivider(c),
                       const SizedBox(height: 14),
