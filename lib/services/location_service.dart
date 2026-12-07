@@ -765,6 +765,15 @@ class LocationService {
   DateTime? _lastPositionCacheTime;
   double? _lastCachedPosLat;
   double? _lastCachedPosLng;
+  int _lastHeadingEmitMs = 0;
+  int _lastLevelEmitMs = 0;
+  bool _hasLevelReading = false;
+  double? _cachedAnchorDistALat;
+  double? _cachedAnchorDistALng;
+  double? _cachedAnchorDistTLat;
+  double? _cachedAnchorDistTLng;
+  ({double meters, double bearingDeg, String formatted})?
+      _cachedAnchorDistResult;
 
   final _statusController = StreamController<GpsStatus>.broadcast();
   final _positionController = StreamController<Position>.broadcast();
@@ -909,6 +918,11 @@ class LocationService {
     }
   }
 
+  static double _angularDeltaDeg(double a, double b) {
+    final diff = ((a - b + 540.0) % 360.0) - 180.0;
+    return diff.abs();
+  }
+
   void _ensureCompassStarted() {
     if (_compassSubscription != null || _compassUnavailable) return;
     _compassSubscription = _listenEventChannel(
@@ -918,6 +932,14 @@ class LocationService {
           final raw = event.toDouble();
           if (raw.isFinite) {
             final normalized = ((raw % 360.0) + 360.0) % 360.0;
+            final prev = _compassHeading;
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            if (prev != null) {
+              final delta = _angularDeltaDeg(normalized, prev);
+              if (delta < 0.35) return;
+              if (nowMs - _lastHeadingEmitMs < 33 && delta < 2.0) return;
+            }
+            _lastHeadingEmitMs = nowMs;
             _compassHeading = normalized;
             if (!_headingController.isClosed) {
               _headingController.add(normalized);
@@ -941,6 +963,7 @@ class LocationService {
   void stopCompass() {
     final sub = _compassSubscription;
     _compassSubscription = null;
+    _lastHeadingEmitMs = 0;
     sub?.cancel();
   }
 
@@ -1028,6 +1051,17 @@ class LocationService {
         final roll = rollRaw is num ? rollRaw.toDouble() : 0.0;
         final pitch = pitchRaw is num ? pitchRaw.toDouble() : 0.0;
         if (roll.isFinite && pitch.isFinite) {
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (_hasLevelReading) {
+            final dRoll = (roll - _currentLevel.rollDegrees).abs();
+            final dPitch = (pitch - _currentLevel.pitchDegrees).abs();
+            if (dRoll < 0.3 && dPitch < 0.3) return;
+            if (nowMs - _lastLevelEmitMs < 33 && dRoll < 1.5 && dPitch < 1.5) {
+              return;
+            }
+          }
+          _hasLevelReading = true;
+          _lastLevelEmitMs = nowMs;
           _currentLevel = LevelReading(rollDegrees: roll, pitchDegrees: pitch);
           if (!_levelController.isClosed) {
             _levelController.add(_currentLevel);
@@ -1050,6 +1084,8 @@ class LocationService {
   void stopLevelMonitoring() {
     final sub = _levelSubscription;
     _levelSubscription = null;
+    _hasLevelReading = false;
+    _lastLevelEmitMs = 0;
     sub?.cancel();
   }
 
@@ -1613,6 +1649,14 @@ class LocationService {
 
     final aLat = _anchorLatitude!;
     final aLng = _anchorLongitude!;
+    if (_cachedAnchorDistResult != null &&
+        _cachedAnchorDistALat == aLat &&
+        _cachedAnchorDistALng == aLng &&
+        _cachedAnchorDistTLat == target.latitude &&
+        _cachedAnchorDistTLng == target.longitude) {
+      return _cachedAnchorDistResult;
+    }
+
     final meters = Geolocator.distanceBetween(
       aLat,
       aLng,
@@ -1639,11 +1683,17 @@ class LocationService {
         ? '${(meters / 1000.0).toStringAsFixed(2)}km'
         : '${roundedMeters}m';
 
-    return (
+    final result = (
       meters: meters,
       bearingDeg: bearingDeg,
       formatted: 'Cách mốc: $distStr · $degInt° $dir',
     );
+    _cachedAnchorDistALat = aLat;
+    _cachedAnchorDistALng = aLng;
+    _cachedAnchorDistTLat = target.latitude;
+    _cachedAnchorDistTLng = target.longitude;
+    _cachedAnchorDistResult = result;
+    return result;
   }
 
   /// Applies local offline address (saved places -> tiered LRU cache

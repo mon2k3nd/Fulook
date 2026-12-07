@@ -70,7 +70,9 @@ class _FulookAppState extends State<FulookApp> {
   void initState() {
     super.initState();
     _themeMode = SettingsController.instance.settings.themeMode;
-    _themeData = buildFulookTheme(_themeMode);
+    _themeData = buildFulookTheme(_themeMode).copyWith(
+      pageTransitionsTheme: fulookPageTransitionsTheme,
+    );
     SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(_themeMode));
     SettingsController.instance.addListener(_onSettingsChanged);
   }
@@ -85,15 +87,19 @@ class _FulookAppState extends State<FulookApp> {
     final nextMode = SettingsController.instance.settings.themeMode;
     if (nextMode == _themeMode) return;
     SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(nextMode));
-    if (mounted) {
-      setState(() {
+      if (mounted) {
+        setState(() {
+          _themeMode = nextMode;
+          _themeData = buildFulookTheme(nextMode).copyWith(
+            pageTransitionsTheme: fulookPageTransitionsTheme,
+          );
+        });
+      } else {
         _themeMode = nextMode;
-        _themeData = buildFulookTheme(nextMode);
-      });
-    } else {
-      _themeMode = nextMode;
-      _themeData = buildFulookTheme(nextMode);
-    }
+        _themeData = buildFulookTheme(nextMode).copyWith(
+          pageTransitionsTheme: fulookPageTransitionsTheme,
+        );
+      }
   }
 
   @override

@@ -241,6 +241,48 @@ SystemUiOverlayStyle fulookSystemUiOverlay(FulookThemeMode mode) {
   );
 }
 
+/// Smooth cross-platform slide+fade page transition builder.
+class FulookSmoothPageTransitionsBuilder extends PageTransitionsBuilder {
+  const FulookSmoothPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return SlideTransition(
+      position: Tween<Offset>(
+        begin: const Offset(0.16, 0.0),
+        end: Offset.zero,
+      ).animate(curved),
+      child: FadeTransition(
+        opacity: curved,
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Smooth cross-platform page transitions for screen pushes/pops.
+const PageTransitionsTheme fulookPageTransitionsTheme = PageTransitionsTheme(
+  builders: <TargetPlatform, PageTransitionsBuilder>{
+    TargetPlatform.android: FulookSmoothPageTransitionsBuilder(),
+    TargetPlatform.iOS: FulookSmoothPageTransitionsBuilder(),
+    TargetPlatform.macOS: FulookSmoothPageTransitionsBuilder(),
+    TargetPlatform.windows: FulookSmoothPageTransitionsBuilder(),
+    TargetPlatform.linux: FulookSmoothPageTransitionsBuilder(),
+    TargetPlatform.fuchsia: FulookSmoothPageTransitionsBuilder(),
+  },
+);
+
 /// Build the complete Material 3 [ThemeData] for a given [FulookThemeMode].
 ThemeData buildFulookTheme(FulookThemeMode mode) {
   final c = FulookColors.forMode(mode);
@@ -280,6 +322,7 @@ ThemeData buildFulookTheme(FulookThemeMode mode) {
     canvasColor: c.bgChrome,
     primaryColor: c.skyDeep,
     colorScheme: colorScheme,
+    pageTransitionsTheme: fulookPageTransitionsTheme,
     extensions: <ThemeExtension<dynamic>>[c],
     appBarTheme: AppBarTheme(
       backgroundColor: c.bgChrome,

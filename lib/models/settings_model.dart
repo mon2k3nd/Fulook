@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:camera/camera.dart' show ResolutionPreset;
 import 'package:flutter/foundation.dart';
@@ -1249,6 +1250,8 @@ class SettingsController extends ChangeNotifier {
   SettingsModel _settings = const SettingsModel();
   bool _isLoaded = false;
   Future<void> _saveQueue = Future<void>.value();
+  Timer? _saveDebounceTimer;
+  SettingsModel? _pendingSaveSnapshot;
   Future<void>? _probeInFlight;
   int _mutationEpoch = 0;
   static const MethodChannel _cameraLensChannel =
@@ -1449,9 +1452,9 @@ class SettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Load persisted settings after waiting for any in-flight save to flush.
+  /// Load persisted settings after waiting for any pending/in-flight save to flush.
   Future<void> load() async {
-    await _saveQueue;
+    await flushSave();
     final startEpoch = _mutationEpoch;
     final loaded = await SettingsModel.load();
     if (_mutationEpoch != startEpoch) {
@@ -1466,14 +1469,17 @@ class SettingsController extends ChangeNotifier {
     }
   }
 
-  /// Replace settings, notify listeners immediately, and persist in order.
-  Future<void> update(SettingsModel newSettings) async {
-    if (newSettings == _settings) return;
-    _mutationEpoch++;
-    _settings = newSettings;
-    notifyListeners();
+  /// Flush any debounced settings write to [SharedPreferences] immediately.
+  Future<void> flushSave() async {
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = null;
+    final snapshot = _pendingSaveSnapshot;
+    _pendingSaveSnapshot = null;
+    if (snapshot == null) {
+      await _saveQueue;
+      return;
+    }
 
-    final snapshot = _settings;
     final prevQueue = _saveQueue.timeout(
       const Duration(seconds: 2),
       onTimeout: () {},
@@ -1484,6 +1490,27 @@ class SettingsController extends ChangeNotifier {
     });
     _saveQueue = future.catchError((_) {});
     await future;
+  }
+
+  /// Replace settings, notify listeners immediately, and debounce disk persistence
+  /// (180ms) unless [immediate] is true so slider drags never stall on async I/O.
+  Future<void> update(SettingsModel newSettings, {bool immediate = false}) async {
+    if (newSettings == _settings) return;
+    _mutationEpoch++;
+    _settings = newSettings;
+    notifyListeners();
+
+    _pendingSaveSnapshot = _settings;
+    if (immediate) {
+      await flushSave();
+      return;
+    }
+
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = Timer(const Duration(milliseconds: 180), () {
+      _saveDebounceTimer = null;
+      unawaited(flushSave());
+    });
   }
 
   /// Partially update settings and persist.
@@ -1603,20 +1630,25 @@ class SettingsController extends ChangeNotifier {
   }
 
   /// Returns the current photo counter (`1, 2, ...`) and increments
-  /// [photoCounter] by 1 (clamped `1..999999`), persisting in order.
+  /// [photoCounter] by 1 (clamped `1..999999`), persisting immediately.
   Future<int> consumeNextPhotoNumber() async {
     final used = _settings.photoCounter.clamp(1, 999999);
     final next = (used + 1).clamp(1, 999999);
     await updateSettings(photoCounter: next);
+    await flushSave();
     return used;
   }
 
-  /// Reset all settings back to factory defaults and persist.
-  Future<void> resetToDefaults() => update(const SettingsModel());
+  /// Reset all settings back to factory defaults and persist immediately.
+  Future<void> resetToDefaults() =>
+      update(const SettingsModel(), immediate: true);
 
   /// Synchronously reset in-memory state and queue for isolated unit/widget tests.
   @visibleForTesting
   void debugResetForTest() {
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = null;
+    _pendingSaveSnapshot = null;
     _mutationEpoch++;
     _settings = const SettingsModel();
     _isLoaded = false;

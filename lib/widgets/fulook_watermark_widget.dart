@@ -183,24 +183,35 @@ class FulookWatermarkFormatter {
 
 /// 5-style live Flutter watermark widget matching [WatermarkService] Skia output 1:1.
 class FulookWatermarkWidget extends StatelessWidget {
+  static String _cachedRawLogoB64 = '';
   static String _cachedCustomLogoB64 = '';
   static Uint8List? _cachedCustomLogoBytes;
+  static final ui.ImageFilter _stampBlurFilter =
+      ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10);
 
   static Uint8List? _decodeCustomLogo(String rawB64) {
+    if (identical(rawB64, _cachedRawLogoB64)) return _cachedCustomLogoBytes;
     final trimmed = rawB64.trim();
     if (trimmed.isEmpty) {
+      _cachedRawLogoB64 = rawB64;
       _cachedCustomLogoB64 = '';
       _cachedCustomLogoBytes = null;
       return null;
     }
-    if (trimmed == _cachedCustomLogoB64) return _cachedCustomLogoBytes;
+    if (trimmed == _cachedCustomLogoB64) {
+      _cachedRawLogoB64 = rawB64;
+      return _cachedCustomLogoBytes;
+    }
     try {
       final decoded = base64Decode(trimmed);
-      if (decoded.isEmpty) return null;
+      _cachedRawLogoB64 = rawB64;
       _cachedCustomLogoB64 = trimmed;
-      _cachedCustomLogoBytes = decoded;
-      return decoded;
+      _cachedCustomLogoBytes = decoded.isEmpty ? null : decoded;
+      return _cachedCustomLogoBytes;
     } catch (_) {
+      _cachedRawLogoB64 = rawB64;
+      _cachedCustomLogoB64 = trimmed;
+      _cachedCustomLogoBytes = null;
       return null;
     }
   }
@@ -346,29 +357,33 @@ class FulookWatermarkWidget extends StatelessWidget {
         : infoColumn;
 
     if (bgOpacity <= 0.005) {
-      return ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: content,
+      return RepaintBoundary(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: content,
+        ),
       );
     }
 
     final radius = BorderRadius.circular(12.0 * s);
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxWidth),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-          child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: 12.0 * s,
-              vertical: 10.0 * s,
+    return RepaintBoundary(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: BackdropFilter(
+            filter: _stampBlurFilter,
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: 12.0 * s,
+                vertical: 10.0 * s,
+              ),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A).withValues(alpha: bgOpacity),
+                borderRadius: radius,
+              ),
+              child: content,
             ),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0F172A).withValues(alpha: bgOpacity),
-              borderRadius: radius,
-            ),
-            child: content,
           ),
         ),
       ),
