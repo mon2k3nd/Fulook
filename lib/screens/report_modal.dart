@@ -364,33 +364,32 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   }) {
     return Container(
       padding: EdgeInsets.only(top: padding.top),
-      color: c.bgChrome,
+      decoration: BoxDecoration(
+        color: c.bgChrome,
+        border: Border(
+          bottom: BorderSide(color: c.hairline, width: 0.8),
+        ),
+      ),
       child: SizedBox(
         height: compact ? 44 : 48,
         child: Padding(
           padding: EdgeInsets.only(
-            left: padding.left + 8,
+            left: padding.left + 6,
             right: padding.right + 8,
           ),
           child: Row(
             children: [
-              TextButton(
-                onPressed: () {
-                  HapticFeedback.lightImpact();
-                  Navigator.of(context).pop(_savedPdfFile);
-                },
-                style: TextButton.styleFrom(
-                  foregroundColor: c.ink2,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(48, 40),
-                ),
-                child: Text(
-                  'Đóng',
-                  style: TextStyle(
-                    color: c.ink2,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                  ),
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: IconButton(
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    Navigator.of(context).pop(_savedPdfFile);
+                  },
+                  tooltip: 'Đóng',
+                  padding: EdgeInsets.zero,
+                  icon: Icon(Icons.close_rounded, color: c.ink, size: 21),
                 ),
               ),
               Expanded(
@@ -401,9 +400,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: c.ink,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.1,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
                   ),
                 ),
               ),

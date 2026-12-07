@@ -352,8 +352,13 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Widget _buildHeader(FulookColors c, {bool compact = false}) {
     return Container(
+      decoration: BoxDecoration(
+        color: c.bgChrome,
+        border: Border(
+          bottom: BorderSide(color: c.hairline, width: 0.8),
+        ),
+      ),
       height: compact ? 44 : 48,
-      color: c.bgChrome,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
         children: [
@@ -383,8 +388,8 @@ class _SettingsScreenState extends State<SettingsScreen>
               style: TextStyle(
                 color: c.ink,
                 fontSize: 16,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.1,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
               ),
             ),
           ),

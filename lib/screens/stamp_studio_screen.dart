@@ -383,7 +383,12 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   Widget _buildHeader(FulookColors c, {bool compact = false}) {
     return Container(
       height: compact ? 44 : 48,
-      color: c.bgChrome,
+      decoration: BoxDecoration(
+        color: c.bgChrome,
+        border: Border(
+          bottom: BorderSide(color: c.hairline, width: 0.8),
+        ),
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(
         children: [
@@ -394,7 +399,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               onPressed: _closeStudio,
               tooltip: 'Đóng',
               padding: EdgeInsets.zero,
-              icon: Icon(Icons.close_rounded, color: c.ink, size: 22),
+              icon: Icon(Icons.close_rounded, color: c.ink, size: 21),
             ),
           ),
           Expanded(
@@ -405,9 +410,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: c.ink,
-                fontSize: 15.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.1,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
               ),
             ),
           ),

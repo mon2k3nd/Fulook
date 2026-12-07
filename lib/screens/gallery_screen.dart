@@ -997,8 +997,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
     bool compact = false,
   }) {
     final canSelect = !_isLoading && hasVisibleMedia;
-    return SizedBox(
+    return Container(
       height: compact ? 44 : 48,
+      decoration: BoxDecoration(
+        color: c.bgChrome,
+        border: Border(
+          bottom: BorderSide(color: c.hairline, width: 0.8),
+        ),
+      ),
       child: Padding(
         padding: EdgeInsets.only(
           left: padding.left + 4,
@@ -1010,7 +1016,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
               icon: Icon(
                 Icons.arrow_back_ios_new_rounded,
                 color: c.ink,
-                size: 20,
+                size: 19,
               ),
               tooltip: 'Quay lại',
               onPressed: () {
@@ -1033,8 +1039,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 style: TextStyle(
                   color: c.ink,
                   fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: -0.1,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
                 ),
               ),
             ),
