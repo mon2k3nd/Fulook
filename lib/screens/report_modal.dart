@@ -72,6 +72,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   File? _savedPdfFile;
   Uint8List? _savedPdfBytes;
   String? _savedPdfName;
+  GeneratedReportBundle? _generatedBundle;
   String? _errorMessage;
   late final DateTime _openedAt;
 
@@ -144,41 +145,28 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       _savedPdfFile = null;
       _savedPdfBytes = null;
       _savedPdfName = null;
+      _generatedBundle = null;
       _errorMessage = null;
     });
 
     try {
-      if (kIsWeb) {
-        final generated =
-            await OfflinePdfService.instance.generateFieldReportPdfBytes(
-          projectName: _displayProjectName,
-          items: _resolvedItems,
-          inspectorName: _effectiveInspectorName.isNotEmpty
-              ? _effectiveInspectorName
-              : null,
-        );
-        if (!mounted) return;
-        HapticFeedback.lightImpact();
-        setState(() {
-          _savedPdfBytes = generated.bytes;
-          _savedPdfName = generated.fileName;
-          _isGenerating = false;
-        });
-      } else {
-        final pdfFile = await OfflinePdfService.instance.generateFieldReportPdf(
-          projectName: _displayProjectName,
-          items: _resolvedItems,
-          inspectorName: _effectiveInspectorName.isNotEmpty
-              ? _effectiveInspectorName
-              : null,
-        );
-        if (!mounted) return;
-        HapticFeedback.lightImpact();
-        setState(() {
-          _savedPdfFile = pdfFile;
-          _isGenerating = false;
-        });
-      }
+      final bundle = await OfflinePdfService.instance.generateVerifiedFieldReport(
+        projectName: _displayProjectName,
+        items: _resolvedItems,
+        inspectorName: _effectiveInspectorName.isNotEmpty
+            ? _effectiveInspectorName
+            : null,
+        saveToDisk: !kIsWeb,
+      );
+      if (!mounted) return;
+      HapticFeedback.lightImpact();
+      setState(() {
+        _generatedBundle = bundle;
+        _savedPdfFile = bundle.file;
+        _savedPdfBytes = kIsWeb ? bundle.bytes : null;
+        _savedPdfName = bundle.fileName;
+        _isGenerating = false;
+      });
     } on UnsupportedError catch (e) {
       if (!mounted) return;
       setState(() {
@@ -484,6 +472,114 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               height: 1.35,
             ),
           ),
+          if (_generatedBundle != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const ValueKey('report_bundle_integrity_box'),
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: c.bgCard.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _generatedBundle!.tamperedCount > 0
+                        ? 'Cảnh báo: ${_generatedBundle!.tamperedCount}/${_generatedBundle!.totalCount} tệp không khớp SHA-256'
+                        : 'SHA-256: ${_generatedBundle!.verifiedCount}/${_generatedBundle!.totalCount} tệp đã xác minh',
+                    style: TextStyle(
+                      color: _generatedBundle!.tamperedCount > 0
+                          ? c.danger
+                          : c.emerald,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'PDF SHA-256: ${_generatedBundle!.pdfSha256}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.ink2,
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  Text(
+                    'Manifest: ${_generatedBundle!.manifestSha256}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.ink2,
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      GestureDetector(
+                        key: const ValueKey('report_copy_pdf_sha_btn'),
+                        onTap: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: _generatedBundle!.pdfSha256),
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context)
+                            ..clearSnackBars()
+                            ..showSnackBar(
+                              const SnackBar(
+                                content: Text('Đã sao chép PDF SHA-256'),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                        },
+                        child: Text(
+                          'Chép PDF SHA-256',
+                          style: TextStyle(
+                            color: c.skyText,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        key: const ValueKey('report_copy_manifest_sha_btn'),
+                        onTap: () async {
+                          await Clipboard.setData(
+                            ClipboardData(
+                              text: _generatedBundle!.manifestSha256,
+                            ),
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context)
+                            ..clearSnackBars()
+                            ..showSnackBar(
+                              const SnackBar(
+                                content: Text('Đã sao chép Manifest SHA-256'),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                        },
+                        child: Text(
+                          'Chép Manifest',
+                          style: TextStyle(
+                            color: c.skyText,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -633,7 +729,60 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               ),
               if (_effectiveInspectorName.isNotEmpty)
                 _metaPill(c, Icons.badge_outlined, _effectiveInspectorName),
+              _buildPreExportIntegrityPill(c),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPreExportIntegrityPill(FulookColors c) {
+    final total = _resolvedItems.length;
+    final hashedCount = _resolvedItems
+        .where((it) => (it.metadata?.sha256Hash?.trim().isNotEmpty ?? false))
+        .length;
+    final sealedCount = _resolvedItems
+        .where(
+          (it) =>
+              (it.metadata?.captureSealSha256?.trim().isNotEmpty ?? false) ||
+              (it.metadata?.metadataSealSha256?.trim().isNotEmpty ?? false),
+        )
+        .length;
+    final label = total == 0
+        ? 'SHA-256: 0 tệp'
+        : (sealedCount == total
+              ? 'Niêm phong SHA-256 ($sealedCount/$total)'
+              : 'SHA-256 ($hashedCount/$total tệp)');
+    return Container(
+      key: const ValueKey('report_integrity_summary'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: sealedCount > 0 ? c.emeraldTint : c.bgControl,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            sealedCount > 0
+                ? Icons.verified_user_outlined
+                : Icons.shield_outlined,
+            size: 12.5,
+            color: sealedCount > 0 ? c.emerald : c.ink2,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: sealedCount > 0 ? c.emerald : c.ink2,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
         ],
       ),
@@ -792,6 +941,24 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                       color: c.ink2,
                       fontSize: 11.5,
                       fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                ],
+                if (meta?.sha256Hash != null &&
+                    meta!.sha256Hash!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    StorageService.shortSha256(meta.sha256Hash!),
+                    key: ValueKey('report_item_sha_$index'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: (meta.captureSealSha256?.isNotEmpty ?? false)
+                          ? c.emerald
+                          : c.ink2,
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],

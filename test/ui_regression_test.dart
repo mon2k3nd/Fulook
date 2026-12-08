@@ -343,39 +343,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(SettingsController.instance.settings.showAddress, isTrue);
 
-      final manualAddrBtn = find.text('Tự nhập địa chỉ');
-      await tester.ensureVisible(manualAddrBtn);
-      await tester.tap(manualAddrBtn);
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(SettingsController.instance.settings.useCustomAddress, isTrue);
-
-      final customAddrField = find.byWidgetPredicate(
-        (w) =>
-            w is TextField &&
-            w.decoration?.hintText == 'VD: Tầng 3, Phòng máy B2',
-      );
-      expect(customAddrField, findsOneWidget);
-      await tester.enterText(customAddrField, 'Trạm 110kV Cầu Giấy');
-      await tester.pump(const Duration(milliseconds: 250));
+      // Address is strictly automatic from GPS: no manual entry UI exists.
+      expect(find.text('Tự nhập địa chỉ'), findsNothing);
       expect(
-        SettingsController.instance.settings.customAddress,
-        'Trạm 110kV Cầu Giấy',
+        find.byKey(const ValueKey('studio_auto_gps_address_notice')),
+        findsOneWidget,
       );
-
-      final saveManualAddrPill = find.text('Lưu số nhà cho vị trí này');
-      expect(saveManualAddrPill, findsOneWidget);
-      await tester.ensureVisible(saveManualAddrPill);
-      await tester.pump();
-      await tester.tap(saveManualAddrPill);
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Đã lưu vị trí này'), findsOneWidget);
-
-      final resetGpsPill = find.text('Lấy từ GPS');
-      await tester.ensureVisible(resetGpsPill);
-      await tester.pump();
-      await tester.tap(resetGpsPill);
-      await tester.pump(const Duration(milliseconds: 250));
       expect(SettingsController.instance.settings.useCustomAddress, isFalse);
+      expect(SettingsController.instance.settings.customAddress, isEmpty);
 
       await tester.tap(find.text('Giao diện'));
       await tester.pump(const Duration(milliseconds: 250));
@@ -1049,6 +1024,48 @@ void main() {
     );
 
     testWidgets(
+      'FulookWatermarkWidget ignores OS MediaQuery.textScaler so preview matches WatermarkService 1:1',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        final pos = _hanoiPosition();
+
+        Future<Size> measureWithTextScaler(TextScaler scaler) async {
+          await _pumpAndCheckNoOverflow(
+            tester,
+            MediaQuery(
+              data: MediaQueryData(textScaler: scaler),
+              child: Scaffold(
+                body: Center(
+                  child: FulookWatermarkWidget(
+                    settings: const SettingsModel(
+                      watermarkStyle: 0,
+                      stampBgOpacity: 0.0,
+                    ),
+                    timestamp: DateTime(2026, 12, 8, 0, 7, 0),
+                    position: pos,
+                    address:
+                        '40 P. Vĩnh Phúc, Ngọc Hà, Hà Nội, Việt Nam, Phố Vĩnh Phúc',
+                    maxWidth: 396.0 * FulookWatermarkFormatter.maxWidthFraction,
+                  ),
+                ),
+              ),
+            ),
+          );
+          return tester.getSize(find.byType(FulookWatermarkWidget));
+        }
+
+        final baseSize = await measureWithTextScaler(TextScaler.noScaling);
+        final smallSize =
+            await measureWithTextScaler(const TextScaler.linear(0.75));
+        final largeSize =
+            await measureWithTextScaler(const TextScaler.linear(1.5));
+
+        expect(smallSize, baseSize);
+        expect(largeSize, baseSize);
+      },
+    );
+
+    testWidgets(
       'CameraScreen Quick-Tools drawer renders Cỡ tem slider & presets (60%..180%) without overflow',
       (tester) async {
         for (final vp in const [
@@ -1089,6 +1106,76 @@ void main() {
           await tester.pump(const Duration(milliseconds: 200));
           expect(SettingsController.instance.settings.fontScalePercent, 135.0);
         }
+      },
+    );
+
+    testWidgets(
+      'CameraScreen Quick-Tools drawer provides one-tap reset for custom logo, scales, note, place & full defaults',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester.runAsync(() async {
+          await SettingsController.instance.resetToDefaults();
+          await SettingsController.instance.updateSettings(
+            customLogoBase64:
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+            fontScalePercent: 140.0,
+            logoSizePercent: 160.0,
+            showProject: true,
+            projectName: 'DA-01',
+            showCustomNote: true,
+            customNote: 'Ghi chú test',
+            useCustomAddress: true,
+            customAddress: 'Hà Nội',
+          );
+        });
+
+        await _pumpAndCheckNoOverflow(
+          tester,
+          CameraScreen(key: UniqueKey()),
+        );
+
+        await tester.tap(find.byIcon(Icons.tune_rounded));
+        await tester.pump(const Duration(milliseconds: 300));
+
+        for (final key in const [
+          ValueKey('quick_reset_font_scale'),
+          ValueKey('quick_reset_logo_scale'),
+          ValueKey('quick_reset_custom_logo'),
+          ValueKey('quick_reset_note'),
+          ValueKey('quick_reset_saved_place'),
+        ]) {
+          final finder = find.byKey(key);
+          await tester.ensureVisible(finder);
+          await tester.pump();
+          await tester.tap(finder);
+          await tester.pump(const Duration(milliseconds: 160));
+        }
+
+        final s = SettingsController.instance.settings;
+        expect(s.fontScalePercent, 100.0);
+        expect(s.logoSizePercent, 100.0);
+        expect(s.customLogoBase64, '');
+        expect(s.showProject, isFalse);
+        expect(s.projectName, '');
+        expect(s.showCustomNote, isFalse);
+        expect(s.customNote, '');
+        expect(s.useCustomAddress, isFalse);
+
+        // Global reset with confirmation dialog
+        await tester.runAsync(() => SettingsController.instance.updateSettings(
+              showCoordinates: false,
+            ));
+        await tester.pump();
+        final resetAllFinder = find.byKey(const ValueKey('quick_reset_all_btn'));
+        await tester.ensureVisible(resetAllFinder);
+        await tester.pump();
+        await tester.tap(resetAllFinder);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byKey(const ValueKey('quick_reset_all_confirm')),
+            findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('quick_reset_all_confirm')));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(SettingsController.instance.settings.showCoordinates, isTrue);
       },
     );
 
@@ -1403,14 +1490,17 @@ void main() {
 
             await tester.tap(placePill);
             await tester.pump(const Duration(milliseconds: 200));
+            // Saved places only set the 0m reference anchor; the stamp address
+            // always stays automatic GPS.
             expect(
               SettingsController.instance.settings.customAddress,
-              '12 Xuân Thủy, Cầu Giấy, Hà Nội',
+              isEmpty,
             );
             expect(
               SettingsController.instance.settings.useCustomAddress,
-              isTrue,
+              isFalse,
             );
+            expect(LocationService.instance.hasDistanceAnchor, isTrue);
 
             final deletePillIcon = find.byIcon(Icons.close_rounded).last;
             await tester.ensureVisible(deletePillIcon);
@@ -1560,8 +1650,9 @@ void main() {
             await tester.pump(const Duration(milliseconds: 200));
             expect(
               SettingsController.instance.settings.customAddress,
-              '45 Bạch Đằng, Hải Châu, Đà Nẵng',
+              isEmpty,
             );
+            expect(LocationService.instance.hasDistanceAnchor, isTrue);
 
             final deleteBtn = find.byTooltip('Xóa địa điểm');
             await tester.ensureVisible(deleteBtn);
@@ -2429,6 +2520,33 @@ void main() {
     );
 
     testWidgets(
+      'CameraScreen expanded zoom arc clears bottom watermark without overlapping or reloading camera',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester.runAsync(() => SettingsController.instance.resetToDefaults());
+        await _pumpAndCheckNoOverflow(
+          tester,
+          CameraScreen(key: UniqueKey()),
+        );
+
+        final active1 = find.descendant(
+          of: find.byKey(const ValueKey('compact_zoom')),
+          matching: find.text('1×'),
+        );
+        await tester.tap(active1);
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const ValueKey('expanded_vernier')), findsOneWidget);
+
+        final wmRect = tester.getRect(find.byType(FulookWatermarkWidget));
+        final dialRect =
+            tester.getRect(find.byKey(const ValueKey('expanded_vernier')));
+        expect(wmRect.bottom, lessThanOrEqualTo(dialRect.top + 0.5));
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+      },
+    );
+
+    testWidgets(
       'CameraScreen defaults showLevel OFF and horizontal viewfinder/mode-bar swipe switches ẢNH <-> VIDEO <-> TRƯỚC-SAU smoothly',
       (tester) async {
         _setViewport(tester, const Size(396, 858));
@@ -2448,7 +2566,8 @@ void main() {
           return videoText.style?.fontWeight == FontWeight.w700;
         }
 
-        // Horizontal swipe left on viewfinder switches ẢNH -> VIDEO -> TRƯỚC-SAU
+        // Mode order is TRƯỚC-SAU, ẢNH, VIDEO, SCAN (ẢNH+VIDEO centered).
+        // Horizontal swipe left on viewfinder switches ẢNH -> VIDEO -> SCAN
         expect(isVideoModeActive(), isFalse);
         await tester.dragFrom(const Offset(260, 320), const Offset(-120, 0));
         await tester.pump(const Duration(milliseconds: 280));
@@ -2459,23 +2578,61 @@ void main() {
         await tester.pump(const Duration(milliseconds: 280));
         expect(tester.takeException(), isNull);
         expect(
-          tester.widget<Text>(find.text('TRƯỚC-SAU')).style?.fontWeight,
+          tester.widget<Text>(find.text('SCAN')).style?.fontWeight,
           FontWeight.w700,
         );
 
-        // Horizontal swipe right on mode bar switches TRƯỚC-SAU -> VIDEO -> ẢNH
-        await tester.drag(find.text('VIDEO'), const Offset(80, 0));
+        // Swipe right goes back SCAN -> VIDEO -> ẢNH
+        await tester.dragFrom(const Offset(120, 320), const Offset(120, 0));
         await tester.pump(const Duration(milliseconds: 280));
         expect(tester.takeException(), isNull);
         expect(isVideoModeActive(), isTrue);
 
-        await tester.drag(find.text('ẢNH'), const Offset(80, 0));
+        await tester.dragFrom(const Offset(120, 320), const Offset(120, 0));
         await tester.pump(const Duration(milliseconds: 280));
         expect(tester.takeException(), isNull);
         expect(
           tester.widget<Text>(find.text('ẢNH')).style?.fontWeight,
           FontWeight.w700,
         );
+      },
+    );
+
+    testWidgets(
+      'CameraScreen TRƯỚC-SAU compare bar renders backgroundless controls cleanly',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await _pumpAndCheckNoOverflow(
+          tester,
+          CameraScreen(key: UniqueKey()),
+        );
+
+        await tester.tap(find.text('TRƯỚC-SAU'));
+        await tester.pump(const Duration(milliseconds: 280));
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('Mờ'), findsOneWidget);
+        expect(find.text('Chia đôi'), findsOneWidget);
+        expect(find.text('40%'), findsOneWidget);
+        expect(find.byType(Slider), findsOneWidget);
+        expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+
+        final darkPillAncestors = find.ancestor(
+          of: find.text('Mờ'),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                (w.decoration! as BoxDecoration).color ==
+                    const Color(0xCC0F172A),
+          ),
+        );
+        expect(darkPillAncestors, findsNothing);
+
+        await tester.tap(find.text('Chia đôi'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.takeException(), isNull);
+        expect(find.text('50%'), findsOneWidget);
       },
     );
 
@@ -2662,11 +2819,12 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 350));
           expect(tester.takeException(), isNull);
-          expect(SettingsController.instance.settings.useCustomAddress, isTrue);
+          expect(SettingsController.instance.settings.useCustomAddress, isFalse);
           expect(
             SettingsController.instance.settings.customAddress,
-            '12 Cầu Giấy, Hà Nội',
+            isEmpty,
           );
+          expect(LocationService.instance.hasDistanceAnchor, isTrue);
         }
       },
     );
@@ -2892,12 +3050,29 @@ void main() {
           expect(find.byTooltip('Bộ lọc màu'), findsOneWidget);
           expect(find.byKey(const ValueKey('filter_picker_bar')), findsNothing);
 
-          // Tap middle filter button -> opens glassmorphic live filter carousel
+          // Tap middle filter button -> opens backgroundless top filter strip
           await tester.tap(filterBtn);
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 240));
           expect(tester.takeException(), isNull);
-          expect(find.byKey(const ValueKey('filter_picker_bar')), findsOneWidget);
+          final filterBarFinder = find.byKey(const ValueKey('filter_picker_bar'));
+          expect(filterBarFinder, findsOneWidget);
+
+          final filterRect = tester.getRect(filterBarFinder);
+          expect(filterRect.top, lessThan(vp.height * 0.4));
+          final wmRect = tester.getRect(find.byType(FulookWatermarkWidget));
+          expect(wmRect.top, greaterThanOrEqualTo(filterRect.bottom - 0.5));
+          final darkFilterBox = find.descendant(
+            of: filterBarFinder,
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is Container &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration! as BoxDecoration).color ==
+                      const Color(0xD90B1120),
+            ),
+          );
+          expect(darkFilterBox, findsNothing);
 
           // All 5 filter swatches render cleanly
           for (final preset in CameraFilterPreset.values) {

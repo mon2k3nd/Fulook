@@ -57,8 +57,9 @@ class FulookWatermarkFormatter {
         (position.latitude != 0.0 || position.longitude != 0.0);
   }
 
-  /// Resolves the address line when [SettingsModel.showAddress] is active:
-  /// custom/GPS address -> offline place/region lookup -> live searching state.
+  /// Resolves the automatic GPS address line when [SettingsModel.showAddress] is active:
+  /// automatic GPS address -> offline place/region lookup -> live searching state.
+  /// Manual [SettingsModel.customAddress] is strictly ignored for anti-tamper integrity.
   static ({String text, bool isPending}) resolveDisplayAddress({
     required SettingsModel settings,
     required Position? position,
@@ -68,7 +69,7 @@ class FulookWatermarkFormatter {
     if (!settings.showAddress) {
       return (text: '', isPending: false);
     }
-    final cleanAddress = settings.effectiveAddress(address).trim();
+    final cleanAddress = (address ?? '').trim();
     if (cleanAddress.isNotEmpty) {
       return (text: cleanAddress, isPending: false);
     }
@@ -94,6 +95,8 @@ class FulookWatermarkFormatter {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     int? photoNumber,
+    AltitudeReading? altitudeReading,
+    bool isCapture = false,
   }) {
     final items = <String>[];
 
@@ -115,9 +118,15 @@ class FulookWatermarkFormatter {
     }
 
     if (settings.showAltitude) {
-      final effAlt = LocationService.effectiveAltitude(position);
-      if (effAlt != null) {
-        items.add('Cao độ: ${LocationService.formatAltitudeFromNum(effAlt)}');
+      final altReading = altitudeReading ??
+          (identical(position, LocationService.instance.currentPosition)
+              ? LocationService.instance.currentAltitudeReading
+              : LocationService.evaluateAltitude(position));
+      if (altReading.isValid &&
+          altReading.meters != null &&
+          altReading.meters!.isFinite) {
+        final datumTag = altReading.datum == AltitudeDatum.msl ? ' MSL' : '';
+        items.add('Cao độ: ${altReading.meters!.round()}m$datumTag');
       }
     }
 
@@ -143,7 +152,12 @@ class FulookWatermarkFormatter {
     }
 
     if (settings.showSensorData) {
-      if (env != null && env.hasData) items.add(env.formatted);
+      if (env != null && env.hasData) {
+        final formattedEnv = env.formatted;
+        if (formattedEnv.isNotEmpty) {
+          items.add(formattedEnv);
+        }
+      }
       if (gnss != null && gnss.totalCount > 0) {
         items.add('GNSS: ${gnss.usedCount}/${gnss.totalCount}');
       }
@@ -157,6 +171,45 @@ class FulookWatermarkFormatter {
     }
 
     return items;
+  }
+
+  static String formatEnvironmentSummary(EnvironmentData env) {
+    if (!env.hasData) return '';
+    final parts = <String>[];
+    if (env.hasTemperature) {
+      final src = switch (env.temperatureSource) {
+        EnvironmentSource.weatherApi => ' (thời tiết)',
+        EnvironmentSource.hardwareSensor => ' (cảm biến)',
+        EnvironmentSource.none => '',
+      };
+      parts.add('${env.formattedTemperature}$src');
+    }
+    if (env.hasPressure) {
+      final src = switch (env.pressureSource) {
+        EnvironmentSource.weatherApi => ' (thời tiết)',
+        EnvironmentSource.hardwareSensor => ' (áp kế)',
+        EnvironmentSource.none => '',
+      };
+      parts.add('${env.formattedPressure}$src');
+    }
+    return parts.join(' • ');
+  }
+
+  static String formatAltitudeSummary(AltitudeReading reading) {
+    if (!reading.isValid) {
+      return reading.unavailableReason ??
+          'Chưa có cao độ GPS chuẩn (ra nơi thoáng để khóa vệ tinh)';
+    }
+    final datumLabel = switch (reading.datum) {
+      AltitudeDatum.msl => 'MSL',
+      AltitudeDatum.wgs84 => 'WGS-84',
+      AltitudeDatum.unavailable => '',
+    };
+    final accLabel =
+        (reading.accuracyMeters != null && reading.accuracyMeters! > 0)
+            ? ' • ±${reading.accuracyMeters!.round()}m'
+            : '';
+    return '$datumLabel: ${reading.formatted}$accLabel';
   }
 
   static List<Shadow> shadowsFor(WatermarkShadowStyle style, double scale) {
@@ -356,36 +409,37 @@ class FulookWatermarkWidget extends StatelessWidget {
           )
         : infoColumn;
 
-    if (bgOpacity <= 0.005) {
-      return RepaintBoundary(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxWidth),
-          child: content,
-        ),
-      );
-    }
-
-    final radius = BorderRadius.circular(12.0 * s);
-    return RepaintBoundary(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: ClipRRect(
-          borderRadius: radius,
-          child: BackdropFilter(
-            filter: _stampBlurFilter,
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: 12.0 * s,
-                vertical: 10.0 * s,
+    final Widget card = bgOpacity <= 0.005
+        ? ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            child: content,
+          )
+        : ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12.0 * s),
+              child: BackdropFilter(
+                filter: _stampBlurFilter,
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 12.0 * s,
+                    vertical: 10.0 * s,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F172A).withValues(alpha: bgOpacity),
+                    borderRadius: BorderRadius.circular(12.0 * s),
+                  ),
+                  child: content,
+                ),
               ),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A).withValues(alpha: bgOpacity),
-                borderRadius: radius,
-              ),
-              child: content,
             ),
-          ),
-        ),
+          );
+
+    // Lock text scaling to 1.0 so live stamp layout matches WatermarkService's
+    // Skia TextPainter (TextScaler.noScaling) 1:1 across all OS font sizes.
+    return RepaintBoundary(
+      child: MediaQuery.withNoTextScaling(
+        child: card,
       ),
     );
   }
@@ -468,7 +522,6 @@ class FulookWatermarkWidget extends StatelessWidget {
     required bool showNote,
     required bool showHashRow,
   }) {
-    final showProjectBadge = styleIndex != 1 && showProject;
     final isTelemetryStyle = styleIndex == 2;
 
     final addressWidget = showAddress
@@ -521,37 +574,15 @@ class FulookWatermarkWidget extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: crossAlign,
       children: [
-        if (showBrand || showProjectBadge)
+        if (showBrand)
           Padding(
             padding: EdgeInsets.only(bottom: 4.0 * s),
-            child: Wrap(
-              spacing: 6 * s,
-              runSpacing: 4 * s,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: rightAligned ? WrapAlignment.end : WrapAlignment.start,
-              children: styleIndex == 3
-                  ? [
-                      if (showProjectBadge) _buildProjectPill(cleanProject, s, fs),
-                      if (showBrand)
-                        _buildBrandBadge(
-                          cleanBrand,
-                          s,
-                          fs,
-                          maxBadgeWidth,
-                          shadows,
-                        ),
-                    ]
-                  : [
-                      if (showBrand)
-                        _buildBrandBadge(
-                          cleanBrand,
-                          s,
-                          fs,
-                          maxBadgeWidth,
-                          shadows,
-                        ),
-                      if (showProjectBadge) _buildProjectPill(cleanProject, s, fs),
-                    ],
+            child: _buildBrandBadge(
+              cleanBrand,
+              s,
+              fs,
+              maxBadgeWidth,
+              shadows,
             ),
           ),
         if (settings.showDateTime)
@@ -577,58 +608,17 @@ class FulookWatermarkWidget extends StatelessWidget {
           ?addressWidget,
           ?telemetryWidget,
         ],
-        if (styleIndex == 1 && (showProject || showInspector))
-          Padding(
-            padding: EdgeInsets.only(bottom: 2 * s),
-            child: Text(
-              [
-                if (showProject) cleanProject,
-                if (showInspector) cleanInspector,
-              ].join(' · '),
-              textAlign: textAlign,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: const Color(0xFFF8FAFC),
-                fontSize: 10.5 * fs,
-                fontWeight: FontWeight.w600,
-                shadows: shadows,
-              ),
-            ),
-          )
-        else if (styleIndex != 3 && showInspector)
-          Padding(
-            padding: EdgeInsets.only(bottom: 2.5 * s),
-            child: Text(
-              isTelemetryStyle ? 'NV: $cleanInspector' : 'Người chụp: $cleanInspector',
-              textAlign: textAlign,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: const Color(0xFFF8FAFC),
-                fontSize: 10.8 * fs,
-                fontFamily: isTelemetryStyle ? 'monospace' : null,
-                fontWeight: FontWeight.w600,
-                shadows: shadows,
-              ),
-            ),
-          )
-        else if (styleIndex == 3 && !settings.showDateTime && showInspector)
-          Padding(
-            padding: EdgeInsets.only(bottom: 2.5 * s),
-            child: Text(
-              'Kiểm định: $cleanInspector',
-              textAlign: textAlign,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: const Color(0xFFF8FAFC),
-                fontSize: 11 * fs,
-                fontWeight: FontWeight.w600,
-                shadows: shadows,
-              ),
-            ),
-          ),
+        ..._buildInspectorAndProjectLines(
+          styleIndex: styleIndex,
+          s: s,
+          fs: fs,
+          shadows: shadows,
+          textAlign: textAlign,
+          cleanInspector: cleanInspector,
+          cleanProject: cleanProject,
+          showInspector: showInspector,
+          showProject: showProject,
+        ),
         if (showNote)
           Padding(
             padding: EdgeInsets.only(bottom: 2.5 * s),
@@ -664,6 +654,68 @@ class FulookWatermarkWidget extends StatelessWidget {
           ),
       ],
     );
+  }
+
+  List<Widget> _buildInspectorAndProjectLines({
+    required int styleIndex,
+    required double s,
+    required double fs,
+    required List<Shadow> shadows,
+    required TextAlign textAlign,
+    required String cleanInspector,
+    required String cleanProject,
+    required bool showInspector,
+    required bool showProject,
+  }) {
+    final isTelemetryStyle = styleIndex == 2;
+    final double fontSize =
+        (styleIndex == 1 ? 10.5 : (styleIndex == 3 ? 11.0 : 10.8)) * fs;
+    final String? fontFamily = isTelemetryStyle ? 'monospace' : null;
+
+    Widget buildLine(String text, {required double bottomGap}) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: bottomGap),
+        child: Text(
+          text,
+          textAlign: textAlign,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: const Color(0xFFF8FAFC),
+            fontSize: fontSize,
+            fontFamily: fontFamily,
+            fontWeight: FontWeight.w600,
+            shadows: shadows,
+          ),
+        ),
+      );
+    }
+
+    final String? inspectorLabel;
+    if (!showInspector) {
+      inspectorLabel = null;
+    } else if (styleIndex == 1) {
+      inspectorLabel = cleanInspector;
+    } else if (styleIndex == 3) {
+      inspectorLabel = settings.showDateTime ? null : 'Kiểm định: $cleanInspector';
+    } else if (isTelemetryStyle) {
+      inspectorLabel = 'NV: $cleanInspector';
+    } else {
+      inspectorLabel = 'Người chụp: $cleanInspector';
+    }
+
+    final String? projectLabel = !showProject
+        ? null
+        : (styleIndex == 1 ? cleanProject : 'Dự án: $cleanProject');
+
+    return [
+      if (inspectorLabel != null)
+        buildLine(
+          inspectorLabel,
+          bottomGap: (styleIndex == 1 && showProject ? 2.0 : 2.5) * s,
+        ),
+      if (projectLabel != null) buildLine(projectLabel, bottomGap: 2.5 * s),
+    ];
   }
 
   Widget _buildBrandBadge(
@@ -738,31 +790,6 @@ class FulookWatermarkWidget extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildProjectPill(String project, double s, double fs) {
-    return Container(
-      padding: EdgeInsets.symmetric(horizontal: 8 * s, vertical: 3 * s),
-      decoration: BoxDecoration(
-        color: const Color(0xB30F172A),
-        borderRadius: BorderRadius.circular(6 * s),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.24),
-          width: 0.8 * s,
-        ),
-      ),
-      child: Text(
-        project,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: 10.5 * fs,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.2 * fs,
-        ),
-      ),
     );
   }
 

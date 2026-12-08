@@ -98,16 +98,92 @@ String? _encodeCustomLogoBase64Isolate(Uint8List rawBytes) {
 class StampStudioScreen extends StatefulWidget {
   final File? previewPhotoFile;
   final int initialTab;
+  final String? heroTag;
 
   const StampStudioScreen({
     super.key,
     this.previewPhotoFile,
     this.initialTab = 0,
+    this.heroTag,
   });
 
   static String styleShortName(int index) {
     final safeIdx = index.clamp(0, _kStampStyles.length - 1);
     return _kStampStyles[safeIdx].shortName;
+  }
+
+  static bool hasCustomStampSettings(SettingsModel s) {
+    return !s.showWatermark ||
+        s.watermarkStyle != 0 ||
+        s.watermarkPosition != WatermarkPosition.bottomLeft ||
+        !s.showDateTime ||
+        !s.use24HourFormat ||
+        s.showSeconds ||
+        !s.showWeekday ||
+        !s.showAddress ||
+        s.activeSavedPlaceId != null ||
+        s.showCoordinates ||
+        s.coordinateFormat != CoordinateFormat.dec ||
+        s.showAltitude ||
+        s.showAccuracy ||
+        s.showHeading ||
+        !s.showAppName ||
+        s.appName != 'FULOOK' ||
+        s.customLogoBase64.trim().isNotEmpty ||
+        (s.logoSizePercent - 100.0).abs() > 0.5 ||
+        s.showHash ||
+        s.showSensorData ||
+        s.showCounter ||
+        s.photoCounter != 1 ||
+        s.showAnchorDistance ||
+        s.showProject ||
+        s.projectName.isNotEmpty ||
+        s.showInspector ||
+        s.inspectorName.isNotEmpty ||
+        s.showCustomNote ||
+        s.customNote.isNotEmpty ||
+        (s.fontScalePercent - 100.0).abs() > 0.5 ||
+        s.stampBgOpacity > 0.005 ||
+        s.accentBarColorValue != 0xFFFFFFFF ||
+        s.shadowStyle != WatermarkShadowStyle.soft;
+  }
+
+  static Future<void> resetAllStampSettings(SettingsController controller) {
+    return controller.updateSettings(
+      showWatermark: true,
+      watermarkStyle: 0,
+      watermarkPosition: WatermarkPosition.bottomLeft,
+      showDateTime: true,
+      use24HourFormat: true,
+      showSeconds: false,
+      showWeekday: true,
+      showAddress: true,
+      clearActiveSavedPlaceId: true,
+      showCoordinates: false,
+      coordinateFormat: CoordinateFormat.dec,
+      showAltitude: false,
+      showAccuracy: false,
+      showHeading: false,
+      showAppName: true,
+      appName: 'FULOOK',
+      customLogoBase64: '',
+      logoSizePercent: 100.0,
+      showHash: false,
+      showSensorData: false,
+      showCounter: false,
+      photoCounter: 1,
+      showAnchorDistance: false,
+      showProject: false,
+      projectName: '',
+      showInspector: false,
+      inspectorName: '',
+      showCustomNote: false,
+      customNote: '',
+      fontScalePercent: 100.0,
+      stampBgOpacity: 0.0,
+      accentBarColorValue: 0xFFFFFFFF,
+      shadowStyle: WatermarkShadowStyle.soft,
+    );
   }
 
   @override
@@ -123,19 +199,15 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   late final TextEditingController _projectController;
   late final TextEditingController _inspectorController;
   late final TextEditingController _noteController;
-  late final TextEditingController _customAddressController;
 
   final FocusNode _projectFocus = FocusNode();
   final FocusNode _inspectorFocus = FocusNode();
   final FocusNode _noteFocus = FocusNode();
-  final FocusNode _customAddressFocus = FocusNode();
 
   Timer? _clockTimer;
-  Timer? _addressSavedTimer;
   final ValueNotifier<DateTime> _nowNotifier = ValueNotifier<DateTime>(
     DateTime.now(),
   );
-  bool _addressSavedFlash = false;
   bool _isPickingLogo = false;
 
   StreamSubscription<Position>? _positionSub;
@@ -183,9 +255,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _projectController = TextEditingController(text: initial.projectName);
     _inspectorController = TextEditingController(text: initial.inspectorName);
     _noteController = TextEditingController(text: initial.customNote);
-    _customAddressController = TextEditingController(
-      text: initial.customAddress,
-    );
 
     _controller.addListener(_onSettingsChanged);
 
@@ -225,6 +294,10 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _envSub = _locationService.environmentStream.listen((env) {
       if (mounted) setState(() => _currentEnv = env);
     });
+    if (initial.showSensorData) {
+      _locationService.startEnvironmentMonitoring(force: true);
+      unawaited(_locationService.refreshEnvironmentNow());
+    }
     _anchorSub = _locationService.anchorStream.listen((_) {
       if (mounted) setState(() {});
     });
@@ -266,7 +339,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   @override
   void dispose() {
     _clockTimer?.cancel();
-    _addressSavedTimer?.cancel();
     _nowNotifier.dispose();
     _positionSub?.cancel();
     _addressSub?.cancel();
@@ -279,11 +351,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     _projectController.dispose();
     _inspectorController.dispose();
     _noteController.dispose();
-    _customAddressController.dispose();
     _projectFocus.dispose();
     _inspectorFocus.dispose();
     _noteFocus.dispose();
-    _customAddressFocus.dispose();
     super.dispose();
   }
 
@@ -313,12 +383,20 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       s.inspectorName,
     );
     _syncControllerIfUnfocused(_noteController, _noteFocus, s.customNote);
-    _syncControllerIfUnfocused(
-      _customAddressController,
-      _customAddressFocus,
-      s.customAddress,
-    );
     if (mounted) setState(() {});
+  }
+
+  void _showStudioNotice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   void _cycleCoordinateFormat() {
@@ -335,7 +413,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       projectName: _projectController.text,
       inspectorName: _inspectorController.text,
       customNote: _noteController.text,
-      customAddress: _customAddressController.text,
     );
     Navigator.of(context).pop(true);
   }
@@ -344,6 +421,75 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     HapticFeedback.lightImpact();
     FocusScope.of(context).unfocus();
     Navigator.of(context).pop(false);
+  }
+
+  Future<void> _confirmAndResetAllStampSettings() async {
+    HapticFeedback.selectionClick();
+    FocusScope.of(context).unfocus();
+    if (!StampStudioScreen.hasCustomStampSettings(_controller.settings)) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Tem đang ở cài đặt mặc định'),
+            duration: Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      return;
+    }
+
+    final c = context.fulook;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: c.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Đặt lại tem mặc định?',
+          style: TextStyle(
+            color: c.ink,
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Text(
+          'Kiểu dáng, dữ liệu hiển thị, logo, chữ và màu sắc của tem sẽ trở về mặc định ban đầu.',
+          style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text('Hủy', style: TextStyle(color: c.ink2)),
+          ),
+          TextButton(
+            key: const ValueKey('studio_confirm_reset_all_btn'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: c.danger),
+            child: const Text(
+              'Đặt lại',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    _projectController.clear();
+    _inspectorController.clear();
+    _noteController.clear();
+    await StampStudioScreen.resetAllStampSettings(_controller);
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Đã đặt lại tem về mặc định'),
+          duration: Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   @override
@@ -367,7 +513,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           onTap: () => FocusScope.of(context).unfocus(),
           child: Column(
             children: [
-              _buildHeader(c, compact: isCompactBar),
+              _buildHeader(c, settings, compact: isCompactBar),
               Expanded(
                 child: isLandscapeSplit
                     ? _buildLandscapeBody(c, settings, media)
@@ -380,7 +526,12 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     );
   }
 
-  Widget _buildHeader(FulookColors c, {bool compact = false}) {
+  Widget _buildHeader(
+    FulookColors c,
+    SettingsModel settings, {
+    bool compact = false,
+  }) {
+    final hasCustom = StampStudioScreen.hasCustomStampSettings(settings);
     return Container(
       height: compact ? 44 : 48,
       decoration: BoxDecoration(
@@ -389,11 +540,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           bottom: BorderSide(color: c.hairline, width: 0.8),
         ),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
         children: [
           SizedBox(
-            width: 40,
+            width: 36,
             height: 40,
             child: IconButton(
               onPressed: _closeStudio,
@@ -403,16 +554,33 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             ),
           ),
           Expanded(
-            child: Text(
-              'Studio Chỉnh sửa Ghim',
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.ink,
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.2,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                'Studio Chỉnh sửa Ghim',
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                style: TextStyle(
+                  color: c.ink,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                ),
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 34,
+            height: 40,
+            child: IconButton(
+              key: const ValueKey('studio_reset_all_btn'),
+              onPressed: _confirmAndResetAllStampSettings,
+              tooltip: 'Đặt lại tem mặc định',
+              padding: EdgeInsets.zero,
+              icon: Icon(
+                Icons.restart_alt_rounded,
+                color: hasCustom ? c.skyText : c.muted,
+                size: 20,
               ),
             ),
           ),
@@ -420,8 +588,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             onPressed: _applyAndClose,
             style: TextButton.styleFrom(
               foregroundColor: c.skyText,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              minimumSize: const Size(56, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              minimumSize: const Size(52, 36),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
             child: Text(
@@ -681,7 +849,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         break;
     }
 
-    final resolvedAddress = settings.effectiveAddress(_currentAddress).trim();
+    final resolvedAddress = (_currentAddress ?? '').trim();
     final previewAddress = resolvedAddress;
 
     final photoFile = widget.previewPhotoFile ?? _fallbackPhotoFile;
@@ -696,7 +864,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
       ),
     );
 
-    return RepaintBoundary(
+    final Widget previewCard = RepaintBoundary(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: LayoutBuilder(
@@ -787,7 +955,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                 address: previewAddress,
                                 compassHeading: _liveHeading,
                                 gnss: _currentGnss,
-                                env: _currentEnv,
+                                env: _currentEnv.hasData
+                                    ? _currentEnv
+                                    : _locationService.currentEnvironment,
                                 shortHash: settings.showHash
                                     ? 'SHA256:9F4A1C2E...8B2E'
                                     : null,
@@ -808,6 +978,16 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ),
       ),
     );
+    if (widget.heroTag != null) {
+      return Hero(
+        tag: widget.heroTag!,
+        child: Material(
+          type: MaterialType.transparency,
+          child: previewCard,
+        ),
+      );
+    }
+    return previewCard;
   }
 
   Widget _buildPreviewPhotoImage(File photoFile, Widget fallback) {
@@ -901,16 +1081,24 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
   }
 
   List<Widget> _buildActiveTabChildren(FulookColors c, SettingsModel settings) {
+    final List<Widget> children;
     switch (_activeTab) {
       case 0:
-        return _buildStylesTab(c, settings);
+        children = _buildStylesTab(c, settings);
+        break;
       case 1:
-        return _buildDataTab(c, settings);
+        children = _buildDataTab(c, settings);
+        break;
       case 2:
-        return _buildAppearanceTab(c, settings);
+        children = _buildAppearanceTab(c, settings);
+        break;
       default:
-        return _buildStylesTab(c, settings);
+        children = _buildStylesTab(c, settings);
     }
+    return [
+      ...children,
+      _buildStudioResetFooter(c, settings),
+    ];
   }
 
   // =========================================================================
@@ -919,6 +1107,32 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
 
   List<Widget> _buildStylesTab(FulookColors c, SettingsModel settings) {
     return [
+      if (settings.watermarkStyle != 0) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'KIỂU HIỂN THỊ TEM',
+                  style: TextStyle(
+                    color: c.muted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+              ),
+              _buildResetPill(
+                c,
+                key: const ValueKey('studio_reset_style_btn'),
+                label: 'Đặt lại mặc định',
+                onTap: () => _controller.updateSettings(watermarkStyle: 0),
+              ),
+            ],
+          ),
+        ),
+      ],
       for (int i = 0; i < _kStampStyles.length; i++) ...[
         _buildStyleCard(c, _kStampStyles[i], settings.watermarkStyle == i),
         if (i < _kStampStyles.length - 1)
@@ -1014,10 +1228,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ? _currentAddress!.trim()
         : 'Chưa có địa chỉ GPS';
 
-    final rawAlt = LocationService.formatAltitude(_currentPosition);
-    final altSubtitle = (_currentPosition != null && rawAlt != '--')
-        ? 'MSL: $rawAlt'
-        : 'Mực nước biển EGM96';
+    final altReading = (_currentPosition == null ||
+            identical(_currentPosition, _locationService.currentPosition))
+        ? _locationService.currentAltitudeReading
+        : LocationService.evaluateAltitude(_currentPosition);
+    final altSubtitle = FulookWatermarkFormatter.formatAltitudeSummary(
+      altReading,
+    );
 
     final accSubtitle =
         (_currentPosition != null &&
@@ -1026,14 +1243,26 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ? 'Hiện tại ±${_currentPosition!.accuracy.round()}m'
         : 'Độ lệch bán kính GPS';
 
-    final headingSubtitle = _liveHeading != null
-        ? LocationService.formatHeading(_liveHeading)
-        : 'Hướng từ la bàn';
+    final compassNotice = _locationService.compassUnavailableReason;
+    final headingSubtitle = (!_locationService.hasCompassHardware ||
+            _locationService.isCompassUncalibrated)
+        ? (compassNotice ?? 'Thiết bị không có cảm biến la bàn')
+        : (_liveHeading != null
+            ? LocationService.formatHeading(_liveHeading)
+            : (compassNotice ?? 'Hướng từ la bàn'));
 
-    final envText = _currentEnv.formatted;
+    final effectiveEnv = _currentEnv.hasData
+        ? _currentEnv
+        : _locationService.currentEnvironment;
+    final envText = FulookWatermarkFormatter.formatEnvironmentSummary(
+      effectiveEnv,
+    );
     final sensorSubtitle = envText.isNotEmpty
         ? envText
-        : 'Áp suất & nhiệt độ (nếu có cảm biến)';
+        : (settings.showSensorData
+            ? (effectiveEnv.unavailableSummary ??
+                'Đang kiểm tra cảm biến / thời tiết...')
+            : 'Nhiệt độ & áp suất (cảm biến thực hoặc thời tiết)');
 
     final anchorDist = _locationService.distanceFromAnchor(_currentPosition);
     final anchorSubtitle = anchorDist != null
@@ -1042,10 +1271,67 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             ? 'Đang chờ tọa độ GPS'
             : 'Chưa đặt mốc 0m');
 
+    final hasCustomDateTimeOrLocation = !settings.showDateTime ||
+        !settings.use24HourFormat ||
+        settings.showSeconds ||
+        !settings.showWeekday ||
+        !settings.showAddress ||
+        settings.activeSavedPlaceId != null ||
+        settings.showCoordinates ||
+        settings.coordinateFormat != CoordinateFormat.dec;
+
+    final hasCustomTimeFormat = !settings.use24HourFormat ||
+        settings.showSeconds ||
+        !settings.showWeekday;
+
+    final hasCustomLogoBrand = settings.customLogoBase64.trim().isNotEmpty ||
+        settings.appName != 'FULOOK' ||
+        (settings.logoSizePercent - 100.0).abs() > 0.5;
+
+    final hasCustomMetrics = settings.showAltitude ||
+        settings.showAccuracy ||
+        settings.showHeading ||
+        !settings.showAppName ||
+        hasCustomLogoBrand ||
+        settings.showHash ||
+        settings.showSensorData ||
+        settings.showCounter ||
+        settings.photoCounter != 1 ||
+        settings.showAnchorDistance;
+
+    final hasCustomNotes = settings.showProject ||
+        settings.projectName.isNotEmpty ||
+        settings.showInspector ||
+        settings.inspectorName.isNotEmpty ||
+        settings.showCustomNote ||
+        settings.customNote.isNotEmpty;
+
     return [
       _buildDataPresetRow(c, settings),
       const SizedBox(height: 14),
-      _buildSectionLabel(c, 'THỜI GIAN & VỊ TRÍ'),
+      _buildSectionLabel(
+        c,
+        'THỜI GIAN & VỊ TRÍ',
+        trailing: hasCustomDateTimeOrLocation
+            ? _buildResetPill(
+                c,
+                key: const ValueKey('studio_reset_datetime_location_btn'),
+                label: 'Đặt lại',
+                onTap: () {
+                  _controller.updateSettings(
+                    showDateTime: true,
+                    use24HourFormat: true,
+                    showSeconds: false,
+                    showWeekday: true,
+                    showAddress: true,
+                    clearActiveSavedPlaceId: true,
+                    showCoordinates: false,
+                    coordinateFormat: CoordinateFormat.dec,
+                  );
+                },
+              )
+            : null,
+      ),
       const SizedBox(height: 8),
       _buildCardContainer(
         c,
@@ -1057,61 +1343,94 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               value: settings.showDateTime,
               onChanged: (v) => _controller.updateSettings(showDateTime: v),
             ),
-            if (settings.showDateTime) ...[
-              Divider(
-                height: 1,
-                thickness: 1,
-                indent: 4,
-                endIndent: 4,
-                color: c.hairline,
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 9, 4, 9),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Định dạng giờ',
-                        style: TextStyle(
-                          color: c.ink2,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
+            AnimatedSize(
+              duration: const Duration(milliseconds: 190),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: !settings.showDateTime
+                  ? const SizedBox.shrink()
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          indent: 4,
+                          endIndent: 4,
+                          color: c.hairline,
                         ),
-                      ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 9, 4, 9),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'Định dạng giờ',
+                                      style: TextStyle(
+                                        color: c.ink2,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    if (hasCustomTimeFormat)
+                                      _buildResetPill(
+                                        c,
+                                        key: const ValueKey(
+                                          'studio_reset_time_format_btn',
+                                        ),
+                                        label: 'Mặc định',
+                                        onTap: () => _controller.updateSettings(
+                                          use24HourFormat: true,
+                                          showSeconds: false,
+                                          showWeekday: true,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              _buildMini24hToggle(c, settings.use24HourFormat),
+                            ],
+                          ),
+                        ),
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          indent: 4,
+                          endIndent: 4,
+                          color: c.hairline,
+                        ),
+                        _buildSwitchRow(
+                          c,
+                          title: 'Hiển thị giây (:ss)',
+                          value: settings.showSeconds,
+                          compact: true,
+                          onChanged: (v) =>
+                              _controller.updateSettings(showSeconds: v),
+                        ),
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          indent: 4,
+                          endIndent: 4,
+                          color: c.hairline,
+                        ),
+                        _buildSwitchRow(
+                          c,
+                          title: 'Hiển thị Thứ',
+                          value: settings.showWeekday,
+                          compact: true,
+                          onChanged: (v) =>
+                              _controller.updateSettings(showWeekday: v),
+                        ),
+                      ],
                     ),
-                    _buildMini24hToggle(c, settings.use24HourFormat),
-                  ],
-                ),
-              ),
-              Divider(
-                height: 1,
-                thickness: 1,
-                indent: 4,
-                endIndent: 4,
-                color: c.hairline,
-              ),
-              _buildSwitchRow(
-                c,
-                title: 'Hiển thị giây (:ss)',
-                value: settings.showSeconds,
-                compact: true,
-                onChanged: (v) => _controller.updateSettings(showSeconds: v),
-              ),
-              Divider(
-                height: 1,
-                thickness: 1,
-                indent: 4,
-                endIndent: 4,
-                color: c.hairline,
-              ),
-              _buildSwitchRow(
-                c,
-                title: 'Hiển thị Thứ',
-                value: settings.showWeekday,
-                compact: true,
-                onChanged: (v) => _controller.updateSettings(showWeekday: v),
-              ),
-            ],
+            ),
             Divider(
               height: 1,
               thickness: 1,
@@ -1144,26 +1463,45 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                           ),
                         ),
                         const SizedBox(height: 4),
-                        GestureDetector(
-                          onTap: _cycleCoordinateFormat,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: c.skyTint,
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: Text(
-                              'Định dạng: ${settings.coordinateFormat.tag} ▾',
-                              style: TextStyle(
-                                color: c.skyText,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            GestureDetector(
+                              onTap: _cycleCoordinateFormat,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.skyTint,
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  'Định dạng: ${settings.coordinateFormat.tag} ▾',
+                                  style: TextStyle(
+                                    color: c.skyText,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
+                            if (settings.coordinateFormat !=
+                                CoordinateFormat.dec)
+                              _buildResetPill(
+                                c,
+                                key: const ValueKey(
+                                  'studio_reset_coord_format_btn',
+                                ),
+                                label: 'Đặt lại DEC',
+                                onTap: () => _controller.updateSettings(
+                                  coordinateFormat: CoordinateFormat.dec,
+                                ),
+                              ),
+                          ],
                         ),
                       ],
                     ),
@@ -1181,7 +1519,31 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ),
       ),
       const SizedBox(height: 16),
-      _buildSectionLabel(c, 'THÔNG SỐ & NHÃN'),
+      _buildSectionLabel(
+        c,
+        'THÔNG SỐ & NHÃN',
+        trailing: hasCustomMetrics
+            ? _buildResetPill(
+                c,
+                key: const ValueKey('studio_reset_metrics_btn'),
+                label: 'Đặt lại',
+                onTap: () => _controller.updateSettings(
+                  showAltitude: false,
+                  showAccuracy: false,
+                  showHeading: false,
+                  showAppName: true,
+                  appName: 'FULOOK',
+                  customLogoBase64: '',
+                  logoSizePercent: 100.0,
+                  showHash: false,
+                  showSensorData: false,
+                  showCounter: false,
+                  photoCounter: 1,
+                  showAnchorDistance: false,
+                ),
+              )
+            : null,
+      ),
       const SizedBox(height: 8),
       _buildCardContainer(
         c,
@@ -1192,7 +1554,15 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               title: 'Cao độ',
               subtitle: altSubtitle,
               value: settings.showAltitude,
-              onChanged: (v) => _controller.updateSettings(showAltitude: v),
+              onChanged: (v) {
+                _controller.updateSettings(showAltitude: v);
+                if (v && !altReading.isValid) {
+                  _showStudioNotice(
+                    altReading.unavailableReason ??
+                        'Chưa có cao độ GPS chuẩn (ra nơi thoáng để khóa vệ tinh)',
+                  );
+                }
+              },
             ),
             Divider(
               height: 1,
@@ -1220,7 +1590,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               title: 'Hướng la bàn',
               subtitle: headingSubtitle,
               value: settings.showHeading,
-              onChanged: (v) => _controller.updateSettings(showHeading: v),
+              onChanged: (v) {
+                _controller.updateSettings(showHeading: v);
+                if (v &&
+                    (!_locationService.hasCompassHardware ||
+                        _locationService.isCompassUncalibrated)) {
+                  _showStudioNotice(
+                    _locationService.compassUnavailableReason ??
+                        'Thiết bị không có cảm biến la bàn',
+                  );
+                }
+              },
             ),
             Divider(
               height: 1,
@@ -1243,29 +1623,48 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: GestureDetector(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _activeTab = 2);
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.skyTint,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        'Đổi ảnh logo & kích thước →',
-                        style: TextStyle(
-                          color: c.skyText,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _activeTab = 2);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.skyTint,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Đổi ảnh logo & kích thước →',
+                            style: TextStyle(
+                              color: c.skyText,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      if (hasCustomLogoBrand)
+                        _buildResetPill(
+                          c,
+                          key: const ValueKey('studio_tab2_reset_logo_btn'),
+                          label: 'Đặt lại logo',
+                          onTap: () => _controller.updateSettings(
+                            customLogoBase64: '',
+                            appName: 'FULOOK',
+                            logoSizePercent: 100.0,
+                            showAppName: true,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -1279,6 +1678,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
             _buildSwitchRow(
               c,
               title: 'Mã SHA-256',
+              subtitle: 'Dấu vân tay SHA-256 + niêm phong chống sửa ảnh & metadata',
               value: settings.showHash,
               onChanged: (v) => _controller.updateSettings(showHash: v),
             ),
@@ -1294,7 +1694,27 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               title: 'Áp suất / Nhiệt độ',
               subtitle: sensorSubtitle,
               value: settings.showSensorData,
-              onChanged: (v) => _controller.updateSettings(showSensorData: v),
+              onChanged: (v) {
+                _controller.updateSettings(showSensorData: v);
+                if (v) {
+                  _locationService.startEnvironmentMonitoring(force: true);
+                  unawaited(
+                    _locationService
+                        .refreshEnvironmentNow(forceWeather: true)
+                        .then((res) {
+                      if (!mounted || !_controller.settings.showSensorData) {
+                        return;
+                      }
+                      if (!res.hasData) {
+                        _showStudioNotice(
+                          res.unavailableSummary ??
+                              'Máy không có cảm biến áp kế/nhiệt độ — cần mạng để lấy thời tiết',
+                        );
+                      }
+                    }),
+                  );
+                }
+              },
             ),
             Divider(
               height: 1,
@@ -1390,7 +1810,33 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
         ),
       ),
       const SizedBox(height: 16),
-      _buildSectionLabel(c, 'GHI CHÚ HIỆN TRƯỜNG'),
+      _buildSectionLabel(
+        c,
+        'GHI CHÚ HIỆN TRƯỜNG',
+        trailing: hasCustomNotes
+            ? _buildResetPill(
+                c,
+                key: const ValueKey('studio_reset_notes_btn'),
+                label: 'Đặt lại',
+                onTap: () {
+                  _projectFocus.unfocus();
+                  _inspectorFocus.unfocus();
+                  _noteFocus.unfocus();
+                  _projectController.clear();
+                  _inspectorController.clear();
+                  _noteController.clear();
+                  _controller.updateSettings(
+                    showProject: false,
+                    projectName: '',
+                    showInspector: false,
+                    inspectorName: '',
+                    showCustomNote: false,
+                    customNote: '',
+                  );
+                },
+              )
+            : null,
+      ),
       const SizedBox(height: 8),
       _buildCardContainer(
         c,
@@ -1404,7 +1850,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               controller: _projectController,
               focusNode: _projectFocus,
               hintText: 'VD: Công trình A1',
+              clearKey: const ValueKey('studio_clear_project_btn'),
               onChanged: (val) => _controller.updateSettings(projectName: val),
+              onClear: () => _controller.updateSettings(projectName: ''),
             ),
             Divider(
               height: 1,
@@ -1421,8 +1869,10 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               controller: _inspectorController,
               focusNode: _inspectorFocus,
               hintText: 'VD: Nguyễn Văn A',
+              clearKey: const ValueKey('studio_clear_inspector_btn'),
               onChanged: (val) =>
                   _controller.updateSettings(inspectorName: val),
+              onClear: () => _controller.updateSettings(inspectorName: ''),
             ),
             Divider(
               height: 1,
@@ -1439,7 +1889,9 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               controller: _noteController,
               focusNode: _noteFocus,
               hintText: 'Nhập ghi chú...',
+              clearKey: const ValueKey('studio_clear_note_btn'),
               onChanged: (val) => _controller.updateSettings(customNote: val),
+              onClear: () => _controller.updateSettings(customNote: ''),
             ),
           ],
         ),
@@ -1452,13 +1904,6 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     SettingsModel settings,
     String liveAddress,
   ) {
-    final useCustom = settings.useCustomAddress;
-    final subtitleText = useCustom
-        ? (settings.customAddress.trim().isNotEmpty
-              ? settings.customAddress.trim()
-              : 'Nhập tên phòng, tầng, hoặc công trường')
-        : liveAddress;
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 11, 4, 12),
       child: Column(
@@ -1480,7 +1925,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      subtitleText,
+                      liveAddress,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1510,230 +1955,39 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                     children: [
                       const SizedBox(height: 10),
                       Container(
-                        padding: const EdgeInsets.all(2.5),
+                        key: const ValueKey('studio_auto_gps_address_notice'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
                         decoration: BoxDecoration(
                           color: c.bgControl,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  if (!useCustom) return;
-                                  HapticFeedback.selectionClick();
-                                  _customAddressFocus.unfocus();
-                                  _controller.updateSettings(
-                                    useCustomAddress: false,
-                                    clearActiveSavedPlaceId: true,
-                                  );
-                                },
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 150),
-                                  curve: Curves.easeOutCubic,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 6.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: !useCustom
-                                        ? c.bgCard
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(7.5),
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      'Tự động GPS',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: !useCustom ? c.ink : c.ink2,
-                                        fontSize: 12,
-                                        fontWeight: !useCustom
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            Icon(
+                              Icons.verified_user_outlined,
+                              size: 15,
+                              color: c.skyText,
                             ),
+                            const SizedBox(width: 8),
                             Expanded(
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  if (useCustom) return;
-                                  HapticFeedback.selectionClick();
-                                  _controller.updateSettings(
-                                    useCustomAddress: true,
-                                  );
-                                },
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 150),
-                                  curve: Curves.easeOutCubic,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 6.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: useCustom
-                                        ? c.bgCard
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(7.5),
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      'Tự nhập địa chỉ',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: useCustom ? c.ink : c.ink2,
-                                        fontSize: 12,
-                                        fontWeight: useCustom
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
+                              child: Text(
+                                'Địa chỉ lấy tự động 100% từ GPS — không cho phép nhập tay để đảm bảo tính xác thực',
+                                style: TextStyle(
+                                  color: c.ink2,
+                                  fontSize: 11.5,
+                                  height: 1.35,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                      if (useCustom) ...[
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _customAddressController,
-                          focusNode: _customAddressFocus,
-                          onChanged: (val) =>
-                              _controller.updateSettings(customAddress: val),
-                          textInputAction: TextInputAction.done,
-                          style: TextStyle(
-                            color: c.ink,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: 'VD: Tầng 3, Phòng máy B2',
-                            hintStyle: TextStyle(color: c.muted, fontSize: 13),
-                            filled: true,
-                            fillColor: c.bgElevated,
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            alignment: WrapAlignment.end,
-                            children: [
-                              if (_customAddressController.text
-                                  .trim()
-                                  .isNotEmpty)
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: _saveCustomAddressToLocationCache,
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 160),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: _addressSavedFlash
-                                          ? c.skyTint
-                                          : c.bgControl,
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            _addressSavedFlash
-                                                ? Icons.check_circle_rounded
-                                                : Icons.bookmark_add_outlined,
-                                            size: 13,
-                                            color: _addressSavedFlash
-                                                ? c.skyText
-                                                : c.ink,
-                                          ),
-                                          const SizedBox(width: 5),
-                                          Text(
-                                            _addressSavedFlash
-                                                ? 'Đã lưu vị trí này'
-                                                : 'Lưu số nhà cho vị trí này',
-                                            maxLines: 1,
-                                            style: TextStyle(
-                                              color: _addressSavedFlash
-                                                  ? c.skyText
-                                                  : c.ink,
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  _customAddressFocus.unfocus();
-                                  _controller.updateSettings(
-                                    useCustomAddress: false,
-                                    clearActiveSavedPlaceId: true,
-                                  );
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: c.skyTint,
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.my_location_rounded,
-                                          size: 13,
-                                          color: c.skyText,
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          'Lấy từ GPS',
-                                          maxLines: 1,
-                                          style: TextStyle(
-                                            color: c.skyText,
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
                       const SizedBox(height: 12),
                       _buildSavedPlacesRow(c, settings, liveAddress),
                     ],
@@ -1935,23 +2189,29 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     SettingsModel settings,
     SavedPlace place,
   ) {
-    final active =
-        settings.activeSavedPlaceId == place.id ||
-        (settings.useCustomAddress &&
-            settings.customAddress.trim() == place.address.trim() &&
-            place.address.trim().isNotEmpty);
+    final active = settings.activeSavedPlaceId == place.id;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () {
+      onTap: () async {
         HapticFeedback.selectionClick();
-        _customAddressFocus.unfocus();
-        _customAddressController.text = place.address;
-        _controller.updateSettings(
-          showAddress: true,
-          useCustomAddress: true,
-          customAddress: place.address,
+        if (active) {
+          await _controller.updateSettings(clearActiveSavedPlaceId: true);
+          await _locationService.clearDistanceAnchor();
+          _showStudioNotice('Đã bỏ chọn mốc tham chiếu ${place.name}');
+          return;
+        }
+        await _locationService.setDistanceAnchor(
+          label: place.name,
+          latitude: place.latitude,
+          longitude: place.longitude,
+        );
+        await _controller.updateSettings(
+          showAnchorDistance: true,
           activeSavedPlaceId: place.id,
+        );
+        _showStudioNotice(
+          'Đã đặt mốc đo khoảng cách: ${place.name} (địa chỉ vẫn lấy từ GPS)',
         );
       },
       onLongPress: () => _deleteSavedPlace(place),
@@ -2017,9 +2277,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     String liveAddress,
   ) async {
     HapticFeedback.selectionClick();
-    final currentText = settings.useCustomAddress
-        ? _customAddressController.text.trim()
-        : (_currentAddress ?? '').trim();
+    final currentText = (_currentAddress ?? '').trim();
     final seedAddress = currentText.isNotEmpty
         ? currentText
         : (liveAddress == 'Chưa có địa chỉ GPS' ? '' : liveAddress);
@@ -2037,13 +2295,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
 
     if (result == null || !mounted) return;
     final nameText = result.name.trim();
-    final addrText = result.address.trim();
+    final addrText = seedAddress;
     if (nameText.isEmpty && addrText.isEmpty) {
       final messenger = ScaffoldMessenger.maybeOf(context);
       messenger?.clearSnackBars();
       messenger?.showSnackBar(
         const SnackBar(
-          content: Text('Vui lòng nhập tên hoặc địa chỉ'),
+          content: Text('Vui lòng nhập tên gợi nhớ'),
           duration: Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
         ),
@@ -2060,11 +2318,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     if (!mounted) return;
 
     if (created != null) {
-      _customAddressController.text = created.address;
+      await _locationService.setDistanceAnchor(
+        label: created.name,
+        latitude: created.latitude,
+        longitude: created.longitude,
+      );
       await _controller.updateSettings(
-        showAddress: true,
-        useCustomAddress: true,
-        customAddress: created.address,
+        showAnchorDistance: true,
         activeSavedPlaceId: created.id,
       );
     }
@@ -2189,6 +2449,8 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     required FocusNode focusNode,
     required String hintText,
     required ValueChanged<String> onChanged,
+    Key? clearKey,
+    VoidCallback? onClear,
   }) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 11, 4, 12),
@@ -2232,32 +2494,25 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 horizontal: 12,
                 vertical: 10,
               ),
+              suffixIcon: controller.text.isNotEmpty
+                  ? IconButton(
+                      key: clearKey,
+                      tooltip: 'Xóa $title',
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: c.muted,
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        controller.clear();
+                        onClear?.call();
+                      },
+                    )
+                  : null,
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Future<void> _saveCustomAddressToLocationCache() async {
-    final text = _customAddressController.text.trim();
-    if (text.isEmpty) return;
-    HapticFeedback.mediumImpact();
-    _customAddressFocus.unfocus();
-    await _locationService.cacheManualAddress(text);
-    if (!mounted) return;
-    _addressSavedTimer?.cancel();
-    setState(() => _addressSavedFlash = true);
-    _addressSavedTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _addressSavedFlash = false);
-    });
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.clearSnackBars();
-    messenger?.showSnackBar(
-      const SnackBar(
-        content: Text('Đã lưu số nhà cho vị trí GPS hiện tại'),
-        duration: Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
       ),
     );
   }
@@ -2286,13 +2541,29 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Vị trí tem (4 góc)',
-                style: TextStyle(
-                  color: c.ink,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Vị trí tem (4 góc)',
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (settings.watermarkPosition !=
+                      WatermarkPosition.bottomLeft)
+                    _buildResetPill(
+                      c,
+                      key: const ValueKey('studio_reset_position_btn'),
+                      label: 'Đặt lại',
+                      onTap: () => _controller.updateSettings(
+                        watermarkPosition: WatermarkPosition.bottomLeft,
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 10),
               Row(
@@ -2378,6 +2649,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                           ),
                         ),
                       ),
+                      if ((settings.fontScalePercent - 100.0).abs() > 0.5) ...[
+                        _buildResetPill(
+                          c,
+                          key: const ValueKey('studio_reset_font_scale_btn'),
+                          label: 'Đặt lại',
+                          onTap: () => _controller.updateSettings(
+                            fontScalePercent: 100.0,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       Text(
                         fontSizeLabel,
                         style: TextStyle(
@@ -2439,6 +2721,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                           ),
                         ),
                       ),
+                      if (settings.stampBgOpacity > 0.005) ...[
+                        _buildResetPill(
+                          c,
+                          key: const ValueKey('studio_reset_bg_opacity_btn'),
+                          label: 'Đặt lại',
+                          onTap: () => _controller.updateSettings(
+                            stampBgOpacity: 0.0,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       Text(
                         glassLabel,
                         style: TextStyle(
@@ -2496,13 +2789,28 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Màu thanh nhấn',
-                style: TextStyle(
-                  color: c.ink,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Màu thanh nhấn',
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (settings.accentBarColorValue != 0xFFFFFFFF)
+                    _buildResetPill(
+                      c,
+                      key: const ValueKey('studio_reset_accent_btn'),
+                      label: 'Đặt lại',
+                      onTap: () => _controller.updateSettings(
+                        accentBarColorValue: 0xFFFFFFFF,
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 10),
               Wrap(
@@ -2570,13 +2878,28 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Đổ bóng chữ',
-                style: TextStyle(
-                  color: c.ink,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Đổ bóng chữ',
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (settings.shadowStyle != WatermarkShadowStyle.soft)
+                    _buildResetPill(
+                      c,
+                      key: const ValueKey('studio_reset_shadow_btn'),
+                      label: 'Đặt lại',
+                      onTap: () => _controller.updateSettings(
+                        shadowStyle: WatermarkShadowStyle.soft,
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 10),
               Container(
@@ -2727,6 +3050,16 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                 ),
               ),
             ),
+            if ((settings.logoSizePercent - 100.0).abs() > 0.5) ...[
+              _buildResetPill(
+                c,
+                key: const ValueKey('studio_reset_logo_size_btn'),
+                label: 'Đặt lại cỡ',
+                onTap: () =>
+                    _controller.updateSettings(logoSizePercent: 100.0),
+              ),
+              const SizedBox(width: 8),
+            ],
             Text(
               'Cỡ $logoPct%',
               style: TextStyle(
@@ -2822,29 +3155,21 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                     ),
                   ),
                   if (settings.customLogoBase64.trim().isNotEmpty)
-                    _TactilePressScale(
+                    _buildResetPill(
+                      c,
                       key: const ValueKey('studio_reset_logo_btn'),
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        _controller.updateSettings(customLogoBase64: '');
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.bgControl,
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Text(
-                          'Logo gốc',
-                          style: TextStyle(
-                            color: c.ink2,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                      label: 'Đặt lại logo',
+                      onTap: () =>
+                          _controller.updateSettings(customLogoBase64: ''),
+                    ),
+                  if (settings.appName.trim() != 'FULOOK')
+                    _buildResetPill(
+                      c,
+                      key: const ValueKey('studio_reset_brand_name_btn'),
+                      label: 'Đặt lại tên',
+                      onTap: () => _controller.updateSettings(
+                        appName: 'FULOOK',
+                        showAppName: true,
                       ),
                     ),
                 ],
@@ -3050,17 +3375,115 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     );
   }
 
-  Widget _buildSectionLabel(FulookColors c, String title) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: c.muted,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.7,
+  Widget _buildResetPill(
+    FulookColors c, {
+    Key? key,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return _TactilePressScale(
+      key: key,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+        decoration: BoxDecoration(
+          color: c.bgControl,
+          borderRadius: BorderRadius.circular(999),
         ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.restart_alt_rounded, size: 13, color: c.skyText),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                color: c.skyText,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStudioResetFooter(FulookColors c, SettingsModel settings) {
+    final hasCustom = StampStudioScreen.hasCustomStampSettings(settings);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 18, 4, 6),
+      child: Center(
+        child: _TactilePressScale(
+          key: const ValueKey('studio_footer_reset_btn'),
+          onTap: _confirmAndResetAllStampSettings,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              color: hasCustom ? c.dangerTint : c.bgControl,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.restart_alt_rounded,
+                    size: 16,
+                    color: hasCustom ? c.danger : c.muted,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    hasCustom
+                        ? 'Đặt lại toàn bộ tem mặc định'
+                        : 'Tem đang ở cài đặt mặc định',
+                    style: TextStyle(
+                      color: hasCustom ? c.danger : c.muted,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionLabel(
+    FulookColors c,
+    String title, {
+    Widget? trailing,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, right: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.muted,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.7,
+              ),
+            ),
+          ),
+          if (trailing != null) ...[
+            const SizedBox(width: 8),
+            trailing,
+          ],
+        ],
       ),
     );
   }
@@ -3316,25 +3739,25 @@ class _PinPlaceDialog extends StatefulWidget {
 
 class _PinPlaceDialogState extends State<_PinPlaceDialog> {
   late final TextEditingController _nameCtrl;
-  late final TextEditingController _addrCtrl;
 
   @override
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.initialName);
-    _addrCtrl = TextEditingController(text: widget.initialAddress);
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
-    _addrCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.fulook;
+    final gpsAddr = widget.initialAddress.trim().isNotEmpty
+        ? widget.initialAddress.trim()
+        : 'Địa chỉ lấy tự động từ GPS';
     return AlertDialog(
       backgroundColor: c.bgCard,
       shape: RoundedRectangleBorder(
@@ -3354,7 +3777,7 @@ class _PinPlaceDialogState extends State<_PinPlaceDialog> {
           children: [
             TextField(
               controller: _nameCtrl,
-              textInputAction: TextInputAction.next,
+              textInputAction: TextInputAction.done,
               style: TextStyle(color: c.ink, fontSize: 13.5),
               decoration: InputDecoration(
                 hintText: 'Tên địa điểm (VD: Trạm B2)',
@@ -3369,22 +3792,25 @@ class _PinPlaceDialogState extends State<_PinPlaceDialog> {
               ),
             ),
             const SizedBox(height: 10),
-            TextField(
-              controller: _addrCtrl,
-              minLines: 1,
-              maxLines: 2,
-              textInputAction: TextInputAction.done,
-              style: TextStyle(color: c.ink, fontSize: 13.5),
-              decoration: InputDecoration(
-                hintText: 'Số nhà, đường, khu vực...',
-                hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
-                filled: true,
-                fillColor: c.bgControl,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: c.bgControl,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.gps_fixed_rounded, size: 15, color: c.skyText),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      gpsAddr,
+                      style: TextStyle(color: c.ink2, fontSize: 12.5, height: 1.35),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -3398,7 +3824,7 @@ class _PinPlaceDialogState extends State<_PinPlaceDialog> {
         TextButton(
           onPressed: () => Navigator.of(context).pop((
             name: _nameCtrl.text,
-            address: _addrCtrl.text,
+            address: widget.initialAddress.trim(),
           )),
           style: TextButton.styleFrom(foregroundColor: c.skyDeep),
           child: const Text(
@@ -3447,13 +3873,32 @@ class _BrandNameDialogState extends State<_BrandNameDialog> {
       content: TextField(
         controller: _ctrl,
         autofocus: true,
+        onChanged: (_) => setState(() {}),
         style: TextStyle(color: c.ink, fontSize: 14),
         decoration: InputDecoration(
           hintText: 'VD: FULOOK hoặc để trống nếu chỉ hiện logo',
           hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+          suffixIcon: _ctrl.text.isNotEmpty
+              ? IconButton(
+                  tooltip: 'Xóa tên',
+                  icon: Icon(Icons.close_rounded, size: 16, color: c.muted),
+                  onPressed: () {
+                    setState(() => _ctrl.clear());
+                  },
+                )
+              : null,
         ),
       ),
       actions: [
+        if (_ctrl.text.trim() != 'FULOOK')
+          TextButton(
+            key: const ValueKey('studio_brand_dialog_reset_btn'),
+            onPressed: () => Navigator.of(context).pop('FULOOK'),
+            child: Text(
+              'Mặc định',
+              style: TextStyle(color: c.skyText, fontWeight: FontWeight.w600),
+            ),
+          ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: Text('Hủy', style: TextStyle(color: c.ink2)),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -12,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/report_modal.dart';
 import 'package:fulook/services/location_service.dart';
@@ -19,6 +21,7 @@ import 'package:fulook/services/offline_pdf_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/fulook_watermark_widget.dart';
+import 'package:fulook/widgets/gallery/offline_map_view.dart';
 
 enum GalleryViewMode { photos, map }
 
@@ -362,11 +365,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
   final Set<String> _selectedPaths = {};
   final List<String> _selectionOrder = [];
   bool _isStitching = false;
-  String? _selectedMapPinPath;
-  int _selectedClusterIndex = 0;
-  bool _isRefreshingMap = false;
-  final TransformationController _mapTransformController =
-      TransformationController();
 
   @override
   void initState() {
@@ -400,7 +398,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
     _VideoGridInfoCache.cancelPending();
     _searchController.dispose();
     _searchFocusNode.dispose();
-    _mapTransformController.dispose();
     super.dispose();
   }
 
@@ -460,11 +457,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
         if (_selectedPaths.isEmpty && _isSelectionMode && photos.isEmpty) {
           _isSelectionMode = false;
         }
-        if (_selectedMapPinPath != null &&
-            !existingPaths.contains(_selectedMapPinPath)) {
-          _selectedMapPinPath = null;
-          _selectedClusterIndex = 0;
-        }
         _isLoading = false;
       });
     } catch (e) {
@@ -477,8 +469,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
           _selectedPaths.clear();
           _selectionOrder.clear();
           _isSelectionMode = false;
-          _selectedMapPinPath = null;
-          _selectedClusterIndex = 0;
           _isLoading = false;
         });
       }
@@ -874,8 +864,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
     Object? result;
     try {
       result = await Navigator.of(context).push<Object?>(
-        MaterialPageRoute<Object?>(
-          builder: (context) => FullScreenPhotoViewer(
+        FulookTransitions.fadeScaleRoute<Object?>(
+          page: FullScreenPhotoViewer(
             photos: List<File>.from(filtered),
             initialIndex: safeIndex,
             initialMetadata: Map<String, MediaMetadata?>.from(_metadataCache),
@@ -970,18 +960,54 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             )
                           : KeyedSubtree(
                               key: const ValueKey('gallery_mode_map'),
-                              child: _buildOfflineVectorMap(
-                                c: c,
-                                filtered: filtered,
-                                settings: settings,
-                                padding: padding,
+                              child: OfflineMapView(
+                                mediaFiles: filtered,
+                                metadataByPath: _metadataCache,
+                                coordinateFormat: settings.coordinateFormat,
+                                safePadding: padding,
+                                onRefresh: () => Future.wait([
+                                  LocationService.instance.refreshLocationNow(),
+                                  _loadPhotos(showSpinner: false),
+                                ]),
+                                onOpenMedia: (idx) =>
+                                    _openViewer(filtered, idx),
+                                photoThumbnailBuilder: (
+                                  file, {
+                                  width,
+                                  height,
+                                  cacheWidth,
+                                }) =>
+                                    _buildGalleryPhotoImage(
+                                  file,
+                                  width: width,
+                                  height: height,
+                                  fit: BoxFit.cover,
+                                  cacheWidth: cacheWidth,
+                                  fadeIn: true,
+                                  errorBuilder: (_, _, _) => Container(
+                                    color: c.bgControl,
+                                    child: Icon(
+                                      Icons.broken_image_outlined,
+                                      color: c.muted,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ),
+                                locationLabelBuilder: _shortLocationLabel,
+                                fileNameBuilder: _extractFileName,
                               ),
                             ),
                     ),
                   ),
                 ),
-                if (_isSelectionMode && _viewMode == GalleryViewMode.photos)
-                  _buildMultiSelectBar(c, settings, padding),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.bottomCenter,
+                  child: (_isSelectionMode && _viewMode == GalleryViewMode.photos)
+                      ? _buildMultiSelectBar(c, settings, padding)
+                      : const SizedBox.shrink(),
+                ),
               ],
             ),
           ),
@@ -1029,24 +1055,41 @@ class _GalleryScreenState extends State<GalleryScreen> {
               },
             ),
             Expanded(
-              child: Text(
-                _isSelectionMode
-                    ? 'Đã chọn ${_selectedPaths.length}'
-                    : 'Thư viện & Dự án',
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: c.ink,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.2,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  _isSelectionMode
+                      ? 'Đã chọn ${_selectedPaths.length}'
+                      : 'Thư viện & Dự án',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                  ),
                 ),
               ),
             ),
-            if (!_isSelectionMode)
+            if (!_isSelectionMode) ...[
               SizedBox(
-                width: 38,
+                width: 34,
+                height: 38,
+                child: IconButton(
+                  key: const ValueKey('gallery_integrity_audit_btn'),
+                  padding: EdgeInsets.zero,
+                  onPressed: _photos.isEmpty ? null : _showBatchIntegrityAuditSheet,
+                  tooltip: 'Kiểm tra toàn vẹn SHA-256',
+                  icon: Icon(
+                    Icons.verified_user_outlined,
+                    color: _photos.isEmpty ? c.muted : c.skyText,
+                    size: 19,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 36,
                 height: 38,
                 child: IconButton(
                   padding: EdgeInsets.zero,
@@ -1061,6 +1104,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   ),
                 ),
               ),
+            ],
             TextButton(
               onPressed: _isSelectionMode
                   ? _exitSelectionMode
@@ -1088,6 +1132,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
   }
 
+  Future<void> _showBatchIntegrityAuditSheet() async {
+    HapticFeedback.selectionClick();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _BatchIntegrityAuditSheet(files: _photos),
+    );
+  }
+
   Widget _buildSearchDrawer(FulookColors c, EdgeInsets padding) {
     return AnimatedSize(
       duration: const Duration(milliseconds: 160),
@@ -1111,8 +1165,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                     onChanged: (val) {
                       setState(() {
                         _searchQuery = val;
-                        _selectedMapPinPath = null;
-                        _selectedClusterIndex = 0;
                       });
                     },
                     textInputAction: TextInputAction.search,
@@ -1395,8 +1447,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
           HapticFeedback.selectionClick();
           setState(() {
             _activeFilter = filter;
-            _selectedMapPinPath = null;
-            _selectedClusterIndex = 0;
             if (_isSelectionMode) {
               final valid = _computeFilteredPhotos(settings)
                   .map((f) => f.path)
@@ -1918,761 +1968,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
   }
 
-  Widget _buildOfflineVectorMap({
-    required FulookColors c,
-    required List<File> filtered,
-    required SettingsModel settings,
-    required EdgeInsets padding,
-  }) {
-    final geotagged = <_GeotaggedMediaItem>[];
-    for (int i = 0; i < filtered.length; i++) {
-      final f = filtered[i];
-      final meta = _metadataCache[f.path];
-      if (meta?.latitude != null &&
-          meta?.longitude != null &&
-          meta!.latitude!.isFinite &&
-          meta.longitude!.isFinite &&
-          (meta.latitude != 0.0 || meta.longitude != 0.0)) {
-        geotagged.add(
-          _GeotaggedMediaItem(
-            file: f,
-            metadata: meta,
-            filteredIndex: i,
-            isVideo: StorageService.isVideoFile(f),
-          ),
-        );
-      }
-    }
-
-    final clusters = _clusterGeotaggedItems(geotagged);
-    _MapCluster? selectedCluster;
-    if (_selectedMapPinPath != null) {
-      for (final cluster in clusters) {
-        if (cluster.items.any((it) => it.file.path == _selectedMapPinPath)) {
-          selectedCluster = cluster;
-          break;
-        }
-      }
-    }
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final mapWidth = math.max(1.0, constraints.maxWidth);
-        final mapHeight = math.max(1.0, constraints.maxHeight);
-        final bounds = _MapGeoBounds.fromItems(geotagged);
-        final projected = _projectClusters(
-          clusters,
-          bounds,
-          Size(mapWidth, mapHeight),
-        );
-
-        final sortedPins = List<_ProjectedClusterPin>.from(projected);
-        if (selectedCluster != null) {
-          final selId = selectedCluster.id;
-          sortedPins.sort((a, b) {
-            final aSel = a.cluster.id == selId ? 1 : 0;
-            final bSel = b.cluster.id == selId ? 1 : 0;
-            return aSel.compareTo(bSel);
-          });
-        }
-
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            GestureDetector(
-              onTap: () {
-                if (_selectedMapPinPath != null) {
-                  setState(() {
-                    _selectedMapPinPath = null;
-                    _selectedClusterIndex = 0;
-                  });
-                }
-              },
-              child: InteractiveViewer(
-                transformationController: _mapTransformController,
-                minScale: 1.0,
-                maxScale: 4.5,
-                boundaryMargin: const EdgeInsets.all(32),
-                child: SizedBox(
-                  width: mapWidth,
-                  height: mapHeight,
-                  child: ValueListenableBuilder<Matrix4>(
-                    valueListenable: _mapTransformController,
-                    builder: (context, matrix, _) {
-                      final zoomScale = matrix.getMaxScaleOnAxis().clamp(
-                        1.0,
-                        4.5,
-                      );
-                      final pinInvScale = 1.0 / zoomScale;
-                      return Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Positioned.fill(
-                            child: CustomPaint(
-                              painter: _CoordinateGridMapPainter(
-                                isDark: c.isDark,
-                                bounds: bounds,
-                                zoomScale: zoomScale,
-                              ),
-                            ),
-                          ),
-                          for (final p in sortedPins)
-                            _buildMapPin(
-                              c: c,
-                              projected: p,
-                              invScale: pinInvScale,
-                              isSelected: selectedCluster?.id == p.cluster.id,
-                            ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ),
-
-            // Top-left point count pill
-            Positioned(
-              top: 12,
-              left: padding.left + 12,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: c.bgCard.withValues(alpha: 0.94),
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Text(
-                  '${geotagged.length} điểm GPS',
-                  style: TextStyle(
-                    color: c.ink,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-
-            // Top-right Fit-all & GPS refresh controls
-            Positioned(
-              top: 12,
-              right: padding.right + 12,
-              child: Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: c.bgCard.withValues(alpha: 0.94),
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _mapActionIconBtn(
-                      c: c,
-                      icon: Icons.fit_screen_rounded,
-                      tooltip: 'Thu gọn toàn bộ điểm',
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        _mapTransformController.value = Matrix4.identity();
-                      },
-                    ),
-                    Container(width: 1, height: 16, color: c.hairline),
-                    _mapActionIconBtn(
-                      c: c,
-                      icon: Icons.my_location_rounded,
-                      tooltip: 'Làm mới GPS',
-                      isLoading: _isRefreshingMap,
-                      onTap: _refreshMapGps,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            if (geotagged.isEmpty)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 320),
-                    child: Container(
-                      padding: const EdgeInsets.all(18),
-                      decoration: BoxDecoration(
-                        color: c.bgCard.withValues(alpha: 0.95),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.location_on_outlined,
-                            color: c.skyDeep,
-                            size: 28,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Chưa có điểm GPS trên bản đồ',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: c.ink,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Ảnh và video có tọa độ sẽ hiển thị tại đây.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: c.ink2, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-            if (selectedCluster != null)
-              Positioned(
-                left: padding.left + 12,
-                right: padding.right + 12,
-                bottom: padding.bottom + 12,
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 560),
-                    child: _buildMapCalloutCard(
-                      c: c,
-                      cluster: selectedCluster,
-                      filtered: filtered,
-                      coordFormat: settings.coordinateFormat,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _mapActionIconBtn({
-    required FulookColors c,
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback onTap,
-    bool isLoading = false,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: isLoading ? null : onTap,
-        child: SizedBox(
-          width: 30,
-          height: 28,
-          child: Center(
-            child: isLoading
-                ? SizedBox(
-                    width: 13,
-                    height: 13,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: c.skyDeep,
-                    ),
-                  )
-                : Icon(icon, size: 16, color: c.ink),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _refreshMapGps() async {
-    if (_isRefreshingMap) return;
-    HapticFeedback.selectionClick();
-    setState(() => _isRefreshingMap = true);
-    try {
-      await Future.wait([
-        LocationService.instance.refreshLocationNow(),
-        _loadPhotos(showSpinner: false),
-      ]);
-      if (mounted) {
-        _mapTransformController.value = Matrix4.identity();
-      }
-    } catch (_) {
-    } finally {
-      if (mounted) setState(() => _isRefreshingMap = false);
-    }
-  }
-
-  List<_MapCluster> _clusterGeotaggedItems(List<_GeotaggedMediaItem> items) {
-    if (items.isEmpty) return const [];
-    final clusters = <List<_GeotaggedMediaItem>>[];
-    const double clusterThresholdMeters = 25.0;
-
-    for (final item in items) {
-      final lat = item.metadata.latitude!;
-      final lng = item.metadata.longitude!;
-      bool merged = false;
-      for (final group in clusters) {
-        final anchor = group.first.metadata;
-        final dist = Geolocator.distanceBetween(
-          anchor.latitude!,
-          anchor.longitude!,
-          lat,
-          lng,
-        );
-        if (dist <= clusterThresholdMeters) {
-          group.add(item);
-          merged = true;
-          break;
-        }
-      }
-      if (!merged) {
-        clusters.add([item]);
-      }
-    }
-
-    return [
-      for (final group in clusters)
-        _MapCluster(
-          id: group.first.file.path,
-          latitude: group.first.metadata.latitude!,
-          longitude: group.first.metadata.longitude!,
-          items: List<_GeotaggedMediaItem>.unmodifiable(group),
-        ),
-    ];
-  }
-
-  List<_ProjectedClusterPin> _projectClusters(
-    List<_MapCluster> clusters,
-    _MapGeoBounds bounds,
-    Size canvasSize,
-  ) {
-    if (clusters.isEmpty) return const [];
-    final padLeft = math.min(48.0, canvasSize.width * 0.14);
-    final padRight = math.min(48.0, canvasSize.width * 0.14);
-    final padTop = math.min(72.0, canvasSize.height * 0.22);
-    final padBottom = math.min(112.0, canvasSize.height * 0.30);
-
-    final usableW = math.max(1.0, canvasSize.width - padLeft - padRight);
-    final usableH = math.max(1.0, canvasSize.height - padTop - padBottom);
-
-    final minClampX = math.min(padLeft * 0.5, canvasSize.width * 0.5);
-    final maxClampX = math.max(minClampX, canvasSize.width - padRight * 0.5);
-    final minClampY = math.min(padTop * 0.7, canvasSize.height * 0.5);
-    final maxClampY = math.max(minClampY, canvasSize.height - padBottom * 0.5);
-    const double minPinDistSq = 28.0 * 28.0;
-
-    final result = <_ProjectedClusterPin>[];
-    for (final cluster in clusters) {
-      final lat = cluster.latitude;
-      final lng = cluster.longitude;
-
-      final normX = ((lng - bounds.minLng) / bounds.lngSpan).clamp(0.0, 1.0);
-      final normY = (1.0 - ((lat - bounds.minLat) / bounds.latSpan)).clamp(
-        0.0,
-        1.0,
-      );
-
-      final basePx = padLeft + normX * usableW;
-      final basePy = padTop + normY * usableH;
-      double px = basePx;
-      double py = basePy;
-
-      bool collides(double cx, double cy) {
-        for (final existing in result) {
-          final dx = existing.position.dx - cx;
-          final dy = existing.position.dy - cy;
-          if (dx * dx + dy * dy < minPinDistSq) return true;
-        }
-        return false;
-      }
-
-      if (collides(px, py)) {
-        for (int step = 1; step <= 24; step++) {
-          final angle = step * 2.399963229728653;
-          final radius = 28.0 + 10.0 * math.sqrt(step.toDouble());
-          px = (basePx + math.cos(angle) * radius).clamp(minClampX, maxClampX);
-          py = (basePy + math.sin(angle) * radius).clamp(minClampY, maxClampY);
-          if (!collides(px, py)) break;
-        }
-      }
-
-      result.add(
-        _ProjectedClusterPin(cluster: cluster, position: Offset(px, py)),
-      );
-    }
-    return result;
-  }
-
-  Widget _buildMapPin({
-    required FulookColors c,
-    required _ProjectedClusterPin projected,
-    required double invScale,
-    required bool isSelected,
-  }) {
-    final cluster = projected.cluster;
-    final item = cluster.items.first;
-    final count = cluster.items.length;
-    final baseLabel = _shortLocationLabel(
-      item.metadata,
-      item.metadata.timestamp,
-    );
-    final label = count > 1 ? '$baseLabel ($count)' : baseLabel;
-    final pinHalo = isSelected ? 34.0 : 28.0;
-    const double anchorW = 122.0;
-    const double anchorH = 62.0;
-    const double dotCenterY = 44.0;
-
-    return Positioned(
-      left: projected.position.dx - (anchorW / 2),
-      top: projected.position.dy - dotCenterY,
-      width: anchorW,
-      height: anchorH,
-      child: Transform.scale(
-        scale: invScale,
-        alignment: const Alignment(
-          0.0,
-          (dotCenterY - anchorH / 2) / (anchorH / 2),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                setState(() {
-                  _selectedMapPinPath = item.file.path;
-                  _selectedClusterIndex = 0;
-                });
-              },
-              child: Container(
-                constraints: const BoxConstraints(maxWidth: 120),
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: isSelected ? c.skyDeep : c.bgCard,
-                  borderRadius: BorderRadius.circular(10),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.10),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: isSelected ? c.onAccent : c.ink,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 3),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                setState(() {
-                  _selectedMapPinPath = item.file.path;
-                  _selectedClusterIndex = 0;
-                });
-              },
-              child: SizedBox(
-                width: 36,
-                height: 34,
-                child: Center(
-                  child: Container(
-                    width: pinHalo,
-                    height: pinHalo,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: c.sky.withValues(alpha: isSelected ? 0.32 : 0.22),
-                    ),
-                    child: Center(
-                      child: count > 1
-                          ? Container(
-                              constraints: const BoxConstraints(
-                                minWidth: 20,
-                                minHeight: 20,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(10),
-                                color: c.skyDeep,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2,
-                                ),
-                              ),
-                              child: Center(
-                                widthFactor: 1,
-                                heightFactor: 1,
-                                child: Text(
-                                  '$count',
-                                  style: TextStyle(
-                                    color: c.onAccent,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                            )
-                          : Container(
-                              width: isSelected ? 16 : 13,
-                              height: isSelected ? 16 : 13,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: c.skyDeep,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2.2,
-                                ),
-                              ),
-                            ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMapCalloutCard({
-    required FulookColors c,
-    required _MapCluster cluster,
-    required List<File> filtered,
-    required CoordinateFormat coordFormat,
-  }) {
-    final safeIdx = _selectedClusterIndex.clamp(0, cluster.items.length - 1);
-    final item = cluster.items[safeIdx];
-    final meta = item.metadata;
-    final addr = (meta.address != null && meta.address!.trim().isNotEmpty)
-        ? meta.address!.trim()
-        : _extractFileName(item.file.path);
-    final tsStr = DateFormat('HH:mm · dd/MM/yyyy').format(meta.timestamp);
-    final coordStr = LocationService.formatCoordinatesFromLatLngWithFormat(
-      meta.latitude!,
-      meta.longitude!,
-      coordFormat,
-    );
-
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.12),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (cluster.items.length > 1) ...[
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: c.skyTint,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'Nhóm ${cluster.items.length} mục',
-                      style: TextStyle(
-                        color: c.skyText,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  GestureDetector(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _selectedClusterIndex =
-                            (safeIdx - 1 + cluster.items.length) %
-                            cluster.items.length;
-                      });
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        Icons.chevron_left_rounded,
-                        size: 18,
-                        color: c.ink,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '${safeIdx + 1}/${cluster.items.length}',
-                    style: TextStyle(
-                      color: c.ink2,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: 'monospace',
-                    ),
-                  ),
-                  GestureDetector(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _selectedClusterIndex =
-                            (safeIdx + 1) % cluster.items.length;
-                      });
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 18,
-                        color: c.ink,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: SizedBox(
-                  width: 52,
-                  height: 52,
-                  child: item.isVideo
-                      ? Container(
-                          color: const Color(0xFF0F172A),
-                          child: const Icon(
-                            Icons.play_circle_filled_rounded,
-                            color: Colors.white,
-                            size: 26,
-                          ),
-                        )
-                      : _buildGalleryPhotoImage(
-                          item.file,
-                          width: 52,
-                          height: 52,
-                          fit: BoxFit.cover,
-                          cacheWidth: 160,
-                          fadeIn: true,
-                          errorBuilder: (_, _, _) => Container(
-                            color: c.bgControl,
-                            child: Icon(
-                              Icons.broken_image_outlined,
-                              color: c.muted,
-                              size: 20,
-                            ),
-                          ),
-                        ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      addr,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.ink,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      tsStr,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.ink2, fontSize: 11.5),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      coordStr,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.skyText,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              ElevatedButton(
-                onPressed: () => _openViewer(filtered, item.filteredIndex),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: c.skyDeep,
-                  foregroundColor: c.onAccent,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
-                  ),
-                  minimumSize: const Size(50, 36),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                child: const Text(
-                  'Xem',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildEmptyState(FulookColors c, bool isLandscape) {
     final hasSearch = _searchQuery.trim().isNotEmpty;
     final String emptyTitle;
@@ -2793,247 +2088,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
         );
       },
     );
-  }
-}
-
-class _GeotaggedMediaItem {
-  final File file;
-  final MediaMetadata metadata;
-  final int filteredIndex;
-  final bool isVideo;
-
-  const _GeotaggedMediaItem({
-    required this.file,
-    required this.metadata,
-    required this.filteredIndex,
-    required this.isVideo,
-  });
-}
-
-class _MapCluster {
-  final String id;
-  final double latitude;
-  final double longitude;
-  final List<_GeotaggedMediaItem> items;
-
-  const _MapCluster({
-    required this.id,
-    required this.latitude,
-    required this.longitude,
-    required this.items,
-  });
-}
-
-class _ProjectedClusterPin {
-  final _MapCluster cluster;
-  final Offset position;
-
-  const _ProjectedClusterPin({required this.cluster, required this.position});
-}
-
-class _MapGeoBounds {
-  final double minLat;
-  final double maxLat;
-  final double minLng;
-  final double maxLng;
-
-  const _MapGeoBounds({
-    required this.minLat,
-    required this.maxLat,
-    required this.minLng,
-    required this.maxLng,
-  });
-
-  double get latSpan => math.max(0.0001, maxLat - minLat);
-  double get lngSpan => math.max(0.0001, maxLng - minLng);
-
-  factory _MapGeoBounds.fromItems(List<_GeotaggedMediaItem> items) {
-    if (items.isEmpty) {
-      return const _MapGeoBounds(
-        minLat: 10.0,
-        maxLat: 22.0,
-        minLng: 102.0,
-        maxLng: 110.0,
-      );
-    }
-
-    double minLat = items.first.metadata.latitude!;
-    double maxLat = minLat;
-    double minLng = items.first.metadata.longitude!;
-    double maxLng = minLng;
-
-    for (final item in items.skip(1)) {
-      final lat = item.metadata.latitude!;
-      final lng = item.metadata.longitude!;
-      if (lat < minLat) minLat = lat;
-      if (lat > maxLat) maxLat = lat;
-      if (lng < minLng) minLng = lng;
-      if (lng > maxLng) maxLng = lng;
-    }
-
-    final rawLatSpan = maxLat - minLat;
-    final rawLngSpan = maxLng - minLng;
-
-    if (rawLatSpan < 0.004) {
-      final mid = (minLat + maxLat) / 2.0;
-      minLat = mid - 0.004;
-      maxLat = mid + 0.004;
-    } else {
-      final pad = rawLatSpan * 0.16;
-      minLat -= pad;
-      maxLat += pad;
-    }
-
-    if (rawLngSpan < 0.004) {
-      final mid = (minLng + maxLng) / 2.0;
-      minLng = mid - 0.004;
-      maxLng = mid + 0.004;
-    } else {
-      final pad = rawLngSpan * 0.16;
-      minLng -= pad;
-      maxLng += pad;
-    }
-
-    return _MapGeoBounds(
-      minLat: minLat,
-      maxLat: maxLat,
-      minLng: minLng,
-      maxLng: maxLng,
-    );
-  }
-}
-
-/// Neutral topographic coordinate grid with real lat/lng graticule lines,
-/// compass North badge, and dynamic distance scale bar.
-class _CoordinateGridMapPainter extends CustomPainter {
-  final bool isDark;
-  final _MapGeoBounds bounds;
-  final double zoomScale;
-
-  const _CoordinateGridMapPainter({
-    required this.isDark,
-    required this.bounds,
-    required this.zoomScale,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-
-    final bgPaint = Paint()
-      ..color = isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9);
-    canvas.drawRect(Offset.zero & size, bgPaint);
-
-    // Subtle sub-grid
-    final subGridPaint = Paint()
-      ..color = (isDark ? Colors.white : const Color(0xFF0F172A)).withValues(
-        alpha: 0.04,
-      )
-      ..strokeWidth = 0.6;
-    const subDivs = 12;
-    for (int i = 1; i < subDivs; i++) {
-      final x = w * i / subDivs;
-      final y = h * i / subDivs;
-      canvas.drawLine(Offset(x, 0), Offset(x, h), subGridPaint);
-      canvas.drawLine(Offset(0, y), Offset(w, y), subGridPaint);
-    }
-
-    // Primary Lat/Lng graticule + coordinate labels
-    final gridPaint = Paint()
-      ..color = (isDark ? Colors.white : const Color(0xFF0F172A))
-          .withValues(alpha: 0.14)
-      ..strokeWidth = 0.85;
-
-    final labelStyle = TextStyle(
-      color: (isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569))
-          .withValues(alpha: 0.85),
-      fontSize: 9.0,
-      fontFamily: 'monospace',
-      fontWeight: FontWeight.w500,
-    );
-
-    const latLines = 4;
-    for (int i = 1; i <= latLines; i++) {
-      final frac = i / (latLines + 1);
-      final y = h * frac;
-      canvas.drawLine(Offset(0, y), Offset(w, y), gridPaint);
-      final latVal = bounds.maxLat - frac * bounds.latSpan;
-      final tp = TextPainter(
-        text: TextSpan(
-          text: '${latVal.abs().toStringAsFixed(4)}°${latVal >= 0 ? 'N' : 'S'}',
-          style: labelStyle,
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      tp.paint(canvas, Offset(8, y - tp.height - 2));
-      tp.dispose();
-    }
-
-    const lngLines = 3;
-    for (int i = 1; i <= lngLines; i++) {
-      final frac = i / (lngLines + 1);
-      final x = w * frac;
-      canvas.drawLine(Offset(x, 0), Offset(x, h), gridPaint);
-      final lngVal = bounds.minLng + frac * bounds.lngSpan;
-      final tp = TextPainter(
-        text: TextSpan(
-          text: '${lngVal.abs().toStringAsFixed(4)}°${lngVal >= 0 ? 'E' : 'W'}',
-          style: labelStyle,
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      if (x + tp.width + 6 < w) {
-        tp.paint(canvas, Offset(x + 4, h - tp.height - 6));
-      }
-      tp.dispose();
-    }
-
-    // Dynamic scale bar (top-right)
-    final midLatRad = ((bounds.minLat + bounds.maxLat) * 0.5) * math.pi / 180.0;
-    final metersAcrossWidth =
-        bounds.lngSpan * 111320.0 * math.cos(midLatRad).abs().clamp(0.1, 1.0);
-    final barPx = math.min(72.0, w * 0.22);
-    final rawMeters =
-        (metersAcrossWidth / zoomScale) * (barPx / math.max(1.0, w));
-    final scaleText = rawMeters >= 1000
-        ? '${(rawMeters / 1000).toStringAsFixed(1)} km'
-        : '${math.max(1, rawMeters.round())} m';
-
-    final barRight = w - 12.0;
-    final barLeft = barRight - barPx;
-    final barY = 58.0;
-    final scalePaint = Paint()
-      ..color = isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569)
-      ..strokeWidth = 1.4;
-    canvas.drawLine(Offset(barLeft, barY), Offset(barRight, barY), scalePaint);
-    canvas.drawLine(
-      Offset(barLeft, barY - 4),
-      Offset(barLeft, barY),
-      scalePaint,
-    );
-    canvas.drawLine(
-      Offset(barRight, barY - 4),
-      Offset(barRight, barY),
-      scalePaint,
-    );
-
-    final scaleTp = TextPainter(
-      text: TextSpan(text: 'N ↑  •  $scaleText', style: labelStyle),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    scaleTp.paint(canvas, Offset(barRight - scaleTp.width, barY + 3));
-    scaleTp.dispose();
-  }
-
-  @override
-  bool shouldRepaint(covariant _CoordinateGridMapPainter oldDelegate) {
-    return oldDelegate.isDark != isDark ||
-        oldDelegate.zoomScale != zoomScale ||
-        oldDelegate.bounds.minLat != bounds.minLat ||
-        oldDelegate.bounds.maxLat != bounds.maxLat ||
-        oldDelegate.bounds.minLng != bounds.minLng ||
-        oldDelegate.bounds.maxLng != bounds.maxLng;
   }
 }
 
@@ -3223,6 +2277,9 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   final Map<String, int> _fileSizeMap = {};
   final Map<String, ({Duration duration, Size size, MediaMetadata? metadata})>
   _videoInfoMap = {};
+  final Map<String, MediaIntegrityReport> _integrityMap = {};
+  final Set<String> _verifyingPaths = {};
+  final Set<String> _sealingPaths = {};
 
   @override
   void initState() {
@@ -3293,6 +2350,125 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     } else if (_photos.isNotEmpty && _photos[_currentIndex].path == path) {
       _syncNoteTextForCurrent();
     }
+
+    if (mounted) {
+      unawaited(_verifyMediaFile(file));
+    }
+  }
+
+  Future<void> _verifyMediaFile(File file, {bool showToast = false}) async {
+    final path = file.path;
+    if (_verifyingPaths.contains(path)) return;
+    if (mounted) {
+      setState(() => _verifyingPaths.add(path));
+    }
+    try {
+      final report = await StorageService.instance.verifyMediaIntegrity(file);
+      if (!mounted) return;
+      setState(() {
+        _verifyingPaths.remove(path);
+        _integrityMap[path] = report;
+      });
+      if (showToast) {
+        final uiMeta = _integrityUiMeta(context.fulook, report.status);
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(uiMeta.label),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+      }
+    } catch (_) {
+      if (mounted) setState(() => _verifyingPaths.remove(path));
+    }
+  }
+
+  Future<void> _sealCurrentMedia(File file) async {
+    final path = file.path;
+    if (_sealingPaths.contains(path)) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _sealingPaths.add(path));
+    try {
+      final updated = await StorageService.instance.sealExistingMedia(file);
+      if (!mounted) return;
+      if (updated != null) {
+        _metadataMap[path] = updated;
+      }
+      _integrityMap.remove(path);
+      setState(() => _sealingPaths.remove(path));
+      await _verifyMediaFile(file, showToast: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _sealingPaths.remove(path));
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text('Không thể niêm phong: $e')));
+    }
+  }
+
+  Future<void> _copySha256Sum(
+    File file,
+    MediaIntegrityReport? report,
+    MediaMetadata? meta,
+  ) async {
+    final hash = report?.liveSha256 ?? report?.storedSha256 ?? meta?.sha256Hash;
+    if (hash == null || hash.trim().isEmpty) return;
+    HapticFeedback.selectionClick();
+    final line = StorageService.formatSha256SumLine(hash, file.path);
+    await Clipboard.setData(ClipboardData(text: line));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Đã sao chép chuỗi sha256sum'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _exportProofCertificate(
+    File file,
+    MediaMetadata? meta,
+    MediaIntegrityReport? report,
+  ) async {
+    HapticFeedback.selectionClick();
+    final effectiveReport =
+        report ?? await StorageService.instance.verifyMediaIntegrity(file);
+    if (!mounted) return;
+    final jsonText = StorageService.instance.buildProofCertificateJson(
+      file,
+      meta,
+      effectiveReport,
+    );
+    try {
+      final fileName = '${_extractFileName(file.path)}.proof.json';
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              Uint8List.fromList(utf8.encode(jsonText)),
+              mimeType: 'application/json',
+              name: fileName,
+            ),
+          ],
+          text: 'Chứng thư SHA-256 FULOOK: ${_extractFileName(file.path)}',
+        ),
+      );
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: jsonText));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Đã sao chép chứng thư SHA-256 JSON vào bộ nhớ tạm'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    }
   }
 
   void _syncNoteTextForCurrent() {
@@ -3354,10 +2530,12 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
             );
           }
         }
+        _integrityMap.remove(currentFile.path);
         _hasMutated = true;
         _isSavingNote = false;
         _showNoteDrawer = false;
       });
+      unawaited(_verifyMediaFile(currentFile));
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Đã lưu ghi chú'),
@@ -3426,6 +2604,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       _photoRevisionMap[targetFile.path] =
           (_photoRevisionMap[targetFile.path] ?? 0) + 1;
       _fileSizeMap.remove(targetFile.path);
+      _integrityMap.remove(originalFile.path);
+      _integrityMap.remove(targetFile.path);
       _hasMutated = true;
     });
     await _loadPageDetails(targetFile);
@@ -3908,6 +3088,39 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                           ],
                         ),
                       ),
+                      SizedBox(
+                        width: 34,
+                        height: 38,
+                        child: IconButton(
+                          key: const ValueKey('viewer_header_integrity_btn'),
+                          padding: EdgeInsets.zero,
+                          tooltip: 'Xác minh SHA-256',
+                          onPressed: () {
+                            if (!_showExifDrawer) _toggleExifDrawer();
+                            unawaited(
+                              _verifyMediaFile(currentFile, showToast: true),
+                            );
+                          },
+                          icon: Icon(
+                            switch (_integrityMap[currentFile.path]?.status) {
+                              IntegrityStatus.verified =>
+                                Icons.verified_user_rounded,
+                              IntegrityStatus.fileTampered ||
+                              IntegrityStatus.metadataTampered =>
+                                Icons.gpp_bad_rounded,
+                              _ => Icons.shield_outlined,
+                            },
+                            size: 19,
+                            color: switch (_integrityMap[currentFile.path]?.status) {
+                              IntegrityStatus.verified => c.emerald,
+                              IntegrityStatus.fileTampered ||
+                              IntegrityStatus.metadataTampered =>
+                                c.danger,
+                              _ => c.ink2,
+                            },
+                          ),
+                        ),
+                      ),
                       if (!currentIsVideo)
                         TextButton(
                           onPressed: () {
@@ -4309,6 +3522,8 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 10),
+                _buildViewerIntegrityCard(c, file, meta),
               ],
             ),
           ),
@@ -4362,6 +3577,220 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     );
   }
 
+  Widget _buildViewerIntegrityCard(
+    FulookColors c,
+    File file,
+    MediaMetadata? meta,
+  ) {
+    final report = _integrityMap[file.path];
+    final isVerifying = _verifyingPaths.contains(file.path);
+    final isSealing = _sealingPaths.contains(file.path);
+    final uiMeta = _integrityUiMeta(c, report?.status);
+    final displayHash =
+        report?.liveSha256 ?? report?.storedSha256 ?? meta?.sha256Hash;
+    final hasAnyHash = displayHash != null && displayHash.trim().isNotEmpty;
+
+    Widget subPill(String label, bool? ok) {
+      final fg = ok == true ? c.emerald : (ok == false ? c.danger : c.ink2);
+      final bg = ok == true
+          ? c.emeraldTint
+          : (ok == false ? c.dangerTint : c.bgChrome);
+      final stateText = ok == true ? '✓' : (ok == false ? '✕' : '•');
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          '$stateText $label',
+          style: TextStyle(
+            color: fg,
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+    }
+
+    Widget actionPill({
+      required Key key,
+      required IconData icon,
+      required String label,
+      required VoidCallback? onTap,
+      Color? fg,
+      Color? bg,
+    }) {
+      return GestureDetector(
+        key: key,
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: bg ?? c.bgChrome,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: fg ?? c.skyText),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  color: fg ?? c.skyText,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const ValueKey('viewer_integrity_card'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: c.bgControl,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                key: const ValueKey('viewer_integrity_badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: uiMeta.bg,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isVerifying)
+                      SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: uiMeta.fg,
+                        ),
+                      )
+                    else
+                      Icon(uiMeta.icon, size: 13.5, color: uiMeta.fg),
+                    const SizedBox(width: 5),
+                    Text(
+                      isVerifying ? 'Đang kiểm tra SHA-256...' : uiMeta.label,
+                      style: TextStyle(
+                        color: uiMeta.fg,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (hasAnyHash) ...[
+            const SizedBox(height: 6),
+            Text(
+              'SHA-256: $displayHash',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.ink,
+                fontSize: 10,
+                fontFamily: 'monospace',
+                height: 1.3,
+              ),
+            ),
+          ],
+          if (report != null &&
+              report.storedSha256 != null &&
+              report.liveSha256 != null &&
+              report.storedSha256!.toUpperCase() !=
+                  report.liveSha256!.toUpperCase()) ...[
+            const SizedBox(height: 3),
+            Text(
+              'Đã lưu: ${report.storedSha256}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.danger,
+                fontSize: 10,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ],
+          if (report != null &&
+              (report.captureSealValid != null ||
+                  report.metadataSealValid != null ||
+                  report.hmacValid != null ||
+                  report.originalValid != null)) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                if (report.captureSealValid != null)
+                  subPill('Niêm phong chụp', report.captureSealValid),
+                if (report.metadataSealValid != null)
+                  subPill('Metadata', report.metadataSealValid),
+                if (report.hmacValid != null)
+                  subPill('HMAC thiết bị', report.hmacValid),
+                if (report.originalValid != null)
+                  subPill('Ảnh gốc', report.originalValid),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              actionPill(
+                key: const ValueKey('viewer_verify_sha256_btn'),
+                icon: Icons.verified_user_outlined,
+                label: 'Xác minh SHA-256',
+                onTap: isVerifying
+                    ? null
+                    : () => _verifyMediaFile(file, showToast: true),
+              ),
+              if (hasAnyHash)
+                actionPill(
+                  key: const ValueKey('viewer_copy_sha256_btn'),
+                  icon: Icons.copy_rounded,
+                  label: 'Sao chép SHA-256',
+                  onTap: () => _copySha256Sum(file, report, meta),
+                ),
+              actionPill(
+                key: const ValueKey('viewer_export_proof_btn'),
+                icon: Icons.article_outlined,
+                label: 'Xuất chứng thư JSON',
+                onTap: () => _exportProofCertificate(file, meta, report),
+              ),
+              if (report?.status == IntegrityStatus.unsealed)
+                actionPill(
+                  key: const ValueKey('viewer_seal_now_btn'),
+                  icon: Icons.lock_outline_rounded,
+                  label: isSealing ? 'Đang niêm phong...' : 'Niêm phong ngay',
+                  fg: c.onAccent,
+                  bg: c.skyDeep,
+                  onTap: isSealing ? null : () => _sealCurrentMedia(file),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildNoteDrawer({
     required FulookColors c,
     required EdgeInsets padding,
@@ -4387,6 +3816,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                   minLines: 1,
                   maxLines: 2,
                   textInputAction: TextInputAction.done,
+                  onChanged: (_) => setState(() {}),
                   onSubmitted: (_) => _saveFieldNote(),
                   style: TextStyle(color: c.ink, fontSize: 13),
                   decoration: InputDecoration(
@@ -4395,6 +3825,26 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                     filled: true,
                     fillColor: c.bgControl,
                     isDense: true,
+                    suffixIcon: _noteController.text.isNotEmpty
+                        ? IconButton(
+                            key: const ValueKey('gallery_clear_note_btn'),
+                            tooltip: 'Xóa ghi chú',
+                            padding: EdgeInsets.zero,
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _noteController.clear());
+                            },
+                            icon: Icon(
+                              Icons.cancel_rounded,
+                              color: c.muted,
+                              size: 17,
+                            ),
+                          )
+                        : null,
+                    suffixIconConstraints: const BoxConstraints(
+                      minWidth: 34,
+                      minHeight: 34,
+                    ),
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 10,
@@ -5780,6 +5230,317 @@ class _TactileGridTilePressState extends State<_TactileGridTilePress> {
         duration: const Duration(milliseconds: 90),
         curve: Curves.easeOutCubic,
         child: widget.child,
+      ),
+    );
+  }
+}
+
+({String label, IconData icon, Color fg, Color bg}) _integrityUiMeta(
+  FulookColors c,
+  IntegrityStatus? status,
+) {
+  switch (status) {
+    case IntegrityStatus.verified:
+      return (
+        label: 'Toàn vẹn • Khớp SHA-256',
+        icon: Icons.verified_user_rounded,
+        fg: c.emerald,
+        bg: c.emeraldTint,
+      );
+    case IntegrityStatus.fileTampered:
+      return (
+        label: 'Cảnh báo: File đã bị sửa đổi!',
+        icon: Icons.gpp_bad_rounded,
+        fg: c.danger,
+        bg: c.dangerTint,
+      );
+    case IntegrityStatus.metadataTampered:
+      return (
+        label: 'Cảnh báo: Metadata không khớp',
+        icon: Icons.warning_amber_rounded,
+        fg: c.warning,
+        bg: c.dangerTint,
+      );
+    case IntegrityStatus.unsealed:
+      return (
+        label: 'Chưa niêm phong SHA-256',
+        icon: Icons.shield_outlined,
+        fg: c.ink2,
+        bg: c.bgChrome,
+      );
+    case IntegrityStatus.missingFile:
+      return (
+        label: 'Thiếu tệp trên thiết bị',
+        icon: Icons.broken_image_outlined,
+        fg: c.danger,
+        bg: c.dangerTint,
+      );
+    case null:
+      return (
+        label: 'Đang kiểm tra SHA-256...',
+        icon: Icons.shield_outlined,
+        fg: c.ink2,
+        bg: c.bgChrome,
+      );
+  }
+}
+
+class _BatchIntegrityAuditSheet extends StatefulWidget {
+  final List<File> files;
+
+  const _BatchIntegrityAuditSheet({required this.files});
+
+  @override
+  State<_BatchIntegrityAuditSheet> createState() =>
+      _BatchIntegrityAuditSheetState();
+}
+
+class _BatchIntegrityAuditSheetState extends State<_BatchIntegrityAuditSheet> {
+  BatchIntegritySummary? _summary;
+  bool _isScanning = true;
+  bool _isSealing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _runAudit();
+  }
+
+  Future<void> _runAudit() async {
+    if (mounted) setState(() => _isScanning = true);
+    try {
+      final summary = await StorageService.instance.verifyAllMediaIntegrity(
+        files: widget.files,
+      );
+      if (!mounted) return;
+      setState(() {
+        _summary = summary;
+        _isScanning = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isScanning = false);
+    }
+  }
+
+  Future<void> _sealUnsealed() async {
+    final summary = _summary;
+    if (summary == null || _isSealing) return;
+    setState(() => _isSealing = true);
+    try {
+      for (final item in summary.items) {
+        if (item.report.status == IntegrityStatus.unsealed) {
+          await StorageService.instance.sealExistingMedia(item.file);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isSealing = false);
+      await _runAudit();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.fulook;
+    final summary = _summary;
+    final maxH = MediaQuery.sizeOf(context).height * 0.78;
+
+    return Container(
+      key: const ValueKey('batch_integrity_audit_sheet'),
+      constraints: BoxConstraints(maxHeight: maxH),
+      decoration: BoxDecoration(
+        color: c.bgCard,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.verified_user_rounded, color: c.skyText, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Kiểm tra toàn vẹn SHA-256',
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: Icon(Icons.close_rounded, color: c.ink2, size: 20),
+                  ),
+                ],
+              ),
+              if (_isScanning)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: c.skyDeep,
+                    ),
+                  ),
+                )
+              else if (summary != null) ...[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _statPill(
+                      c,
+                      'Toàn vẹn: ${summary.verifiedCount}',
+                      c.emerald,
+                      c.emeraldTint,
+                    ),
+                    _statPill(
+                      c,
+                      'Sửa đổi: ${summary.tamperedCount}',
+                      summary.tamperedCount > 0 ? c.danger : c.ink2,
+                      summary.tamperedCount > 0 ? c.dangerTint : c.bgControl,
+                    ),
+                    _statPill(
+                      c,
+                      'Chưa niêm phong: ${summary.unsealedCount}',
+                      c.ink2,
+                      c.bgControl,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Manifest: ${summary.manifestSha256}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.ink2,
+                          fontSize: 10.5,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: const ValueKey('batch_audit_copy_manifest_btn'),
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: summary.manifestSha256),
+                        );
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context)
+                          ..clearSnackBars()
+                          ..showSnackBar(
+                            const SnackBar(
+                              content: Text('Đã sao chép Manifest SHA-256'),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                      },
+                      child: Text(
+                        'Chép Manifest',
+                        style: TextStyle(
+                          color: c.skyText,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (summary.unsealedCount > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: ElevatedButton.icon(
+                      key: const ValueKey('batch_audit_seal_all_btn'),
+                      onPressed: _isSealing ? null : _sealUnsealed,
+                      icon: const Icon(Icons.lock_outline_rounded, size: 16),
+                      label: Text(
+                        _isSealing
+                            ? 'Đang niêm phong...'
+                            : 'Niêm phong ${summary.unsealedCount} tệp chưa ký',
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: c.skyDeep,
+                        foregroundColor: c.onAccent,
+                        elevation: 0,
+                      ),
+                    ),
+                  ),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: summary.items.length,
+                    separatorBuilder: (_, _) =>
+                        Divider(height: 1, color: c.hairline),
+                    itemBuilder: (_, idx) {
+                      final item = summary.items[idx];
+                      final uiMeta = _integrityUiMeta(c, item.report.status);
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Row(
+                          children: [
+                            Icon(uiMeta.icon, color: uiMeta.fg, size: 17),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _extractFileName(item.file.path),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: c.ink,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    uiMeta.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: uiMeta.fg,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statPill(FulookColors c, String text, Color fg, Color bg) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(color: fg, fontSize: 11.5, fontWeight: FontWeight.w700),
       ),
     );
   }

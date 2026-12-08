@@ -4,34 +4,136 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/settings_model.dart';
 import 'location_service.dart';
 import 'watermark_service.dart';
 
-/// Cryptographic integrity verification status for local media files.
+/// Legacy 3-state integrity enum (kept for backwards compatibility).
 enum IntegrityState {
   verified,
   tampered,
   unverified,
 }
 
-/// Result of re-hashing a local media file against its stored SHA-256 digest.
-@immutable
-class MediaIntegrityResult {
-  final IntegrityState state;
-  final String? storedHash;
-  final String? computedHash;
+/// Detailed cryptographic verification status for local media files.
+enum IntegrityStatus {
+  verified,
+  fileTampered,
+  metadataTampered,
+  unsealed,
+  missingFile,
+}
 
-  const MediaIntegrityResult({
-    required this.state,
-    this.storedHash,
-    this.computedHash,
+/// Detailed cryptographic verification report for a local media file and its
+/// tamper-evident sidecar metadata.
+@immutable
+class MediaIntegrityReport {
+  final IntegrityStatus status;
+  final String? liveSha256;
+  final String? storedSha256;
+  final String? originalLiveSha256;
+  final String? originalStoredSha256;
+  final bool? originalValid;
+  final bool? captureSealValid;
+  final bool? metadataSealValid;
+  final bool? hmacValid;
+  final bool? chainValid;
+  final DateTime checkedAt;
+  final String? detail;
+
+  const MediaIntegrityReport({
+    required this.status,
+    this.liveSha256,
+    this.storedSha256,
+    this.originalLiveSha256,
+    this.originalStoredSha256,
+    this.originalValid,
+    this.captureSealValid,
+    this.metadataSealValid,
+    this.hmacValid,
+    this.chainValid,
+    required this.checkedAt,
+    this.detail,
   });
+
+  IntegrityState get state {
+    switch (status) {
+      case IntegrityStatus.verified:
+        return IntegrityState.verified;
+      case IntegrityStatus.fileTampered:
+      case IntegrityStatus.metadataTampered:
+        return IntegrityState.tampered;
+      case IntegrityStatus.unsealed:
+      case IntegrityStatus.missingFile:
+        return IntegrityState.unverified;
+    }
+  }
+
+  String? get storedHash => storedSha256;
+  String? get computedHash => liveSha256;
+  bool get isVerified => status == IntegrityStatus.verified;
+  bool get isTampered =>
+      status == IntegrityStatus.fileTampered ||
+      status == IntegrityStatus.metadataTampered;
+  bool get hasFullSeal =>
+      captureSealValid == true && metadataSealValid == true;
+}
+
+/// Backwards-compatible typedef for callers referencing [MediaIntegrityResult].
+typedef MediaIntegrityResult = MediaIntegrityReport;
+
+/// Per-file item inside a [BatchIntegritySummary] audit.
+@immutable
+class BatchIntegrityItem {
+  final File file;
+  final MediaMetadata? metadata;
+  final MediaIntegrityReport report;
+
+  const BatchIntegrityItem({
+    required this.file,
+    this.metadata,
+    required this.report,
+  });
+}
+
+/// Summary of a gallery-wide cryptographic SHA-256 & seal audit.
+@immutable
+class BatchIntegritySummary {
+  final int totalChecked;
+  final int verifiedCount;
+  final int fileTamperedCount;
+  final int metadataTamperedCount;
+  final int unsealedCount;
+  final int missingCount;
+  final List<BatchIntegrityItem> items;
+  final DateTime checkedAt;
+  final String manifestSha256;
+
+  const BatchIntegritySummary({
+    required this.totalChecked,
+    required this.verifiedCount,
+    required this.fileTamperedCount,
+    required this.metadataTamperedCount,
+    required this.unsealedCount,
+    required this.missingCount,
+    required this.items,
+    required this.checkedAt,
+    required this.manifestSha256,
+  });
+
+  int get tamperedCount => fileTamperedCount + metadataTamperedCount;
+  bool get allVerified =>
+      totalChecked > 0 &&
+      tamperedCount == 0 &&
+      unsealedCount == 0 &&
+      missingCount == 0;
 }
 
 /// Summary of local offline Fulook disk usage.
@@ -70,6 +172,13 @@ class MediaMetadata {
 
   // FULOOK fieldwork and integrity metadata fields
   final String? sha256Hash;
+  final String? originalSha256;
+  final String? captureSealSha256;
+  final String? metadataSealSha256;
+  final String? deviceHmacSha256;
+  final String? hmacProvider;
+  final String? prevChainSha256;
+  final int? chainIndex;
   final String projectName;
   final String inspectorName;
   final double zoomLevel;
@@ -94,6 +203,13 @@ class MediaMetadata {
     this.watermarkPosition = WatermarkPosition.bottomLeft,
     this.burnedIn = false,
     this.sha256Hash,
+    this.originalSha256,
+    this.captureSealSha256,
+    this.metadataSealSha256,
+    this.deviceHmacSha256,
+    this.hmacProvider,
+    this.prevChainSha256,
+    this.chainIndex,
     this.projectName = '',
     this.inspectorName = '',
     this.zoomLevel = 1.0,
@@ -119,6 +235,13 @@ class MediaMetadata {
     WatermarkPosition? watermarkPosition,
     bool? burnedIn,
     String? sha256Hash,
+    String? originalSha256,
+    String? captureSealSha256,
+    String? metadataSealSha256,
+    String? deviceHmacSha256,
+    String? hmacProvider,
+    String? prevChainSha256,
+    int? chainIndex,
     String? projectName,
     String? inspectorName,
     double? zoomLevel,
@@ -128,6 +251,7 @@ class MediaMetadata {
     String? satelliteSummary,
     String? originalPath,
     bool clearOriginalPath = false,
+    bool clearOriginalSha256 = false,
   }) {
     return MediaMetadata(
       timestamp: timestamp ?? this.timestamp,
@@ -144,6 +268,15 @@ class MediaMetadata {
       watermarkPosition: watermarkPosition ?? this.watermarkPosition,
       burnedIn: burnedIn ?? this.burnedIn,
       sha256Hash: sha256Hash ?? this.sha256Hash,
+      originalSha256: clearOriginalSha256
+          ? null
+          : (originalSha256 ?? this.originalSha256),
+      captureSealSha256: captureSealSha256 ?? this.captureSealSha256,
+      metadataSealSha256: metadataSealSha256 ?? this.metadataSealSha256,
+      deviceHmacSha256: deviceHmacSha256 ?? this.deviceHmacSha256,
+      hmacProvider: hmacProvider ?? this.hmacProvider,
+      prevChainSha256: prevChainSha256 ?? this.prevChainSha256,
+      chainIndex: chainIndex ?? this.chainIndex,
       projectName: projectName ?? this.projectName,
       inspectorName: inspectorName ?? this.inspectorName,
       zoomLevel: zoomLevel ?? this.zoomLevel,
@@ -172,6 +305,13 @@ class MediaMetadata {
       'watermarkPosition': watermarkPosition.name,
       'burnedIn': burnedIn,
       'sha256Hash': sha256Hash,
+      if (originalSha256 != null) 'originalSha256': originalSha256,
+      if (captureSealSha256 != null) 'captureSealSha256': captureSealSha256,
+      if (metadataSealSha256 != null) 'metadataSealSha256': metadataSealSha256,
+      if (deviceHmacSha256 != null) 'deviceHmacSha256': deviceHmacSha256,
+      if (hmacProvider != null) 'hmacProvider': hmacProvider,
+      if (prevChainSha256 != null) 'prevChainSha256': prevChainSha256,
+      if (chainIndex != null) 'chainIndex': chainIndex,
       'projectName': projectName,
       'inspectorName': inspectorName,
       'zoomLevel': zoomLevel,
@@ -203,8 +343,16 @@ class MediaMetadata {
       return null;
     }
 
+    String? readOptStr(String key) {
+      final v = map[key];
+      if (v is! String) return null;
+      final t = v.trim();
+      return t.isEmpty ? null : t;
+    }
+
     final rawZoom = readDouble('zoomLevel');
     final rawStyle = map['watermarkStyle'];
+    final rawChainIdx = map['chainIndex'];
 
     return MediaMetadata(
       timestamp: parsedTimestamp,
@@ -228,6 +376,13 @@ class MediaMetadata {
       burnedIn: map['burnedIn'] is bool ? map['burnedIn'] as bool : false,
       sha256Hash:
           map['sha256Hash'] is String ? map['sha256Hash'] as String : null,
+      originalSha256: readOptStr('originalSha256'),
+      captureSealSha256: readOptStr('captureSealSha256'),
+      metadataSealSha256: readOptStr('metadataSealSha256'),
+      deviceHmacSha256: readOptStr('deviceHmacSha256'),
+      hmacProvider: readOptStr('hmacProvider'),
+      prevChainSha256: readOptStr('prevChainSha256'),
+      chainIndex: rawChainIdx is num ? rawChainIdx.toInt() : null,
       projectName:
           map['projectName'] is String ? map['projectName'] as String : '',
       inspectorName:
@@ -247,6 +402,15 @@ class MediaMetadata {
           map['originalPath'] is String ? map['originalPath'] as String : null,
     );
   }
+
+  bool hasSameSeals(MediaMetadata other) =>
+      originalSha256 == other.originalSha256 &&
+      captureSealSha256 == other.captureSealSha256 &&
+      metadataSealSha256 == other.metadataSealSha256 &&
+      deviceHmacSha256 == other.deviceHmacSha256 &&
+      hmacProvider == other.hmacProvider &&
+      prevChainSha256 == other.prevChainSha256 &&
+      chainIndex == other.chainIndex;
 
   String toJson() => jsonEncode(toMap());
 
@@ -316,10 +480,18 @@ class MediaMetadata {
 /// Backward-compatible alias for legacy video metadata references.
 typedef VideoMetadata = MediaMetadata;
 
-/// Pure-Dart FIPS 180-4 SHA-256 engine (zero external packages).
-class _Sha256Engine {
+/// Streaming pure-Dart FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256 engine
+/// (zero external packages, constant memory regardless of file size).
+class _Sha256Accumulator {
   static final Uint32List _initHash = _buildInitHash();
   static final Uint32List _roundK = _buildRoundConstants();
+
+  final Uint32List _h = Uint32List.fromList(_initHash);
+  final Uint8List _block = Uint8List(64);
+  final Uint32List _w = Uint32List(64);
+  int _blockOffset = 0;
+  int _totalBytes = 0;
+  bool _closed = false;
 
   static List<int> _firstPrimes(int count) {
     final primes = <int>[];
@@ -365,102 +537,199 @@ class _Sha256Engine {
         0xFFFFFFFF;
   }
 
-  static String digestHex(Uint8List input) {
-    final len = input.length;
-    final totalBlocks = ((len + 9 + 63) ~/ 64);
-    final padded = Uint8List(totalBlocks * 64);
-    padded.setRange(0, len, input);
-    padded[len] = 0x80;
-
-    // 64-bit big-endian bit length (safe on both 64-bit Dart VM and JS/Web)
-    final high32 = (len ~/ 0x20000000) & 0xFFFFFFFF;
-    final low32 = ((len & 0x1FFFFFFF) << 3) & 0xFFFFFFFF;
-    final tail = padded.length - 8;
-    padded[tail] = (high32 >>> 24) & 0xFF;
-    padded[tail + 1] = (high32 >>> 16) & 0xFF;
-    padded[tail + 2] = (high32 >>> 8) & 0xFF;
-    padded[tail + 3] = high32 & 0xFF;
-    padded[tail + 4] = (low32 >>> 24) & 0xFF;
-    padded[tail + 5] = (low32 >>> 16) & 0xFF;
-    padded[tail + 6] = (low32 >>> 8) & 0xFF;
-    padded[tail + 7] = low32 & 0xFF;
-
-    int h0 = _initHash[0];
-    int h1 = _initHash[1];
-    int h2 = _initHash[2];
-    int h3 = _initHash[3];
-    int h4 = _initHash[4];
-    int h5 = _initHash[5];
-    int h6 = _initHash[6];
-    int h7 = _initHash[7];
-
-    final w = Uint32List(64);
+  void _compressBlock(List<int> block, int offset) {
+    final w = _w;
     final k = _roundK;
 
-    for (int offset = 0; offset < padded.length; offset += 64) {
-      for (int i = 0; i < 16; i++) {
-        final j = offset + i * 4;
-        w[i] = ((padded[j] << 24) |
-                (padded[j + 1] << 16) |
-                (padded[j + 2] << 8) |
-                padded[j + 3]) &
-            0xFFFFFFFF;
-      }
-      for (int i = 16; i < 64; i++) {
-        final v15 = w[i - 15];
-        final v2 = w[i - 2];
-        final s0 = _rotr32(v15, 7) ^ _rotr32(v15, 18) ^ (v15 >>> 3);
-        final s1 = _rotr32(v2, 17) ^ _rotr32(v2, 19) ^ (v2 >>> 10);
-        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF;
-      }
-
-      int a = h0;
-      int b = h1;
-      int c = h2;
-      int d = h3;
-      int e = h4;
-      int f = h5;
-      int g = h6;
-      int h = h7;
-
-      for (int i = 0; i < 64; i++) {
-        final s1 = _rotr32(e, 6) ^ _rotr32(e, 11) ^ _rotr32(e, 25);
-        final ch = (e & f) ^ ((~e & 0xFFFFFFFF) & g);
-        final temp1 = (h + s1 + ch + k[i] + w[i]) & 0xFFFFFFFF;
-        final s0 = _rotr32(a, 2) ^ _rotr32(a, 13) ^ _rotr32(a, 22);
-        final maj = (a & b) ^ (a & c) ^ (b & c);
-        final temp2 = (s0 + maj) & 0xFFFFFFFF;
-
-        h = g;
-        g = f;
-        f = e;
-        e = (d + temp1) & 0xFFFFFFFF;
-        d = c;
-        c = b;
-        b = a;
-        a = (temp1 + temp2) & 0xFFFFFFFF;
-      }
-
-      h0 = (h0 + a) & 0xFFFFFFFF;
-      h1 = (h1 + b) & 0xFFFFFFFF;
-      h2 = (h2 + c) & 0xFFFFFFFF;
-      h3 = (h3 + d) & 0xFFFFFFFF;
-      h4 = (h4 + e) & 0xFFFFFFFF;
-      h5 = (h5 + f) & 0xFFFFFFFF;
-      h6 = (h6 + g) & 0xFFFFFFFF;
-      h7 = (h7 + h) & 0xFFFFFFFF;
+    for (int i = 0; i < 16; i++) {
+      final j = offset + i * 4;
+      w[i] = (((block[j] & 0xFF) << 24) |
+              ((block[j + 1] & 0xFF) << 16) |
+              ((block[j + 2] & 0xFF) << 8) |
+              (block[j + 3] & 0xFF)) &
+          0xFFFFFFFF;
+    }
+    for (int i = 16; i < 64; i++) {
+      final v15 = w[i - 15];
+      final v2 = w[i - 2];
+      final s0 = _rotr32(v15, 7) ^ _rotr32(v15, 18) ^ (v15 >>> 3);
+      final s1 = _rotr32(v2, 17) ^ _rotr32(v2, 19) ^ (v2 >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF;
     }
 
-    final words = [h0, h1, h2, h3, h4, h5, h6, h7];
+    int a = _h[0];
+    int b = _h[1];
+    int c = _h[2];
+    int d = _h[3];
+    int e = _h[4];
+    int f = _h[5];
+    int g = _h[6];
+    int h = _h[7];
+
+    for (int i = 0; i < 64; i++) {
+      final s1 = _rotr32(e, 6) ^ _rotr32(e, 11) ^ _rotr32(e, 25);
+      final ch = (e & f) ^ ((~e & 0xFFFFFFFF) & g);
+      final temp1 = (h + s1 + ch + k[i] + w[i]) & 0xFFFFFFFF;
+      final s0 = _rotr32(a, 2) ^ _rotr32(a, 13) ^ _rotr32(a, 22);
+      final maj = (a & b) ^ (a & c) ^ (b & c);
+      final temp2 = (s0 + maj) & 0xFFFFFFFF;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) & 0xFFFFFFFF;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) & 0xFFFFFFFF;
+    }
+
+    _h[0] = (_h[0] + a) & 0xFFFFFFFF;
+    _h[1] = (_h[1] + b) & 0xFFFFFFFF;
+    _h[2] = (_h[2] + c) & 0xFFFFFFFF;
+    _h[3] = (_h[3] + d) & 0xFFFFFFFF;
+    _h[4] = (_h[4] + e) & 0xFFFFFFFF;
+    _h[5] = (_h[5] + f) & 0xFFFFFFFF;
+    _h[6] = (_h[6] + g) & 0xFFFFFFFF;
+    _h[7] = (_h[7] + h) & 0xFFFFFFFF;
+  }
+
+  void add(List<int> chunk, [int start = 0, int? end]) {
+    if (_closed) {
+      throw StateError('SHA-256 accumulator already finalized.');
+    }
+    final limit = end ?? chunk.length;
+    int pos = start;
+    final len = limit - pos;
+    if (len <= 0) return;
+    _totalBytes += len;
+
+    if (_blockOffset > 0) {
+      final needed = 64 - _blockOffset;
+      if (len < needed) {
+        _block.setRange(_blockOffset, _blockOffset + len, chunk, pos);
+        _blockOffset += len;
+        return;
+      }
+      _block.setRange(_blockOffset, 64, chunk, pos);
+      _compressBlock(_block, 0);
+      pos += needed;
+      _blockOffset = 0;
+    }
+
+    while (limit - pos >= 64) {
+      _compressBlock(chunk, pos);
+      pos += 64;
+    }
+
+    final remaining = limit - pos;
+    if (remaining > 0) {
+      _block.setRange(0, remaining, chunk, pos);
+      _blockOffset = remaining;
+    }
+  }
+
+  Uint8List finishBytes() {
+    if (!_closed) {
+      _closed = true;
+      _block[_blockOffset++] = 0x80;
+      if (_blockOffset > 56) {
+        _block.fillRange(_blockOffset, 64, 0);
+        _compressBlock(_block, 0);
+        _blockOffset = 0;
+      }
+      _block.fillRange(_blockOffset, 56, 0);
+
+      // 64-bit big-endian bit length (safe on both 64-bit Dart VM and JS/Web).
+      final high32 = (_totalBytes ~/ 0x20000000) & 0xFFFFFFFF;
+      final low32 = ((_totalBytes & 0x1FFFFFFF) << 3) & 0xFFFFFFFF;
+      _block[56] = (high32 >>> 24) & 0xFF;
+      _block[57] = (high32 >>> 16) & 0xFF;
+      _block[58] = (high32 >>> 8) & 0xFF;
+      _block[59] = high32 & 0xFF;
+      _block[60] = (low32 >>> 24) & 0xFF;
+      _block[61] = (low32 >>> 16) & 0xFF;
+      _block[62] = (low32 >>> 8) & 0xFF;
+      _block[63] = low32 & 0xFF;
+      _compressBlock(_block, 0);
+    }
+
+    final out = Uint8List(32);
+    for (int i = 0; i < 8; i++) {
+      final word = _h[i];
+      out[i * 4] = (word >>> 24) & 0xFF;
+      out[i * 4 + 1] = (word >>> 16) & 0xFF;
+      out[i * 4 + 2] = (word >>> 8) & 0xFF;
+      out[i * 4 + 3] = word & 0xFF;
+    }
+    return out;
+  }
+
+  String finishHex() {
+    final digest = finishBytes();
     final buf = StringBuffer();
-    for (final word in words) {
-      buf.write(word.toRadixString(16).padLeft(8, '0').toUpperCase());
+    for (final byte in digest) {
+      buf.write(byte.toRadixString(16).padLeft(2, '0').toUpperCase());
     }
     return buf.toString();
   }
 }
 
+class _Sha256Engine {
+  static Uint8List digestBytes(List<int> input) {
+    final acc = _Sha256Accumulator()..add(input);
+    return acc.finishBytes();
+  }
+
+  static String digestHex(List<int> input) {
+    final acc = _Sha256Accumulator()..add(input);
+    return acc.finishHex();
+  }
+
+  static String hmacSha256Hex(List<int> key, List<int> message) {
+    final Uint8List k0 = key.length > 64
+        ? digestBytes(key)
+        : Uint8List.fromList(key);
+    final paddedKey = Uint8List(64);
+    paddedKey.setRange(0, k0.length, k0);
+
+    final ipad = Uint8List(64);
+    final opad = Uint8List(64);
+    for (int i = 0; i < 64; i++) {
+      ipad[i] = paddedKey[i] ^ 0x36;
+      opad[i] = paddedKey[i] ^ 0x5C;
+    }
+
+    final inner = _Sha256Accumulator()
+      ..add(ipad)
+      ..add(message);
+    final innerDigest = inner.finishBytes();
+
+    final outer = _Sha256Accumulator()
+      ..add(opad)
+      ..add(innerDigest);
+    return outer.finishHex();
+  }
+}
+
 String _computeSha256Isolate(Uint8List bytes) => _Sha256Engine.digestHex(bytes);
+
+Future<String> _computeFileSha256Isolate(String filePath) async {
+  final acc = _Sha256Accumulator();
+  final raf = await File(filePath).open(mode: FileMode.read);
+  try {
+    const chunkSize = 256 * 1024;
+    final buffer = Uint8List(chunkSize);
+    while (true) {
+      final bytesRead = await raf.readInto(buffer);
+      if (bytesRead <= 0) break;
+      acc.add(buffer, 0, bytesRead);
+    }
+  } finally {
+    await raf.close();
+  }
+  return acc.finishHex();
+}
 
 enum _PhotoTransformOp {
   rotate90,
@@ -660,9 +929,15 @@ class StorageService {
 
   static const String albumName = 'Fulook';
   static const int _fullHashMaxBytes = 30 * 1024 * 1024;
-  static const int _chunkHashBytes = 2 * 1024 * 1024;
   static const int _maxMetaMemoryCacheEntries = 300;
   static const int _prewarmMetadataLimit = 30;
+  static const MethodChannel _integrityChannel =
+      MethodChannel('com.fulook.fulook/integrity');
+  static const String _keyDeviceHmacSecret = 'fulook_device_hmac_secret_v1';
+  static const String _keyChainLastHash = 'fulook_integrity_chain_last_hash_v1';
+  static const String _keyChainLastIndex = 'fulook_integrity_chain_last_index_v1';
+  static const String _hmacProviderKeystore = 'android_keystore';
+  static const String _hmacProviderApp = 'app_hmac_v1';
 
   // In-memory index and metadata cache
   List<File>? _cachedPhotos;
@@ -673,6 +948,10 @@ class StorageService {
   int _cacheMutationEpoch = 0;
   int _tempFileSeq = 0;
   final Set<String> _reservedPaths = <String>{};
+  Uint8List? _cachedHmacKeyBytes;
+  String? _chainTipSha256;
+  int? _chainTipIndex;
+  Future<void> _chainQueue = Future<void>.value();
 
   // Pure-local in-memory Web store (`web://FUL_...jpg`)
   final List<_WebMediaEntry> _webEntries = <_WebMediaEntry>[];
@@ -768,6 +1047,10 @@ class StorageService {
     _prewarmInFlight = null;
     _cacheMutationEpoch = 0;
     _reservedPaths.clear();
+    _cachedHmacKeyBytes = null;
+    _chainTipSha256 = null;
+    _chainTipIndex = null;
+    _chainQueue = Future<void>.value();
   }
 
   /// Idempotently pre-warm the saved media index, metadata for the first 30
@@ -819,8 +1102,34 @@ class StorageService {
   static String metadataPathFor(String mediaPath) => '$mediaPath.meta.json';
 
   /// Compute real FIPS 180-4 64-character uppercase hex SHA-256 digest.
-  static String computeSha256Hex(Uint8List bytes) =>
+  static String computeBytesSha256(Uint8List bytes) =>
       _Sha256Engine.digestHex(bytes);
+
+  /// Alias for [computeBytesSha256].
+  static String computeSha256Hex(Uint8List bytes) =>
+      computeBytesSha256(bytes);
+
+  /// Compute real FIPS 180-4 SHA-256 digest over an arbitrary byte stream.
+  static Future<String> computeStreamSha256(Stream<List<int>> stream) async {
+    final acc = _Sha256Accumulator();
+    await for (final chunk in stream) {
+      if (chunk.isNotEmpty) {
+        acc.add(chunk);
+      }
+    }
+    return acc.finishHex();
+  }
+
+  /// Compute RFC 2104 HMAC-SHA256 64-character uppercase hex digest.
+  static String computeHmacSha256Hex(List<int> key, List<int> message) =>
+      _Sha256Engine.hmacSha256Hex(key, message);
+
+  /// Standard `sha256sum` line format: `<64-lowercase-hex>  <filename>`.
+  static String formatSha256SumLine(String sha256Hex, String filePathOrName) {
+    final cleanHex = sha256Hex.trim().toLowerCase();
+    final baseName = filePathOrName.split(RegExp(r'[/\\]')).last;
+    return '$cleanHex  $baseName';
+  }
 
   /// Compact watermark display form: `SHA256:XXXXXXXX...YYYY`.
   static String shortSha256(String fullHex) {
@@ -831,40 +1140,270 @@ class StorageService {
     return 'SHA256:$clean';
   }
 
-  /// Deterministically hash a local media file. Files <= 30 MB are hashed in
-  /// full (offloaded to a background isolate via `compute` above 256 KB to keep
-  /// the UI isolate jank-free); larger videos hash first 2 MB + last 2 MB +
-  /// exact byte length consistently between capture and [verifyMediaIntegrity].
-  static Future<String> computeFileSha256Hex(File file) async {
+  /// True streaming FIPS 180-4 SHA-256 of every byte of [file] (safe for large
+  /// videos in constant ~256 KB buffer memory, offloaded to an isolate above 256 KB).
+  static Future<String> computeFileSha256(File file) async {
     if (kIsWeb) {
-      throw UnsupportedError('computeFileSha256Hex requires a local File.');
+      throw UnsupportedError('computeFileSha256 requires a local File.');
     }
     final fileLength = await file.length();
-    if (fileLength <= _fullHashMaxBytes) {
+    if (fileLength <= 256 * 1024) {
       final bytes = await file.readAsBytes();
-      if (bytes.length > 256 * 1024 && !kIsWeb) {
-        return compute(_computeSha256Isolate, bytes);
+      return computeBytesSha256(bytes);
+    }
+    return compute(_computeFileSha256Isolate, file.path);
+  }
+
+  /// Alias for [computeFileSha256].
+  static Future<String> computeFileSha256Hex(File file) =>
+      computeFileSha256(file);
+
+  static bool _constantTimeHexEquals(String a, String b) {
+    final normA = a.trim().toUpperCase();
+    final normB = b.trim().toUpperCase();
+    if (normA.length != normB.length || normA.isEmpty) return false;
+    int diff = 0;
+    for (int i = 0; i < normA.length; i++) {
+      diff |= normA.codeUnitAt(i) ^ normB.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  static String _fmtOptNum(double? v, int decimals) =>
+      (v != null && v.isFinite) ? v.toStringAsFixed(decimals) : '';
+
+  /// Canonical immutable capture payload (excludes editable `customNote`).
+  static String _canonicalCapturePayload(MediaMetadata meta) {
+    return jsonEncode({
+      'v': 1,
+      'sha256': (meta.sha256Hash ?? '').trim().toUpperCase(),
+      'origSha256': (meta.originalSha256 ?? '').trim().toUpperCase(),
+      'ts': meta.timestamp.toUtc().toIso8601String(),
+      'lat': _fmtOptNum(meta.latitude, 6),
+      'lng': _fmtOptNum(meta.longitude, 6),
+      'alt': _fmtOptNum(meta.altitude, 2),
+      'acc': _fmtOptNum(meta.accuracy, 2),
+      'hdg': _fmtOptNum(meta.heading, 2),
+      'addr': meta.address ?? '',
+      'app': meta.appName,
+      'showApp': meta.showAppName,
+      'pos': meta.watermarkPosition.name,
+      'burned': meta.burnedIn,
+      'proj': meta.projectName,
+      'insp': meta.inspectorName,
+      'zoom': meta.zoomLevel.toStringAsFixed(2),
+      'ar': meta.aspectRatio,
+      'style': meta.watermarkStyle,
+      'coordFmt': meta.coordinateFormat,
+      'sat': meta.satelliteSummary ?? '',
+      'prevChain': (meta.prevChainSha256 ?? '').trim().toUpperCase(),
+      'chainIdx': meta.chainIndex,
+    });
+  }
+
+  /// Canonical full record payload (binds immutable capture seal + editable note).
+  static String _canonicalMetadataPayload(
+    MediaMetadata meta,
+    String captureSeal,
+  ) {
+    return jsonEncode({
+      'v': 1,
+      'captureSeal': captureSeal.trim().toUpperCase(),
+      'sha256': (meta.sha256Hash ?? '').trim().toUpperCase(),
+      'origSha256': (meta.originalSha256 ?? '').trim().toUpperCase(),
+      'note': meta.customNote,
+      'showNote': meta.showCustomNote,
+    });
+  }
+
+  static String _hmacPayloadFor(
+    String captureSeal,
+    String metadataSeal,
+    String? fileSha256,
+  ) {
+    return '${captureSeal.trim().toUpperCase()}|'
+        '${metadataSeal.trim().toUpperCase()}|'
+        '${(fileSha256 ?? '').trim().toUpperCase()}';
+  }
+
+  Future<Uint8List> _getOrCreateDeviceHmacKey() async {
+    final cached = _cachedHmacKeyBytes;
+    if (cached != null) return cached;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final stored = prefs.getString(_keyDeviceHmacSecret);
+      if (stored != null && stored.length == 64) {
+        final decoded = Uint8List.fromList([
+          for (int i = 0; i < 64; i += 2)
+            int.parse(stored.substring(i, i + 2), radix: 16),
+        ]);
+        _cachedHmacKeyBytes = decoded;
+        return decoded;
       }
-      return computeSha256Hex(bytes);
+
+      final rng = math.Random.secure();
+      final fresh = Uint8List(32);
+      for (int i = 0; i < fresh.length; i++) {
+        fresh[i] = rng.nextInt(256);
+      }
+      final hex = fresh
+          .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+          .join();
+      await prefs.setString(_keyDeviceHmacSecret, hex);
+      _cachedHmacKeyBytes = fresh;
+      return fresh;
+    } catch (_) {
+      final rng = math.Random.secure();
+      final ephemeral = Uint8List(32);
+      for (int i = 0; i < ephemeral.length; i++) {
+        ephemeral[i] = rng.nextInt(256);
+      }
+      _cachedHmacKeyBytes = ephemeral;
+      return ephemeral;
+    }
+  }
+
+  Future<({String hmacHex, String provider})> _signHmacPayload(
+    String payload,
+  ) async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final nativeHmac = await _integrityChannel
+            .invokeMethod<String>('signHmacSha256', {'message': payload})
+            .timeout(const Duration(milliseconds: 500));
+        if (nativeHmac != null && nativeHmac.trim().length == 64) {
+          return (
+            hmacHex: nativeHmac.trim().toUpperCase(),
+            provider: _hmacProviderKeystore,
+          );
+        }
+      } catch (_) {}
+    }
+    final key = await _getOrCreateDeviceHmacKey();
+    final mac = computeHmacSha256Hex(key, utf8.encode(payload));
+    return (hmacHex: mac, provider: _hmacProviderApp);
+  }
+
+  Future<bool?> _verifyHmacPayload(
+    String payload,
+    String? storedHmac,
+    String? provider,
+  ) async {
+    final clean = storedHmac?.trim().toUpperCase();
+    if (clean == null || clean.isEmpty) return null;
+    if (clean.length != 64) return false;
+
+    if (provider == _hmacProviderKeystore) {
+      if (kIsWeb || !Platform.isAndroid) return null;
+      try {
+        final verified = await _integrityChannel
+            .invokeMethod<bool>('verifyHmacSha256', {
+          'message': payload,
+          'hmacHex': clean,
+        }).timeout(const Duration(milliseconds: 500));
+        return verified;
+      } catch (_) {
+        return null;
+      }
     }
 
-    final raf = await file.open(mode: FileMode.read);
-    try {
-      final head = await raf.read(_chunkHashBytes);
-      await raf.setPosition(fileLength - _chunkHashBytes);
-      final tail = await raf.read(_chunkHashBytes);
-      final combined = BytesBuilder(copy: false)
-        ..add(head)
-        ..add(tail)
-        ..add(utf8.encode(':$fileLength'));
-      final payload = combined.takeBytes();
-      if (!kIsWeb) {
-        return await compute(_computeSha256Isolate, payload);
+    final key = await _getOrCreateDeviceHmacKey();
+    final expected = computeHmacSha256Hex(key, utf8.encode(payload));
+    return _constantTimeHexEquals(expected, clean);
+  }
+
+  Future<T> _withChainLock<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _chainQueue = _chainQueue.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
       }
-      return computeSha256Hex(payload);
-    } finally {
-      await raf.close();
+    });
+    return completer.future;
+  }
+
+  Future<({String prevHash, int index})> _readChainTip() async {
+    if (_chainTipSha256 != null && _chainTipIndex != null) {
+      return (prevHash: _chainTipSha256!, index: _chainTipIndex!);
     }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastHash = prefs.getString(_keyChainLastHash) ?? 'GENESIS';
+      final lastIdx = prefs.getInt(_keyChainLastIndex) ?? 0;
+      _chainTipSha256 = lastHash;
+      _chainTipIndex = lastIdx;
+      return (prevHash: lastHash, index: lastIdx);
+    } catch (_) {
+      return (prevHash: 'GENESIS', index: 0);
+    }
+  }
+
+  Future<void> _advanceChainTip(String sealHash, int nextIndex) async {
+    _chainTipSha256 = sealHash;
+    _chainTipIndex = nextIndex;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyChainLastHash, sealHash);
+      await prefs.setInt(_keyChainLastIndex, nextIndex);
+    } catch (_) {}
+  }
+
+  /// Seal [meta] at capture time (or after pixel transforms) with chain link,
+  /// immutable capture SHA-256 seal, current metadata seal, and device HMAC.
+  Future<MediaMetadata> _sealNewCaptureMetadata(MediaMetadata meta) {
+    return _withChainLock(() async {
+      final tip = await _readChainTip();
+      final nextIndex = tip.index + 1;
+      final chained = meta.copyWith(
+        prevChainSha256: tip.prevHash,
+        chainIndex: nextIndex,
+      );
+      final captureSeal = computeBytesSha256(
+        Uint8List.fromList(utf8.encode(_canonicalCapturePayload(chained))),
+      );
+      final metadataSeal = computeBytesSha256(
+        Uint8List.fromList(
+          utf8.encode(_canonicalMetadataPayload(chained, captureSeal)),
+        ),
+      );
+      final signed = await _signHmacPayload(
+        _hmacPayloadFor(captureSeal, metadataSeal, chained.sha256Hash),
+      );
+      await _advanceChainTip(metadataSeal, nextIndex);
+      return chained.copyWith(
+        captureSealSha256: captureSeal,
+        metadataSealSha256: metadataSeal,
+        deviceHmacSha256: signed.hmacHex,
+        hmacProvider: signed.provider,
+      );
+    });
+  }
+
+  /// Re-seal [meta] after an authorized in-app edit to `customNote`, preserving
+  /// the original immutable [MediaMetadata.captureSealSha256].
+  Future<MediaMetadata> _resealMetadataAfterNoteEdit(
+    MediaMetadata meta,
+  ) async {
+    final existingCaptureSeal = meta.captureSealSha256?.trim().toUpperCase();
+    if (existingCaptureSeal == null || existingCaptureSeal.isEmpty) {
+      return _sealNewCaptureMetadata(meta);
+    }
+    final metadataSeal = computeBytesSha256(
+      Uint8List.fromList(
+        utf8.encode(_canonicalMetadataPayload(meta, existingCaptureSeal)),
+      ),
+    );
+    final signed = await _signHmacPayload(
+      _hmacPayloadFor(existingCaptureSeal, metadataSeal, meta.sha256Hash),
+    );
+    return meta.copyWith(
+      metadataSealSha256: metadataSeal,
+      deviceHmacSha256: signed.hmacHex,
+      hmacProvider: signed.provider,
+    );
   }
 
   /// Get the dedicated local directory where Fulook photos and videos are stored.
@@ -1010,7 +1549,9 @@ class StorageService {
     final file = File(virtualPath);
     final sha256 = await _hashBytesInMemory(storedBytes);
     final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
-    final finalMeta = baseMeta.copyWith(sha256Hash: sha256);
+    final finalMeta = await _sealNewCaptureMetadata(
+      baseMeta.copyWith(sha256Hash: sha256),
+    );
 
     final entry = _WebMediaEntry(
       file: file,
@@ -1049,9 +1590,20 @@ class StorageService {
     final dir = await _photosDirectory;
     final fileLen = await imageFile.length();
 
-    Future<String?> archiveOriginal() async {
+    Future<({String? path, String? sha256})> archiveOriginal() async {
       String? savedOriginalPath = metadata?.originalPath;
-      if (originalRawFile == null) return savedOriginalPath;
+      String? savedOriginalSha256 = metadata?.originalSha256;
+      if (originalRawFile == null) {
+        if (savedOriginalPath != null &&
+            savedOriginalSha256 == null &&
+            await File(savedOriginalPath).exists()) {
+          try {
+            savedOriginalSha256 =
+                await computeFileSha256(File(savedOriginalPath));
+          } catch (_) {}
+        }
+        return (path: savedOriginalPath, sha256: savedOriginalSha256);
+      }
       String? reservedOrigDest;
       try {
         if (await originalRawFile.exists()) {
@@ -1060,7 +1612,8 @@ class StorageService {
           final origDest = await _uniquePath(origDir, 'ORIG', origExt);
           reservedOrigDest = origDest;
           final copiedOrig = await originalRawFile.copy(origDest);
-          return copiedOrig.path;
+          final origHash = await computeFileSha256(copiedOrig);
+          return (path: copiedOrig.path, sha256: origHash);
         }
       } catch (e) {
         debugPrint('StorageService: original raw archive warning: $e');
@@ -1069,12 +1622,13 @@ class StorageService {
           _reservedPaths.remove(_cacheKey(reservedOrigDest));
         }
       }
-      return savedOriginalPath;
+      return (path: savedOriginalPath, sha256: savedOriginalSha256);
     }
 
     final File savedFile;
     final String sha256;
     final String? savedOriginalPath;
+    final String? savedOriginalSha256;
 
     if (fileLen <= _fullHashMaxBytes) {
       // Single read in memory -> detect header + write + isolate hash + archive concurrently
@@ -1090,7 +1644,9 @@ class StorageService {
 
         final results = await Future.wait([writeFuture, hashFuture, origFuture]);
         sha256 = results[1] as String;
-        savedOriginalPath = results[2] as String?;
+        final origRes = results[2] as ({String? path, String? sha256});
+        savedOriginalPath = origRes.path;
+        savedOriginalSha256 = origRes.sha256;
       } finally {
         _reservedPaths.remove(_cacheKey(destinationPath));
       }
@@ -1100,21 +1656,165 @@ class StorageService {
       try {
         savedFile = await imageFile.copy(destinationPath);
         final results = await Future.wait([
-          computeFileSha256Hex(savedFile),
+          computeFileSha256(savedFile),
           archiveOriginal(),
         ]);
         sha256 = results[0] as String;
-        savedOriginalPath = results[1];
+        final origRes = results[1] as ({String? path, String? sha256});
+        savedOriginalPath = origRes.path;
+        savedOriginalSha256 = origRes.sha256;
       } finally {
         _reservedPaths.remove(_cacheKey(destinationPath));
       }
     }
 
+    await _finalizeAndIndexSavedPhoto(
+      savedFile: savedFile,
+      sha256: sha256,
+      metadata: metadata,
+      savedOriginalPath: savedOriginalPath,
+      savedOriginalSha256: savedOriginalSha256,
+      fallbackBytesLength: fileLen,
+      syncToGallery: true,
+    );
+
+    return savedFile;
+  }
+
+  /// Save scanned document image bytes directly to local app storage with full
+  /// SHA-256 digest, optional archived pre-stamp/original backup,
+  /// tamper-evident capture/metadata seals, and device HMAC.
+  Future<File> saveScannedPhotoBytes(
+    Uint8List bytes, {
+    MediaMetadata? metadata,
+    Uint8List? originalRawBytes,
+    File? originalRawFile,
+    bool syncToGallery = true,
+    @visibleForTesting Directory? targetDirectory,
+  }) async {
+    if (bytes.isEmpty) {
+      throw ArgumentError('Dữ liệu ảnh quét không được rỗng.');
+    }
+    if (kIsWeb) {
+      return savePhotoBytesForWeb(bytes, metadata: metadata);
+    }
+
+    final dir = targetDirectory ?? await _photosDirectory;
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final ext = _isPngBytes(bytes) ? 'png' : 'jpg';
+    final destinationPath = await _uniquePath(dir, 'SCAN', ext);
+    final savedFile = File(destinationPath);
+
+    Future<({String? path, String? sha256})> archiveScanOriginal() async {
+      String? savedOriginalPath = metadata?.originalPath;
+      String? savedOriginalSha256 = metadata?.originalSha256;
+
+      if (originalRawBytes != null && originalRawBytes.isNotEmpty) {
+        String? reservedOrigDest;
+        try {
+          final origDir = targetDirectory != null
+              ? Directory('${targetDirectory.path}/Originals')
+              : await _originalsDirectory;
+          if (!await origDir.exists()) {
+            await origDir.create(recursive: true);
+          }
+          final origExt = _isPngBytes(originalRawBytes) ? 'png' : 'jpg';
+          final origDest = await _uniquePath(origDir, 'ORIG', origExt);
+          reservedOrigDest = origDest;
+          final origFile = File(origDest);
+          final origHash = await Future.wait([
+            origFile.writeAsBytes(originalRawBytes, flush: false),
+            _hashBytesInMemory(originalRawBytes),
+          ]);
+          return (path: origFile.path, sha256: origHash[1] as String);
+        } catch (e) {
+          debugPrint('StorageService: scan original bytes archive warning: $e');
+        } finally {
+          if (reservedOrigDest != null) {
+            _reservedPaths.remove(_cacheKey(reservedOrigDest));
+          }
+        }
+      }
+
+      if (originalRawFile != null) {
+        String? reservedOrigDest;
+        try {
+          if (await originalRawFile.exists()) {
+            final origDir = targetDirectory != null
+                ? Directory('${targetDirectory.path}/Originals')
+                : await _originalsDirectory;
+            if (!await origDir.exists()) {
+              await origDir.create(recursive: true);
+            }
+            final origExt = await _detectImageExtension(originalRawFile);
+            final origDest = await _uniquePath(origDir, 'ORIG', origExt);
+            reservedOrigDest = origDest;
+            final copiedOrig = await originalRawFile.copy(origDest);
+            final origHash = await computeFileSha256(copiedOrig);
+            return (path: copiedOrig.path, sha256: origHash);
+          }
+        } catch (e) {
+          debugPrint('StorageService: scan original file archive warning: $e');
+        } finally {
+          if (reservedOrigDest != null) {
+            _reservedPaths.remove(_cacheKey(reservedOrigDest));
+          }
+        }
+      }
+
+      return (path: savedOriginalPath, sha256: savedOriginalSha256);
+    }
+
+    final String sha256;
+    final String? savedOriginalPath;
+    final String? savedOriginalSha256;
+
+    try {
+      final results = await Future.wait([
+        savedFile.writeAsBytes(bytes, flush: false),
+        _hashBytesInMemory(bytes),
+        archiveScanOriginal(),
+      ]);
+      sha256 = results[1] as String;
+      final origRes = results[2] as ({String? path, String? sha256});
+      savedOriginalPath = origRes.path;
+      savedOriginalSha256 = origRes.sha256;
+    } finally {
+      _reservedPaths.remove(_cacheKey(destinationPath));
+    }
+
+    await _finalizeAndIndexSavedPhoto(
+      savedFile: savedFile,
+      sha256: sha256,
+      metadata: metadata,
+      savedOriginalPath: savedOriginalPath,
+      savedOriginalSha256: savedOriginalSha256,
+      fallbackBytesLength: bytes.length,
+      syncToGallery: syncToGallery,
+    );
+
+    return savedFile;
+  }
+
+  Future<void> _finalizeAndIndexSavedPhoto({
+    required File savedFile,
+    required String sha256,
+    required MediaMetadata? metadata,
+    required String? savedOriginalPath,
+    required String? savedOriginalSha256,
+    required int fallbackBytesLength,
+    required bool syncToGallery,
+  }) async {
     try {
       final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
-      final finalMeta = baseMeta.copyWith(
-        sha256Hash: sha256,
-        originalPath: savedOriginalPath,
+      final finalMeta = await _sealNewCaptureMetadata(
+        baseMeta.copyWith(
+          sha256Hash: sha256,
+          originalPath: savedOriginalPath,
+          originalSha256: savedOriginalSha256,
+        ),
       );
       await _writeMetadataAtomically(
         File(metadataPathFor(savedFile.path)),
@@ -1128,7 +1828,7 @@ class StorageService {
     _cacheMutationEpoch++;
     _prependCachedPhoto(savedFile);
     if (_cachedStats != null) {
-      int addedBytes = fileLen;
+      int addedBytes = fallbackBytesLength;
       try {
         addedBytes = await savedFile.length();
       } catch (_) {}
@@ -1140,20 +1840,20 @@ class StorageService {
       _adjustCachedStats(deltaBytes: addedBytes, deltaPhotos: 1);
     }
 
-    // Non-blocking native device album sync
-    try {
-      unawaited(
-        Gal.putImage(savedFile.path, album: albumName).catchError((Object e) {
-          debugPrint(
-            'StorageService: Gal.putImage warning (offline save persisted): $e',
-          );
-        }),
-      );
-    } catch (e) {
-      debugPrint('StorageService: Gal.putImage sync warning: $e');
+    if (syncToGallery) {
+      // Non-blocking native device album sync
+      try {
+        unawaited(
+          Gal.putImage(savedFile.path, album: albumName).catchError((Object e) {
+            debugPrint(
+              'StorageService: Gal.putImage warning (offline save persisted): $e',
+            );
+          }),
+        );
+      } catch (e) {
+        debugPrint('StorageService: Gal.putImage sync warning: $e');
+      }
     }
-
-    return savedFile;
   }
 
   /// Save recorded video file to app directory, compute SHA-256 digest,
@@ -1170,9 +1870,11 @@ class StorageService {
     }
 
     try {
-      final sha256 = await computeFileSha256Hex(savedFile);
+      final sha256 = await computeFileSha256(savedFile);
       final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
-      final finalMeta = baseMeta.copyWith(sha256Hash: sha256);
+      final finalMeta = await _sealNewCaptureMetadata(
+        baseMeta.copyWith(sha256Hash: sha256),
+      );
       await _writeMetadataAtomically(
         File(metadataPathFor(savedFile.path)),
         finalMeta,
@@ -1245,68 +1947,370 @@ class StorageService {
   Future<MediaMetadata?> loadVideoMetadata(File videoFile) =>
       loadMediaMetadata(videoFile);
 
-  /// Re-read [file] bytes, compute real SHA-256, and compare against the stored
-  /// digest in `<file.path>.meta.json` (or Web memory store).
-  Future<MediaIntegrityResult> verifyMediaIntegrity(File file) async {
+  /// Re-read [file] bytes via streaming SHA-256, verify archived original if
+  /// tracked, validate immutable capture seal + metadata seal + device HMAC,
+  /// and return a detailed [MediaIntegrityReport].
+  Future<MediaIntegrityReport> verifyMediaIntegrity(File file) async {
+    final checkedAt = DateTime.now();
     if (_useWebStore(file.path)) {
       final entry = _webEntriesMap[_cacheKey(file.path)];
       if (entry == null) {
-        return const MediaIntegrityResult(state: IntegrityState.unverified);
-      }
-      final stored = entry.metadata.sha256Hash?.trim().toUpperCase();
-      final computed = await _hashBytesInMemory(entry.bytes);
-      if (stored == null || stored.isEmpty) {
-        return MediaIntegrityResult(
-          state: IntegrityState.unverified,
-          storedHash: null,
-          computedHash: computed,
+        return MediaIntegrityReport(
+          status: IntegrityStatus.missingFile,
+          checkedAt: checkedAt,
+          detail: 'Không tìm thấy tệp trong bộ nhớ cục bộ.',
         );
       }
-      return MediaIntegrityResult(
-        state: stored == computed
-            ? IntegrityState.verified
-            : IntegrityState.tampered,
-        storedHash: stored,
-        computedHash: computed,
+      final liveSha = await _hashBytesInMemory(entry.bytes);
+      return _evaluateMetadataAgainstLiveHash(
+        meta: entry.metadata,
+        liveSha256: liveSha,
+        checkedAt: checkedAt,
+        checkOriginalFile: false,
       );
     }
+
     try {
       if (!await file.exists()) {
-        return const MediaIntegrityResult(state: IntegrityState.unverified);
-      }
-      final meta = await loadMediaMetadata(file);
-      final stored = meta?.sha256Hash?.trim().toUpperCase();
-      final computed = await computeFileSha256Hex(file);
-      if (stored == null || stored.isEmpty) {
-        return MediaIntegrityResult(
-          state: IntegrityState.unverified,
-          storedHash: null,
-          computedHash: computed,
+        return MediaIntegrityReport(
+          status: IntegrityStatus.missingFile,
+          checkedAt: checkedAt,
+          detail: 'Tệp không tồn tại trên thiết bị.',
         );
       }
-      final matches = stored == computed;
-      return MediaIntegrityResult(
-        state: matches ? IntegrityState.verified : IntegrityState.tampered,
-        storedHash: stored,
-        computedHash: computed,
+      final meta = await loadMediaMetadata(file);
+      final liveSha = await computeFileSha256(file);
+      return await _evaluateMetadataAgainstLiveHash(
+        meta: meta,
+        liveSha256: liveSha,
+        checkedAt: checkedAt,
+        checkOriginalFile: true,
       );
     } catch (e) {
       debugPrint('StorageService verifyMediaIntegrity error: $e');
-      return const MediaIntegrityResult(state: IntegrityState.unverified);
+      return MediaIntegrityReport(
+        status: IntegrityStatus.unsealed,
+        checkedAt: checkedAt,
+        detail: 'Lỗi kiểm tra toàn vẹn: $e',
+      );
     }
   }
 
+  Future<MediaIntegrityReport> _evaluateMetadataAgainstLiveHash({
+    required MediaMetadata? meta,
+    required String liveSha256,
+    required DateTime checkedAt,
+    required bool checkOriginalFile,
+  }) async {
+    final storedSha = meta?.sha256Hash?.trim().toUpperCase();
+    if (meta == null || storedSha == null || storedSha.isEmpty) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.unsealed,
+        liveSha256: liveSha256,
+        storedSha256: storedSha,
+        checkedAt: checkedAt,
+        detail: 'Tệp chưa có dữ liệu niêm phong SHA-256.',
+      );
+    }
+
+    if (!_constantTimeHexEquals(storedSha, liveSha256)) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.fileTampered,
+        liveSha256: liveSha256,
+        storedSha256: storedSha,
+        originalStoredSha256: meta.originalSha256,
+        checkedAt: checkedAt,
+        detail: 'SHA-256 tệp thực tế không khớp dấu vân tay đã lưu.',
+      );
+    }
+
+    // Verify archived pre-watermark original file when dual-hash is present.
+    String? origLiveSha;
+    final origStoredSha = meta.originalSha256?.trim().toUpperCase();
+    bool? origValid;
+    if (checkOriginalFile &&
+        origStoredSha != null &&
+        origStoredSha.isNotEmpty &&
+        meta.originalPath != null &&
+        meta.originalPath!.isNotEmpty) {
+      final origFile = File(meta.originalPath!);
+      if (await origFile.exists()) {
+        origLiveSha = await computeFileSha256(origFile);
+        origValid = _constantTimeHexEquals(origStoredSha, origLiveSha);
+        if (!origValid) {
+          return MediaIntegrityReport(
+            status: IntegrityStatus.fileTampered,
+            liveSha256: liveSha256,
+            storedSha256: storedSha,
+            originalLiveSha256: origLiveSha,
+            originalStoredSha256: origStoredSha,
+            originalValid: false,
+            checkedAt: checkedAt,
+            detail: 'Tệp ảnh gốc lưu trữ đã bị sửa đổi.',
+          );
+        }
+      }
+    }
+
+    final storedCaptureSeal = meta.captureSealSha256?.trim().toUpperCase();
+    final storedMetaSeal = meta.metadataSealSha256?.trim().toUpperCase();
+    final storedHmac = meta.deviceHmacSha256?.trim().toUpperCase();
+
+    // Legacy hash-only sidecar (created before seals existed).
+    if (storedCaptureSeal == null &&
+        storedMetaSeal == null &&
+        storedHmac == null) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.verified,
+        liveSha256: liveSha256,
+        storedSha256: storedSha,
+        originalLiveSha256: origLiveSha,
+        originalStoredSha256: origStoredSha,
+        originalValid: origValid,
+        checkedAt: checkedAt,
+        detail: 'Khớp SHA-256 tệp (chế độ chỉ mục cũ).',
+      );
+    }
+
+    if (storedCaptureSeal == null ||
+        storedCaptureSeal.isEmpty ||
+        storedMetaSeal == null ||
+        storedMetaSeal.isEmpty) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.metadataTampered,
+        liveSha256: liveSha256,
+        storedSha256: storedSha,
+        originalLiveSha256: origLiveSha,
+        originalStoredSha256: origStoredSha,
+        originalValid: origValid,
+        captureSealValid: false,
+        metadataSealValid: false,
+        checkedAt: checkedAt,
+        detail: 'Thiếu trường niêm phong metadata bắt buộc.',
+      );
+    }
+
+    final expectedCaptureSeal = computeBytesSha256(
+      Uint8List.fromList(utf8.encode(_canonicalCapturePayload(meta))),
+    );
+    final captureOk =
+        _constantTimeHexEquals(expectedCaptureSeal, storedCaptureSeal);
+
+    final expectedMetaSeal = computeBytesSha256(
+      Uint8List.fromList(
+        utf8.encode(_canonicalMetadataPayload(meta, storedCaptureSeal)),
+      ),
+    );
+    final metaOk = _constantTimeHexEquals(expectedMetaSeal, storedMetaSeal);
+
+    bool? hmacOk;
+    if (storedHmac != null && storedHmac.isNotEmpty) {
+      hmacOk = await _verifyHmacPayload(
+        _hmacPayloadFor(storedCaptureSeal, storedMetaSeal, storedSha),
+        storedHmac,
+        meta.hmacProvider,
+      );
+    }
+
+    final tamperedMetadata = !captureOk || !metaOk || (hmacOk == false);
+    if (tamperedMetadata) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.metadataTampered,
+        liveSha256: liveSha256,
+        storedSha256: storedSha,
+        originalLiveSha256: origLiveSha,
+        originalStoredSha256: origStoredSha,
+        originalValid: origValid,
+        captureSealValid: captureOk,
+        metadataSealValid: metaOk,
+        hmacValid: hmacOk,
+        checkedAt: checkedAt,
+        detail: 'Metadata hoặc niêm phong HMAC không khớp.',
+      );
+    }
+
+    return MediaIntegrityReport(
+      status: IntegrityStatus.verified,
+      liveSha256: liveSha256,
+      storedSha256: storedSha,
+      originalLiveSha256: origLiveSha,
+      originalStoredSha256: origStoredSha,
+      originalValid: origValid,
+      captureSealValid: captureOk,
+      metadataSealValid: metaOk,
+      hmacValid: hmacOk,
+      chainValid: meta.prevChainSha256 != null,
+      checkedAt: checkedAt,
+      detail: 'Toàn vẹn tệp và niêm phong metadata hợp lệ.',
+    );
+  }
+
+  /// Batch-verify all saved media (or [files]) and compute a manifest SHA-256.
+  Future<BatchIntegritySummary> verifyAllMediaIntegrity({
+    List<File>? files,
+  }) async {
+    final targetFiles = files ?? await getSavedPhotos();
+    final checkedAt = DateTime.now();
+    final results = <BatchIntegrityItem>[];
+
+    int verified = 0;
+    int fileTampered = 0;
+    int metadataTampered = 0;
+    int unsealed = 0;
+    int missing = 0;
+
+    for (final file in targetFiles) {
+      final report = await verifyMediaIntegrity(file);
+      final meta = peekCachedMetadata(file.path) ??
+          await loadMediaMetadata(file).catchError((_) => null);
+      results.add(
+        BatchIntegrityItem(file: file, metadata: meta, report: report),
+      );
+      switch (report.status) {
+        case IntegrityStatus.verified:
+          verified++;
+          break;
+        case IntegrityStatus.fileTampered:
+          fileTampered++;
+          break;
+        case IntegrityStatus.metadataTampered:
+          metadataTampered++;
+          break;
+        case IntegrityStatus.unsealed:
+          unsealed++;
+          break;
+        case IntegrityStatus.missingFile:
+          missing++;
+          break;
+      }
+    }
+
+    final manifestEntries = results.map((item) {
+      final name = item.file.path.split(RegExp(r'[/\\]')).last;
+      return {
+        'file': name,
+        'status': item.report.status.name,
+        'sha256': item.report.liveSha256 ?? item.report.storedSha256 ?? '',
+        'captureSeal': item.metadata?.captureSealSha256 ?? '',
+      };
+    }).toList()
+      ..sort((a, b) => (a['file'] as String).compareTo(b['file'] as String));
+
+    final manifestSha256 = computeBytesSha256(
+      Uint8List.fromList(utf8.encode(jsonEncode(manifestEntries))),
+    );
+
+    return BatchIntegritySummary(
+      totalChecked: results.length,
+      verifiedCount: verified,
+      fileTamperedCount: fileTampered,
+      metadataTamperedCount: metadataTampered,
+      unsealedCount: unsealed,
+      missingCount: missing,
+      items: List<BatchIntegrityItem>.unmodifiable(results),
+      checkedAt: checkedAt,
+      manifestSha256: manifestSha256,
+    );
+  }
+
+  /// Seal an existing unsealed or legacy media file with full SHA-256 + HMAC
+  /// seals without altering pixel bytes.
+  Future<MediaMetadata?> sealExistingMedia(File file) async {
+    if (_useWebStore(file.path)) {
+      final entry = _webEntriesMap[_cacheKey(file.path)];
+      if (entry == null) return null;
+      final sha = await _hashBytesInMemory(entry.bytes);
+      final sealed = await _sealNewCaptureMetadata(
+        entry.metadata.copyWith(sha256Hash: sha),
+      );
+      entry.metadata = sealed;
+      _putMetaCache(file.path, sealed);
+      return sealed;
+    }
+
+    if (!await file.exists()) return null;
+    final sha = await computeFileSha256(file);
+    final existing = await loadMediaMetadata(file) ??
+        MediaMetadata(timestamp: await _resolveFallbackTimestamp(file));
+    String? origSha = existing.originalSha256;
+    if (origSha == null &&
+        existing.originalPath != null &&
+        existing.originalPath!.isNotEmpty) {
+      final origFile = File(existing.originalPath!);
+      if (await origFile.exists()) {
+        origSha = await computeFileSha256(origFile);
+      }
+    }
+    final sealed = await _sealNewCaptureMetadata(
+      existing.copyWith(sha256Hash: sha, originalSha256: origSha),
+    );
+    await _writeMetadataAtomically(File(metadataPathFor(file.path)), sealed);
+    _putMetaCache(file.path, sealed);
+    return sealed;
+  }
+
+  /// Build a self-contained verifiable JSON proof certificate for a media item.
+  String buildProofCertificateJson(
+    File file,
+    MediaMetadata? meta,
+    MediaIntegrityReport report,
+  ) {
+    final fileName = file.path.split(RegExp(r'[/\\]')).last;
+    final effectiveSha = report.liveSha256 ?? report.storedSha256;
+    final payload = <String, dynamic>{
+      'schema': 'fulook.integrity.proof.v1',
+      'fileName': fileName,
+      'status': report.status.name,
+      'checkedAt': report.checkedAt.toUtc().toIso8601String(),
+      'sha256': effectiveSha,
+      'storedSha256': report.storedSha256,
+      if (effectiveSha != null && effectiveSha.isNotEmpty)
+        'sha256sum': formatSha256SumLine(effectiveSha, fileName),
+      'originalSha256': meta?.originalSha256 ?? report.originalStoredSha256,
+      'captureSealSha256': meta?.captureSealSha256,
+      'metadataSealSha256': meta?.metadataSealSha256,
+      'deviceHmacSha256': meta?.deviceHmacSha256,
+      'hmacProvider': meta?.hmacProvider,
+      'captureSealValid': report.captureSealValid,
+      'metadataSealValid': report.metadataSealValid,
+      'hmacValid': report.hmacValid,
+      'chainIndex': meta?.chainIndex,
+      'prevChainSha256': meta?.prevChainSha256,
+      'metadata': meta == null
+          ? null
+          : {
+              'timestamp': meta.timestamp.toUtc().toIso8601String(),
+              'latitude': meta.latitude,
+              'longitude': meta.longitude,
+              'altitude': meta.altitude,
+              'accuracy': meta.accuracy,
+              'heading': meta.heading,
+              'address': meta.address,
+              'projectName': meta.projectName,
+              'inspectorName': meta.inspectorName,
+              'customNote': meta.customNote,
+            },
+    };
+    final certHash = computeBytesSha256(
+      Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+    );
+    payload['certificateSha256'] = certHash;
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
   /// Update ONLY the editable fieldwork note in `<file.path>.meta.json` (or Web
-  /// memory store). Timestamp, GPS coordinates, address, and SHA-256 remain locked.
+  /// memory store). Timestamp, GPS coordinates, address, SHA-256, and
+  /// [MediaMetadata.captureSealSha256] remain locked.
   Future<MediaMetadata?> updateMediaNote(File file, String newNote) async {
     final trimmed = newNote.trim();
     if (_useWebStore(file.path)) {
       final entry = _webEntriesMap[_cacheKey(file.path)];
       if (entry == null) return null;
-      final updated = entry.metadata.copyWith(
+      final edited = entry.metadata.copyWith(
         customNote: trimmed,
         showCustomNote: trimmed.isNotEmpty,
       );
+      final updated = await _resealMetadataAfterNoteEdit(edited);
       entry.metadata = updated;
       _putMetaCache(file.path, updated);
       return updated;
@@ -1316,10 +2320,11 @@ class StorageService {
       final existing = await loadMediaMetadata(file);
       final MediaMetadata updated;
       if (existing != null) {
-        updated = existing.copyWith(
+        final edited = existing.copyWith(
           customNote: trimmed,
           showCustomNote: trimmed.isNotEmpty,
         );
+        updated = await _resealMetadataAfterNoteEdit(edited);
       } else {
         DateTime ts;
         try {
@@ -1327,10 +2332,14 @@ class StorageService {
         } catch (_) {
           ts = DateTime.now();
         }
-        updated = MediaMetadata(
-          timestamp: ts,
-          customNote: trimmed,
-          showCustomNote: trimmed.isNotEmpty,
+        final sha = await computeFileSha256(file);
+        updated = await _sealNewCaptureMetadata(
+          MediaMetadata(
+            timestamp: ts,
+            sha256Hash: sha,
+            customNote: trimmed,
+            showCustomNote: trimmed.isNotEmpty,
+          ),
         );
       }
       final metaFile = File(metadataPathFor(file.path));
@@ -1344,20 +2353,21 @@ class StorageService {
   }
 
   /// Atomically persist an updated [MediaMetadata] sidecar (or Web memory
-  /// entry) and update the in-memory metadata cache.
+  /// entry), refreshing metadata seal & HMAC, and update the memory cache.
   Future<bool> savePhotoMetadataUpdate(File file, MediaMetadata updated) async {
+    final sealed = await _resealMetadataAfterNoteEdit(updated);
     if (_useWebStore(file.path)) {
       final entry = _webEntriesMap[_cacheKey(file.path)];
       if (entry == null) return false;
-      entry.metadata = updated;
-      _putMetaCache(file.path, updated);
+      entry.metadata = sealed;
+      _putMetaCache(file.path, sealed);
       return true;
     }
     try {
       if (!await file.exists()) return false;
       final metaFile = File(metadataPathFor(file.path));
-      await _writeMetadataAtomically(metaFile, updated);
-      _putMetaCache(file.path, updated);
+      await _writeMetadataAtomically(metaFile, sealed);
+      _putMetaCache(file.path, sealed);
       return true;
     } catch (e) {
       debugPrint('StorageService savePhotoMetadataUpdate error: $e');
@@ -1552,7 +2562,7 @@ class StorageService {
     if (bytes.length <= _fullHashMaxBytes) {
       return _hashBytesInMemory(bytes);
     }
-    return computeFileSha256Hex(file);
+    return computeFileSha256(file);
   }
 
   Future<Uint8List?> _readPhotoBytes(File file) async {
@@ -1613,12 +2623,14 @@ class StorageService {
       entry.bytes = outBytes;
       _adjustCachedStats(deltaBytes: outBytes.length - oldLen);
       final newHash = await _hashBytesInMemory(outBytes);
-      final updatedMeta = entry.metadata.copyWith(
-        sha256Hash: newHash,
-        aspectRatio:
-            (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
-                ? cropRatio.displayName
-                : null,
+      final updatedMeta = await _sealNewCaptureMetadata(
+        entry.metadata.copyWith(
+          sha256Hash: newHash,
+          aspectRatio:
+              (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
+                  ? cropRatio.displayName
+                  : null,
+        ),
       );
       entry.metadata = updatedMeta;
       _putMetaCache(file.path, updatedMeta);
@@ -1639,6 +2651,7 @@ class StorageService {
               : null);
       if (baseMeta != null) {
         var clearOriginal = false;
+        String? updatedOrigHash = baseMeta.originalSha256;
         final origPath = baseMeta.originalPath;
         if (origPath != null && origPath.isNotEmpty) {
           var origSynced = false;
@@ -1658,6 +2671,7 @@ class StorageService {
                 );
                 if (origOutBytes != null && origOutBytes.isNotEmpty) {
                   await _writeBytesAtomically(origFile, origOutBytes);
+                  updatedOrigHash = await _hashBytesInMemory(origOutBytes);
                   _adjustCachedStats(
                     deltaBytes: origOutBytes.length - origBytes.length,
                   );
@@ -1674,13 +2688,17 @@ class StorageService {
         }
 
         final newHash = await _hashBytes(file, outBytes);
-        final updatedMeta = baseMeta.copyWith(
-          sha256Hash: newHash,
-          aspectRatio:
-              (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
-                  ? cropRatio.displayName
-                  : null,
-          clearOriginalPath: clearOriginal,
+        final updatedMeta = await _sealNewCaptureMetadata(
+          baseMeta.copyWith(
+            sha256Hash: newHash,
+            originalSha256: clearOriginal ? null : updatedOrigHash,
+            aspectRatio:
+                (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
+                    ? cropRatio.displayName
+                    : null,
+            clearOriginalPath: clearOriginal,
+            clearOriginalSha256: clearOriginal,
+          ),
         );
         await _writeMetadataAtomically(metaFile, updatedMeta);
         _putMetaCache(file.path, updatedMeta);
@@ -2041,12 +3059,14 @@ class StorageService {
         webEntry.bytes = stampedBytes;
         _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
         final newHash = await _hashBytesInMemory(stampedBytes);
-        final updatedMeta = webEntry.metadata.copyWith(
-          burnedIn: nextBurnedIn,
-          sha256Hash: newHash,
-          watermarkPosition: settings.watermarkPosition,
-          watermarkStyle: settings.watermarkStyle,
-          coordinateFormat: settings.coordinateFormat.name,
+        final updatedMeta = await _sealNewCaptureMetadata(
+          webEntry.metadata.copyWith(
+            burnedIn: nextBurnedIn,
+            sha256Hash: newHash,
+            watermarkPosition: settings.watermarkPosition,
+            watermarkStyle: settings.watermarkStyle,
+            coordinateFormat: settings.coordinateFormat.name,
+          ),
         );
         webEntry.metadata = updatedMeta;
         _putMetaCache(photoFile.path, updatedMeta);
@@ -2058,13 +3078,14 @@ class StorageService {
       _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
 
       final newHash = await _hashBytes(photoFile, stampedBytes);
-      final updatedMeta = (existing ?? MediaMetadata(timestamp: timestamp))
-          .copyWith(
-        burnedIn: nextBurnedIn,
-        sha256Hash: newHash,
-        watermarkPosition: settings.watermarkPosition,
-        watermarkStyle: settings.watermarkStyle,
-        coordinateFormat: settings.coordinateFormat.name,
+      final updatedMeta = await _sealNewCaptureMetadata(
+        (existing ?? MediaMetadata(timestamp: timestamp)).copyWith(
+          burnedIn: nextBurnedIn,
+          sha256Hash: newHash,
+          watermarkPosition: settings.watermarkPosition,
+          watermarkStyle: settings.watermarkStyle,
+          coordinateFormat: settings.coordinateFormat.name,
+        ),
       );
       await _writeMetadataAtomically(
         File(metadataPathFor(photoFile.path)),

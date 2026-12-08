@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -20,6 +21,7 @@ import android.location.Address
 import android.location.Geocoder
 import android.location.GnssStatus
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.media.AudioManager
 import android.media.CamcorderProfile
@@ -30,14 +32,18 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.SoundEffectConstants
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
+import androidx.core.location.LocationCompat
+import androidx.core.location.altitude.AltitudeConverterCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
@@ -82,6 +88,7 @@ class MainActivity : FlutterActivity() {
         private const val GNSS_CHANNEL = "com.fulook.fulook/gnss"
         private const val LEVEL_CHANNEL = "com.fulook.fulook/level"
         private const val ENV_CHANNEL = "com.fulook.fulook/env"
+        private const val ENV_CTRL_CHANNEL = "com.fulook.fulook/env_ctrl"
         private const val AUDIO_CHANNEL = "com.fulook.fulook/audio"
         private const val IMAGE_ENCODE_CHANNEL = "com.fulook.fulook/image_encode"
         private const val NETWORK_CHANNEL = "com.fulook.fulook/network"
@@ -143,10 +150,12 @@ class MainActivity : FlutterActivity() {
     // Active compass listener state
     private var compassListener: SensorEventListener? = null
     private var compassSink: EventChannel.EventSink? = null
+    private var compassActive = false
 
     // Active GNSS skyplot callback state (stored as Any? for API 21-23 class-verifier safety)
     private var gnssCallback: Any? = null
     private var gnssSink: EventChannel.EventSink? = null
+    private var gnssWakeLocationListener: LocationListener? = null
 
     // Active horizon spirit level listener state
     private var levelListener: SensorEventListener? = null
@@ -155,10 +164,17 @@ class MainActivity : FlutterActivity() {
     // Active environmental sensor listener state
     private var envListener: SensorEventListener? = null
     private var envSink: EventChannel.EventSink? = null
+    private var envActive = false
+    private var latestEnvPressureHpa: Double? = null
+    private var latestEnvAmbientTempC: Double? = null
+    private var envHasBarometer = false
+    private var envHasAmbientTemp = false
 
     // Hardware volume key shutter state
     private var volumeShutterEnabled = false
     private var volumeShutterSink: EventChannel.EventSink? = null
+    @Volatile
+    private var isActivityInForeground = false
     private var pendingLogoPickerResult: MethodChannel.Result? = null
 
     // Cached native audio resources
@@ -251,7 +267,7 @@ class MainActivity : FlutterActivity() {
             }
         )
 
-        // 6. Real Hardware Barometer & Ambient Temperature EventChannel
+        // 6. Real Hardware Barometer & Ambient Temperature EventChannel + One-Shot MethodChannel
         EventChannel(messenger, ENV_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -266,10 +282,17 @@ class MainActivity : FlutterActivity() {
             }
         )
 
+        MethodChannel(messenger, ENV_CTRL_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getEnvironmentNow" -> handleGetEnvironmentNow(result)
+                else -> result.notImplemented()
+            }
+        }
+
         // 7. Crisp Native Shutter & Vernier Dial Micro-Tick Audio MethodChannel
         MethodChannel(messenger, AUDIO_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
-                "playShutter" -> handlePlayShutter(result)
+                "playShutter", "playShutterSound" -> handlePlayShutter(result)
                 "playTick" -> handlePlayTick(result)
                 else -> result.notImplemented()
             }
@@ -291,11 +314,12 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 9b. Native Android Geocoder & Fast Last-Known Location MethodChannel
+        // 9b. Native Android Geocoder, Fast Last-Known Location & Offline MSL Altitude MethodChannel
         MethodChannel(messenger, GEOCODER_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "reverseGeocode" -> handleReverseGeocode(call, result)
                 "fastLastKnownLocation" -> handleFastLastKnownLocation(result)
+                "convertToMslAltitude" -> handleConvertToMslAltitude(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -320,15 +344,17 @@ class MainActivity : FlutterActivity() {
                     volumeShutterEnabled = call.argument<Boolean>("enabled") ?: false
                     result.success(null)
                 }
+                "isEnabled" -> result.success(volumeShutterEnabled && isActivityInForeground)
                 else -> result.notImplemented()
             }
         }
 
-        // 11. Back Camera Physical Focal Length Specs & Hardware Video Resolution Capabilities
+        // 11. Back Camera Physical Focal Length Specs, Flash & Video Resolution Capabilities
         MethodChannel(messenger, CAMERA_LENS_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getBackCameraFocalSpecs" -> handleGetBackCameraFocalSpecs(result)
                 "getVideoQualityCapabilities" -> handleGetVideoQualityCapabilities(result)
+                "getFlashCapabilities" -> handleGetFlashCapabilities(result)
                 else -> result.notImplemented()
             }
         }
@@ -371,6 +397,9 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 13. Hardware-Backed Android Keystore HMAC-SHA256 & Anti-Tamper Integrity Channel
+        IntegrityBridge(this).register(messenger)
     }
 
     @Suppress("DEPRECATION")
@@ -447,7 +476,7 @@ class MainActivity : FlutterActivity() {
         if (orientationSink != null && orientationEventListener == null) {
             startOrientationListener()
         }
-        if (compassSink != null && compassListener == null) {
+        if (compassSink != null && !compassActive) {
             startCompassListener()
         }
         if (gnssSink != null && gnssCallback == null) {
@@ -456,18 +485,24 @@ class MainActivity : FlutterActivity() {
         if (levelSink != null && levelListener == null) {
             startLevelListener()
         }
-        if (envSink != null && envListener == null) {
+        if (envSink != null && !envActive) {
             startEnvListener()
         }
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityInForeground = true
         // If Flutter subscribed to GNSS before location permission was granted, automatically
         // attach the callback as soon as the user dismisses the permission dialog.
         if (gnssSink != null && gnssCallback == null) {
             startGnssListener()
         }
+    }
+
+    override fun onPause() {
+        isActivityInForeground = false
+        super.onPause()
     }
 
     override fun onStop() {
@@ -510,13 +545,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val targetSink = volumeShutterSink
-        if (volumeShutterEnabled && targetSink != null &&
+        if (isActivityInForeground && volumeShutterEnabled && targetSink != null &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
         ) {
             if ((event?.repeatCount ?: 0) == 0) {
                 val keyName = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) "volume_up" else "volume_down"
                 mainHandler.post {
-                    if (volumeShutterSink === targetSink) {
+                    if (isActivityInForeground && volumeShutterEnabled && volumeShutterSink === targetSink) {
                         volumeShutterSink?.success(keyName)
                     }
                 }
@@ -527,7 +562,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (volumeShutterEnabled && volumeShutterSink != null &&
+        if (isActivityInForeground && volumeShutterEnabled && volumeShutterSink != null &&
             (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
         ) {
             return true
@@ -645,21 +680,75 @@ class MainActivity : FlutterActivity() {
     }
 
     // =========================================================================
-    // 2. Real Magnetometer / Rotation-Vector Compass (Gimbal-Lock-Free)
+    // 2. Real Magnetometer / Rotation-Vector Compass (Gimbal-Lock-Free + Declination)
     // =========================================================================
+
+    @SuppressLint("MissingPermission")
+    private fun resolveMagneticDeclinationDeg(): Pair<Double, Boolean> {
+        return try {
+            val lm = (locationManager
+                ?: applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
+                .also { locationManager = it } ?: return 0.0 to false
+            val providers = arrayOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            )
+            var best: Location? = null
+            for (p in providers) {
+                val loc = try {
+                    lm.getLastKnownLocation(p)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) continue
+                if (loc.latitude == 0.0 && loc.longitude == 0.0) continue
+                if (best == null || loc.time > best.time) {
+                    best = loc
+                }
+            }
+            val chosen = best ?: return 0.0 to false
+            val field = GeomagneticField(
+                chosen.latitude.toFloat(),
+                chosen.longitude.toFloat(),
+                if (chosen.hasAltitude()) chosen.altitude.toFloat() else 0f,
+                System.currentTimeMillis()
+            )
+            val dec = field.declination.toDouble()
+            if (dec.isFinite()) dec to true else (0.0 to false)
+        } catch (_: Exception) {
+            0.0 to false
+        }
+    }
 
     private fun startCompassListener() {
         val targetSink = compassSink ?: return
-        val sm = getOrCreateSensorManager() ?: return
+        val sm = getOrCreateSensorManager()
 
-        val rotationVectorSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        val magSensor = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+        val rotationVectorSensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val accelSensor = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val magSensor = sm?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
 
-        if (rotationVectorSensor == null && (accelSensor == null || magSensor == null)) {
-            // Device has no compass hardware — emit nothing so Flutter hides heading instead of faking 0 deg
+        if (sm == null || (rotationVectorSensor == null && (accelSensor == null || magSensor == null))) {
+            // Device has no compass hardware — emit explicit hardware=false status instead of faking 0 deg
+            compassActive = true
+            mainHandler.post {
+                if (compassActive && compassSink === targetSink) {
+                    targetSink.success(
+                        hashMapOf<String, Any?>(
+                            "heading" to null,
+                            "accuracy" to -1,
+                            "hasHardware" to false,
+                            "isTrueNorth" to false
+                        )
+                    )
+                }
+            }
             return
         }
+
+        val (declinationDeg, hasDeclination) = resolveMagneticDeclinationDeg()
+        compassActive = true
 
         val listener = object : SensorEventListener {
             private val rotationMatrix = FloatArray(9)
@@ -672,16 +761,54 @@ class MainActivity : FlutterActivity() {
             private var smoothSin = 0.0
             private var smoothCos = 1.0
             private var lastEmittedDeg: Double? = null
+            private var lastEmittedAccuracy: Int? = null
             private var lastEmitTimeMs = 0L
+            private var currentAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
 
             // Hysteresis for switching between upright camera bearing (-Z) and flat table bearing (+Y)
             private var isFlatMode = false
 
+            private fun emitAccuracyUnavailableIfNeeded(accuracy: Int) {
+                val nowMs = SystemClock.elapsedRealtime()
+                if (lastEmittedAccuracy == accuracy &&
+                    lastEmittedDeg == null &&
+                    nowMs - lastEmitTimeMs < 1000L
+                ) {
+                    return
+                }
+                lastEmittedAccuracy = accuracy
+                lastEmittedDeg = null
+                lastEmitTimeMs = nowMs
+                mainHandler.post {
+                    if (compassActive && compassListener === this && compassSink === targetSink) {
+                        targetSink.success(
+                            hashMapOf<String, Any?>(
+                                "heading" to null,
+                                "accuracy" to accuracy,
+                                "hasHardware" to true,
+                                "isTrueNorth" to hasDeclination
+                            )
+                        )
+                    }
+                }
+            }
+
             override fun onSensorChanged(event: SensorEvent) {
-                if (compassListener !== this) return
+                if (!compassActive || compassListener !== this) return
                 if (event.values.size < 3) return
                 for (i in 0..2) {
                     if (!event.values[i].isFinite()) return
+                }
+
+                if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR ||
+                    event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD
+                ) {
+                    currentAccuracy = event.accuracy
+                }
+
+                if (currentAccuracy == SensorManager.SENSOR_STATUS_UNRELIABLE) {
+                    emitAccuracyUnavailableIfNeeded(currentAccuracy)
+                    return
                 }
 
                 var matrixReady = false
@@ -720,12 +847,6 @@ class MainActivity : FlutterActivity() {
 
                 if (!matrixReady) return
 
-                // Columns of rotationMatrix express device axes in World (East, North, Up):
-                // - Device +Y (top of phone):     (R[1], R[4], R[7])
-                // - Device -Z (rear camera lens): (-R[2], -R[5], -R[8])
-                // When held upright in portrait OR landscape (|R[8]| < 0.85), use rear camera -Z
-                // to avoid gimbal lock and stay invariant across portrait/landscape rotation.
-                // When laid nearly flat (|R[8]| > 0.90), use top-of-phone +Y.
                 val absZUp = abs(rotationMatrix[8])
                 if (!isFlatMode && absZUp > 0.90f) {
                     isFlatMode = true
@@ -745,7 +866,6 @@ class MainActivity : FlutterActivity() {
                     atan2(east, north)
                 }
 
-                // Circular low-pass filter on unit vector (eliminates 359 deg <-> 0 deg wrap jumps)
                 val sinVal = sin(azimuthRad)
                 val cosVal = cos(azimuthRad)
                 if (!filterInitialized) {
@@ -757,28 +877,48 @@ class MainActivity : FlutterActivity() {
                     smoothCos = COMPASS_SMOOTHING_ALPHA * cosVal + (1.0 - COMPASS_SMOOTHING_ALPHA) * smoothCos
                 }
 
-                val filteredDeg = ((Math.toDegrees(atan2(smoothSin, smoothCos)) % 360.0) + 360.0) % 360.0
+                val magneticDeg = ((Math.toDegrees(atan2(smoothSin, smoothCos)) % 360.0) + 360.0) % 360.0
+                val filteredDeg = ((magneticDeg + declinationDeg) % 360.0 + 360.0) % 360.0
                 if (filteredDeg.isNaN() || filteredDeg.isInfinite()) return
 
                 val nowMs = SystemClock.elapsedRealtime()
                 val prev = lastEmittedDeg
+                val accuracyChanged = lastEmittedAccuracy != currentAccuracy
                 val shouldEmit = prev == null ||
+                    accuracyChanged ||
                     (nowMs - lastEmitTimeMs >= COMPASS_MIN_EMIT_INTERVAL_MS &&
                         angularDistanceDouble(filteredDeg, prev) >= COMPASS_MIN_EMIT_DELTA_DEG)
 
                 if (shouldEmit) {
                     lastEmittedDeg = filteredDeg
+                    lastEmittedAccuracy = currentAccuracy
                     lastEmitTimeMs = nowMs
+                    val acc = currentAccuracy
                     mainHandler.post {
-                        if (compassListener === this && compassSink === targetSink) {
-                            targetSink.success(filteredDeg)
+                        if (compassActive && compassListener === this && compassSink === targetSink) {
+                            targetSink.success(
+                                hashMapOf<String, Any?>(
+                                    "heading" to filteredDeg,
+                                    "accuracy" to acc,
+                                    "hasHardware" to true,
+                                    "isTrueNorth" to hasDeclination
+                                )
+                            )
                         }
                     }
                 }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-                // No-op
+                if (!compassActive || compassListener !== this) return
+                if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR ||
+                    sensor?.type == Sensor.TYPE_MAGNETIC_FIELD
+                ) {
+                    currentAccuracy = accuracy
+                    if (accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE) {
+                        emitAccuracyUnavailableIfNeeded(accuracy)
+                    }
+                }
             }
         }
 
@@ -796,6 +936,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun pauseCompassListener() {
+        compassActive = false
         val listener = compassListener
         compassListener = null
         if (listener != null) {
@@ -1182,19 +1323,114 @@ class MainActivity : FlutterActivity() {
     @SuppressLint("MissingPermission")
     private fun startGnssListenerApi24() {
         val targetSink = gnssSink ?: return
+        val lm = (locationManager
+            ?: applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
+            .also { locationManager = it }
+
+        val isGpsEnabled = try {
+            lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+        } catch (_: Exception) {
+            false
+        }
+
         if (applicationContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            // Permission not granted yet — silently do nothing (will auto-attach in onResume once granted)
+            // Permission not granted yet — emit explicit status so UI explains why GNSS is empty
+            mainHandler.post {
+                if (gnssSink === targetSink) {
+                    targetSink.success(
+                        hashMapOf<String, Any?>(
+                            "usedCount" to 0,
+                            "totalCount" to 0,
+                            "satellites" to emptyList<Map<String, Any>>(),
+                            "isProviderActive" to false,
+                            "permissionGranted" to false,
+                            "gpsProviderEnabled" to isGpsEnabled,
+                            "avgCn0DbHz" to null,
+                            "status" to "permission_denied"
+                        )
+                    )
+                }
+            }
             return
         }
 
-        val lm = (locationManager
-            ?: applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
-            .also { locationManager = it } ?: return
+        if (lm == null) return
+
+        // Actively request GPS_PROVIDER updates while GNSS monitoring is active so Android
+        // powers on the GNSS baseband chip even when FusedLocationProvider is on Wi-Fi/cell.
+        var gpsWakeActive = false
+        if (isGpsEnabled) {
+            val wakeListener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    // Active GNSS wake pulse; position updates flow via Geolocator.
+                }
+
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            }
+            try {
+                gnssWakeLocationListener?.let { prev ->
+                    try {
+                        lm.removeUpdates(prev)
+                    } catch (_: Exception) {
+                    }
+                }
+                gnssWakeLocationListener = wakeListener
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    1000L,
+                    0f,
+                    wakeListener,
+                    Looper.getMainLooper()
+                )
+                gpsWakeActive = true
+            } catch (_: Exception) {
+                gnssWakeLocationListener = null
+                gpsWakeActive = false
+            }
+        }
 
         val callback = object : GnssStatus.Callback() {
             private var lastEmitTimeMs = 0L
+
+            private fun emitEmptyState(statusTag: String) {
+                val nowGpsEnabled = try {
+                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                } catch (_: Exception) {
+                    isGpsEnabled
+                }
+                val payload = hashMapOf<String, Any?>(
+                    "usedCount" to 0,
+                    "totalCount" to 0,
+                    "satellites" to emptyList<Map<String, Any>>(),
+                    "isProviderActive" to (gpsWakeActive && nowGpsEnabled),
+                    "permissionGranted" to true,
+                    "gpsProviderEnabled" to nowGpsEnabled,
+                    "avgCn0DbHz" to null,
+                    "status" to statusTag
+                )
+                mainHandler.post {
+                    if (gnssCallback === this && gnssSink === targetSink) {
+                        targetSink.success(payload)
+                    }
+                }
+            }
+
+            override fun onStarted() {
+                if (gnssCallback === this) {
+                    emitEmptyState("acquiring")
+                }
+            }
+
+            override fun onStopped() {
+                if (gnssCallback === this) {
+                    emitEmptyState("stopped")
+                }
+            }
 
             override fun onSatelliteStatusChanged(status: GnssStatus) {
                 if (gnssCallback !== this) return
@@ -1207,18 +1443,29 @@ class MainActivity : FlutterActivity() {
 
                 val totalCount = status.satelliteCount.coerceAtLeast(0)
                 var usedCount = 0
+                var cn0Sum = 0.0
+                var cn0Count = 0
                 val satellites = ArrayList<Map<String, Any>>(totalCount)
 
                 for (i in 0 until totalCount) {
                     val usedInFix = status.usedInFix(i)
                     if (usedInFix) usedCount++
 
-                    val constellation = when (status.getConstellationType(i)) {
+                    val constellationType = status.getConstellationType(i)
+                    val constellation = when (constellationType) {
                         GnssStatus.CONSTELLATION_GPS -> "gps"
                         GnssStatus.CONSTELLATION_GLONASS -> "glonass"
                         GnssStatus.CONSTELLATION_GALILEO -> "galileo"
                         GnssStatus.CONSTELLATION_BEIDOU -> "beidou"
-                        else -> "other"
+                        GnssStatus.CONSTELLATION_QZSS -> "qzss"
+                        GnssStatus.CONSTELLATION_SBAS -> "sbas"
+                        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                            constellationType == GnssStatus.CONSTELLATION_IRNSS
+                        ) {
+                            "irnss"
+                        } else {
+                            "other"
+                        }
                     }
 
                     val rawAz = status.getAzimuthDegrees(i).toDouble()
@@ -1241,6 +1488,10 @@ class MainActivity : FlutterActivity() {
                     } else {
                         0.0
                     }
+                    if (cn0 > 0.0) {
+                        cn0Sum += cn0
+                        cn0Count++
+                    }
 
                     satellites.add(
                         mapOf(
@@ -1253,10 +1504,23 @@ class MainActivity : FlutterActivity() {
                     )
                 }
 
-                val payload = mapOf<String, Any>(
+                val avgCn0DbHz = if (cn0Count > 0) cn0Sum / cn0Count else null
+                val statusTag = when {
+                    usedCount > 0 -> "locked"
+                    totalCount > 0 -> "tracking"
+                    !isGpsEnabled -> "provider_disabled"
+                    else -> "acquiring"
+                }
+
+                val payload = hashMapOf<String, Any?>(
                     "usedCount" to usedCount,
                     "totalCount" to totalCount,
-                    "satellites" to satellites
+                    "satellites" to satellites,
+                    "isProviderActive" to gpsWakeActive,
+                    "permissionGranted" to true,
+                    "gpsProviderEnabled" to isGpsEnabled,
+                    "avgCn0DbHz" to avgCn0DbHz,
+                    "status" to statusTag
                 )
 
                 mainHandler.post {
@@ -1277,6 +1541,22 @@ class MainActivity : FlutterActivity() {
             }
             if (!registered) {
                 gnssCallback = null
+            } else {
+                val initialPayload = hashMapOf<String, Any?>(
+                    "usedCount" to 0,
+                    "totalCount" to 0,
+                    "satellites" to emptyList<Map<String, Any>>(),
+                    "isProviderActive" to gpsWakeActive,
+                    "permissionGranted" to true,
+                    "gpsProviderEnabled" to isGpsEnabled,
+                    "avgCn0DbHz" to null,
+                    "status" to if (!isGpsEnabled) "provider_disabled" else "acquiring"
+                )
+                mainHandler.post {
+                    if (gnssCallback === callback && gnssSink === targetSink) {
+                        targetSink.success(initialPayload)
+                    }
+                }
             }
         } catch (_: SecurityException) {
             gnssCallback = null
@@ -1286,6 +1566,15 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun pauseGnssListener() {
+        val wakeListener = gnssWakeLocationListener
+        gnssWakeLocationListener = null
+        if (wakeListener != null) {
+            try {
+                locationManager?.removeUpdates(wakeListener)
+            } catch (_: Exception) {
+                // Ignore teardown exceptions
+            }
+        }
         val cb = gnssCallback
         gnssCallback = null
         if (cb != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -1415,7 +1704,7 @@ class MainActivity : FlutterActivity() {
 
         levelListener = listener
         try {
-            sm.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
+            sm.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_UI)
         } catch (_: Exception) {
             levelListener = null
         }
@@ -1448,83 +1737,117 @@ class MainActivity : FlutterActivity() {
     // 6. Real Hardware Barometer & Ambient Temperature Stream (~0.5 Hz)
     // =========================================================================
 
+    private fun buildEnvironmentPayload(): HashMap<String, Any?> {
+        val ambient = latestEnvAmbientTempC
+        val pressure = latestEnvPressureHpa
+        return HashMap<String, Any?>(7).apply {
+            put("pressureHpa", pressure)
+            put("pressureSource", if (pressure != null) "hardware_barometer" else null)
+            put("ambientTemperatureC", ambient)
+            put("temperatureC", ambient)
+            put("temperatureSource", if (ambient != null) "hardware_ambient" else null)
+            put("hasBarometer", envHasBarometer)
+            put("hasAmbientTemp", envHasAmbientTemp)
+        }
+    }
+
+    private fun handleGetEnvironmentNow(result: MethodChannel.Result) {
+        val sm = getOrCreateSensorManager()
+        if (sm != null) {
+            envHasBarometer = sm.getDefaultSensor(Sensor.TYPE_PRESSURE) != null
+            envHasAmbientTemp = sm.getDefaultSensor(Sensor.TYPE_AMBIENT_TEMPERATURE) != null
+        }
+        if (envSink != null && !envActive) {
+            startEnvListener()
+        }
+        result.success(buildEnvironmentPayload())
+    }
+
     private fun startEnvListener() {
         val targetSink = envSink ?: return
-        val sm = getOrCreateSensorManager() ?: return
-        val pressureSensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
-        val tempSensor = sm.getDefaultSensor(Sensor.TYPE_AMBIENT_TEMPERATURE)
+        val sm = getOrCreateSensorManager()
+        val pressureSensor = sm?.getDefaultSensor(Sensor.TYPE_PRESSURE)
+        val ambientTempSensor = sm?.getDefaultSensor(Sensor.TYPE_AMBIENT_TEMPERATURE)
 
-        if (pressureSensor == null && tempSensor == null) {
-            // Device has neither barometer nor ambient temperature hardware — emit nothing
-            return
-        }
+        envHasBarometer = pressureSensor != null
+        envHasAmbientTemp = ambientTempSensor != null
+        envActive = true
 
-        val listener = object : SensorEventListener {
-            private var latestPressureHpa: Double? = null
-            private var latestTemperatureC: Double? = null
-            private var lastEmitTimeMs = 0L
+        if (sm != null && (pressureSensor != null || ambientTempSensor != null)) {
+            val listener = object : SensorEventListener {
+                private var lastEmitTimeMs = 0L
 
-            override fun onSensorChanged(event: SensorEvent) {
-                if (envListener !== this) return
-                if (event.values.isEmpty()) return
+                override fun onSensorChanged(event: SensorEvent) {
+                    if (!envActive || envListener !== this) return
+                    if (event.values.isEmpty()) return
 
-                var newlyPopulated = false
-                when (event.sensor.type) {
-                    Sensor.TYPE_PRESSURE -> {
-                        val value = event.values[0].toDouble()
-                        if (!value.isFinite() || value !in 300.0..1200.0) return
-                        if (latestPressureHpa == null) newlyPopulated = true
-                        latestPressureHpa = value
+                    var newlyPopulated = false
+                    when (event.sensor.type) {
+                        Sensor.TYPE_PRESSURE -> {
+                            val value = event.values[0].toDouble()
+                            if (!value.isFinite() || value !in 300.0..1200.0) return
+                            if (latestEnvPressureHpa == null) newlyPopulated = true
+                            latestEnvPressureHpa = value
+                        }
+                        Sensor.TYPE_AMBIENT_TEMPERATURE -> {
+                            val value = event.values[0].toDouble()
+                            if (!value.isFinite() || value !in -60.0..100.0) return
+                            if (latestEnvAmbientTempC == null) newlyPopulated = true
+                            latestEnvAmbientTempC = value
+                        }
+                        else -> return
                     }
-                    Sensor.TYPE_AMBIENT_TEMPERATURE -> {
-                        val value = event.values[0].toDouble()
-                        if (!value.isFinite() || value !in -60.0..100.0) return
-                        if (latestTemperatureC == null) newlyPopulated = true
-                        latestTemperatureC = value
-                    }
-                    else -> return
-                }
 
-                if (latestPressureHpa == null && latestTemperatureC == null) return
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val shouldEmit = lastEmitTimeMs == 0L ||
+                        newlyPopulated ||
+                        (nowMs - lastEmitTimeMs >= ENV_MIN_EMIT_INTERVAL_MS)
 
-                val nowMs = SystemClock.elapsedRealtime()
-                val shouldEmit = lastEmitTimeMs == 0L ||
-                    newlyPopulated ||
-                    (nowMs - lastEmitTimeMs >= ENV_MIN_EMIT_INTERVAL_MS)
-
-                if (shouldEmit) {
-                    lastEmitTimeMs = nowMs
-                    val payload = HashMap<String, Any?>(2).apply {
-                        put("pressureHpa", latestPressureHpa)
-                        put("temperatureC", latestTemperatureC)
-                    }
-                    mainHandler.post {
-                        if (envListener === this && envSink === targetSink) {
-                            targetSink.success(payload)
+                    if (shouldEmit) {
+                        lastEmitTimeMs = nowMs
+                        val payload = buildEnvironmentPayload()
+                        mainHandler.post {
+                            if (envActive && envListener === this && envSink === targetSink) {
+                                targetSink.success(payload)
+                            }
                         }
                     }
                 }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                    // No-op
+                }
             }
 
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-                // No-op
+            envListener = listener
+            try {
+                if (pressureSensor != null) {
+                    sm.registerListener(listener, pressureSensor, SensorManager.SENSOR_DELAY_NORMAL)
+                }
+                if (ambientTempSensor != null) {
+                    sm.registerListener(listener, ambientTempSensor, SensorManager.SENSOR_DELAY_NORMAL)
+                }
+            } catch (_: Exception) {
+                envListener = null
+                try {
+                    sm.unregisterListener(listener)
+                } catch (_: Exception) {
+                    // Ignore teardown exceptions
+                }
             }
         }
 
-        envListener = listener
-        try {
-            if (pressureSensor != null) {
-                sm.registerListener(listener, pressureSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        // Emit immediate hardware capability & cached sensor status (never fake temperature/pressure).
+        val initialPayload = buildEnvironmentPayload()
+        mainHandler.post {
+            if (envActive && envSink === targetSink) {
+                targetSink.success(initialPayload)
             }
-            if (tempSensor != null) {
-                sm.registerListener(listener, tempSensor, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-        } catch (_: Exception) {
-            pauseEnvListener()
         }
     }
 
     private fun pauseEnvListener() {
+        envActive = false
         val listener = envListener
         envListener = null
         if (listener != null) {
@@ -1539,6 +1862,8 @@ class MainActivity : FlutterActivity() {
     private fun stopEnvListener() {
         pauseEnvListener()
         envSink = null
+        latestEnvPressureHpa = null
+        latestEnvAmbientTempC = null
     }
 
     // =========================================================================
@@ -2116,6 +2441,7 @@ class MainActivity : FlutterActivity() {
                     null
                 } ?: continue
 
+                if (IntegrityBridge.isLocationMocked(loc)) continue
                 if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) continue
                 if (loc.latitude == 0.0 && loc.longitude == 0.0) continue
                 if (loc.time <= 0L) continue
@@ -2140,14 +2466,98 @@ class MainActivity : FlutterActivity() {
             }
 
             result.success(
-                hashMapOf<String, Any>(
+                hashMapOf<String, Any?>(
                     "latitude" to chosen.latitude,
                     "longitude" to chosen.longitude,
                     "accuracy" to if (chosen.hasAccuracy()) chosen.accuracy.toDouble() else 0.0,
                     "altitude" to if (chosen.hasAltitude()) chosen.altitude else 0.0,
+                    "altitudeAccuracy" to if (LocationCompat.hasVerticalAccuracy(chosen)) {
+                        LocationCompat.getVerticalAccuracyMeters(chosen).toDouble()
+                    } else {
+                        0.0
+                    },
+                    "mslAltitude" to if (LocationCompat.hasMslAltitude(chosen)) {
+                        LocationCompat.getMslAltitudeMeters(chosen)
+                    } else {
+                        null
+                    },
+                    "mslAltitudeAccuracy" to if (LocationCompat.hasMslAltitudeAccuracy(chosen)) {
+                        LocationCompat.getMslAltitudeAccuracyMeters(chosen).toDouble()
+                    } else {
+                        null
+                    },
                     "timeMs" to chosen.time
                 )
             )
+        } catch (_: Exception) {
+            result.success(null)
+        }
+    }
+
+    private fun handleConvertToMslAltitude(call: MethodCall, result: MethodChannel.Result) {
+        val lat = call.argument<Number>("latitude")?.toDouble()
+        val lng = call.argument<Number>("longitude")?.toDouble()
+        val alt = call.argument<Number>("altitude")?.toDouble()
+        val altAcc = call.argument<Number>("altitudeAccuracy")?.toDouble()
+        if (lat == null || lng == null || alt == null ||
+            !lat.isFinite() || !lng.isFinite() || !alt.isFinite()
+        ) {
+            result.success(null)
+            return
+        }
+
+        val loc = Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = lat
+            longitude = lng
+            altitude = alt
+            if (altAcc != null && altAcc.isFinite() && altAcc > 0.0) {
+                LocationCompat.setVerticalAccuracyMeters(this, altAcc.toFloat())
+            }
+        }
+
+        if (LocationCompat.hasMslAltitude(loc)) {
+            result.success(
+                hashMapOf<String, Any?>(
+                    "mslAltitudeMeters" to LocationCompat.getMslAltitudeMeters(loc),
+                    "mslAltitudeAccuracyMeters" to if (LocationCompat.hasMslAltitudeAccuracy(loc)) {
+                        LocationCompat.getMslAltitudeAccuracyMeters(loc).toDouble()
+                    } else {
+                        altAcc
+                    }
+                )
+            )
+            return
+        }
+
+        try {
+            geocoderExecutor.execute {
+                if (isActivityDestroyed) {
+                    mainHandler.post { result.success(null) }
+                    return@execute
+                }
+                val converted = try {
+                    AltitudeConverterCompat.addMslAltitudeToLocation(applicationContext, loc)
+                    if (LocationCompat.hasMslAltitude(loc)) {
+                        hashMapOf<String, Any?>(
+                            "mslAltitudeMeters" to LocationCompat.getMslAltitudeMeters(loc),
+                            "mslAltitudeAccuracyMeters" to if (LocationCompat.hasMslAltitudeAccuracy(loc)) {
+                                LocationCompat.getMslAltitudeAccuracyMeters(loc).toDouble()
+                            } else {
+                                altAcc
+                            }
+                        )
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                mainHandler.post {
+                    if (!isActivityDestroyed) {
+                        result.success(converted)
+                    }
+                }
+            }
         } catch (_: Exception) {
             result.success(null)
         }
@@ -2168,11 +2578,21 @@ class MainActivity : FlutterActivity() {
                     if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
                     val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     val sensor = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-                    val minFocal = focals?.filter { it > 0f }?.minOrNull() ?: continue
-                    val eq35mm = if (sensor != null && sensor.width > 0f) {
-                        (36.0 * minFocal) / sensor.width
+                    val validFocals = focals?.filter { it > 0f } ?: emptyList()
+                    if (validFocals.isEmpty()) continue
+                    fun toEq35mm(focal: Float): Double =
+                        if (sensor != null && sensor.width > 0f) {
+                            (36.0 * focal) / sensor.width
+                        } else {
+                            focal * 6.0
+                        }
+                    // Logical multi-cameras list all sub-lens focals; prefer standard wide
+                    // (20..35mm eq) when multiple exist so primary camera "0" isn't tagged ultrawide.
+                    val eq35mm = if (validFocals.size > 1) {
+                        val eqList = validFocals.map { toEq35mm(it) }.filter { it.isFinite() && it > 0.0 }
+                        eqList.firstOrNull { it in 20.0..35.0 } ?: eqList.minOrNull() ?: continue
                     } else {
-                        minFocal * 6.0
+                        toEq35mm(validFocals.first())
                     }
                     if (eq35mm.isFinite() && eq35mm > 0.0) {
                         map[id] = eq35mm
@@ -2183,6 +2603,28 @@ class MainActivity : FlutterActivity() {
             result.success(map)
         } catch (_: Exception) {
             result.success(emptyMap<String, Double>())
+        }
+    }
+
+    private fun handleGetFlashCapabilities(result: MethodChannel.Result) {
+        try {
+            val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            if (manager == null) {
+                result.success(emptyMap<String, Boolean>())
+                return
+            }
+            val map = HashMap<String, Boolean>()
+            for (id in manager.cameraIdList) {
+                try {
+                    val chars = manager.getCameraCharacteristics(id)
+                    val available = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    map[id] = available
+                } catch (_: Exception) {
+                }
+            }
+            result.success(map)
+        } catch (_: Exception) {
+            result.success(emptyMap<String, Boolean>())
         }
     }
 

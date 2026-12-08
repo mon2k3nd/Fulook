@@ -17,6 +17,113 @@ import 'package:fulook/theme/fulook_theme.dart';
 final RouteObserver<ModalRoute<void>> fulookRouteObserver =
     RouteObserver<ModalRoute<void>>();
 
+/// Canonical Hero tags shared across Camera, Gallery, Settings, Stamp Studio & Hub.
+abstract final class FulookHeroTags {
+  /// Matches both Camera's gallery thumbnail (when `_latestPhotoOnlyPath` is set)
+  /// and GalleryScreen grid/viewer Hero tags (`gallery_photo_<path>`).
+  static String photoHeroTag(String path) => 'gallery_photo_$path';
+
+  /// Shared preview Hero between SettingsScreen's live preview and StampStudioScreen.
+  static const String settingsToStudioPreview =
+      'fulook_settings_studio_preview';
+
+  /// Shared Hero for SettingsScreen's GPS & Vệ tinh row -> OfflineHubScreen header/card.
+  static const String settingsToHubCard = 'fulook_settings_hub_card';
+
+  /// Optional Hero for CameraScreen settings icon -> SettingsScreen header.
+  static const String cameraToSettingsBtn = 'fulook_camera_settings_btn';
+
+  /// Optional Hero for CameraScreen -> StampStudioScreen preview transition.
+  static const String cameraToStudioCard = 'fulook_camera_studio_card';
+}
+
+/// Shared, physics-tuned smooth page transitions for all FULOOK screens.
+abstract final class FulookTransitions {
+  static PageRoute<T> slideFadeRoute<T>({
+    required Widget page,
+    Offset beginOffset = const Offset(0.08, 0.0),
+    Duration duration = const Duration(milliseconds: 280),
+    Duration reverseDuration = const Duration(milliseconds: 230),
+    double beginScale = 0.985,
+  }) {
+    return PageRouteBuilder<T>(
+      transitionDuration: duration,
+      reverseTransitionDuration: reverseDuration,
+      pageBuilder: (_, _, _) => page,
+      transitionsBuilder: (_, animation, secondaryAnimation, child) {
+        final inCurve = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        final outCurve = CurvedAnimation(
+          parent: secondaryAnimation,
+          curve: Curves.easeOutCubic,
+        );
+        return SlideTransition(
+          position: Tween<Offset>(
+            begin: beginOffset,
+            end: Offset.zero,
+          ).animate(inCurve),
+          child: FadeTransition(
+            opacity: inCurve,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: beginScale, end: 1.0).animate(inCurve),
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: Offset.zero,
+                  end: const Offset(-0.03, 0.0),
+                ).animate(outCurve),
+                child: child,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  static PageRoute<T> verticalSheetRoute<T>({
+    required Widget page,
+    Duration duration = const Duration(milliseconds: 300),
+    Duration reverseDuration = const Duration(milliseconds: 240),
+  }) =>
+      slideFadeRoute<T>(
+        page: page,
+        beginOffset: const Offset(0.0, 0.08),
+        duration: duration,
+        reverseDuration: reverseDuration,
+        beginScale: 0.965,
+      );
+
+  static PageRoute<T> fadeScaleRoute<T>({
+    required Widget page,
+    Duration duration = const Duration(milliseconds: 260),
+    Duration reverseDuration = const Duration(milliseconds: 220),
+    double beginScale = 0.95,
+  }) {
+    return PageRouteBuilder<T>(
+      transitionDuration: duration,
+      reverseTransitionDuration: reverseDuration,
+      pageBuilder: (_, _, _) => page,
+      transitionsBuilder: (_, animation, _, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: beginScale, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 

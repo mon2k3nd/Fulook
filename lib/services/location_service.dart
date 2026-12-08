@@ -54,14 +54,65 @@ class GnssSnapshot {
   final int usedCount;
   final int totalCount;
   final List<GnssSatellite> satellites;
+  final bool isProviderActive;
+  final bool permissionGranted;
+  final bool gpsProviderEnabled;
+  final double? avgCn0DbHz;
+  final String? unavailableReason;
+  final DateTime? updatedAt;
 
   const GnssSnapshot({
     this.usedCount = 0,
     this.totalCount = 0,
     this.satellites = const [],
+    this.isProviderActive = false,
+    this.permissionGranted = true,
+    this.gpsProviderEnabled = true,
+    this.avgCn0DbHz,
+    this.unavailableReason,
+    this.updatedAt,
   });
 
   String get summary => totalCount > 0 ? '$usedCount/$totalCount' : '';
+  bool get hasFix => usedCount > 0;
+
+  Map<String, int> get constellationCounts {
+    final counts = <String, int>{};
+    for (final sat in satellites) {
+      final key = sat.constellation.toLowerCase();
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return Map<String, int>.unmodifiable(counts);
+  }
+
+  int countByConstellation(String constellation) {
+    final target = constellation.toLowerCase();
+    int count = 0;
+    for (final sat in satellites) {
+      if (sat.constellation.toLowerCase() == target) count++;
+    }
+    return count;
+  }
+
+  int get gpsCount => countByConstellation('gps');
+  int get glonassCount => countByConstellation('glonass');
+  int get galileoCount => countByConstellation('galileo');
+  int get beidouCount => countByConstellation('beidou');
+
+  double? get computedAvgCn0DbHz {
+    if (avgCn0DbHz != null && avgCn0DbHz!.isFinite && avgCn0DbHz! > 0) {
+      return avgCn0DbHz;
+    }
+    double sum = 0.0;
+    int count = 0;
+    for (final sat in satellites) {
+      if (sat.cn0.isFinite && sat.cn0 > 0) {
+        sum += sat.cn0;
+        count++;
+      }
+    }
+    return count > 0 ? sum / count : null;
+  }
 }
 
 /// Hardware horizon spirit level reading in degrees.
@@ -175,31 +226,240 @@ class SavedPlace {
       Object.hash(id, name, address, latitude, longitude, createdAt);
 }
 
-/// Hardware ambient environment telemetry (barometric pressure & temperature).
+/// Origin of an environmental pressure or temperature reading.
+enum EnvironmentSource {
+  none,
+  hardwareSensor,
+  weatherApi,
+}
+
+/// Hardware & live weather ambient environment telemetry (no fake fallbacks).
 @immutable
 class EnvironmentData {
   final double? temperatureC;
   final double? pressureHpa;
+  final EnvironmentSource temperatureSource;
+  final EnvironmentSource pressureSource;
+  final String? temperatureUnavailableReason;
+  final String? pressureUnavailableReason;
+  final bool hasHardwareBarometer;
+  final bool hasHardwareAmbientTemp;
+  final DateTime? updatedAt;
 
   const EnvironmentData({
     this.temperatureC,
     this.pressureHpa,
+    this.temperatureSource = EnvironmentSource.none,
+    this.pressureSource = EnvironmentSource.none,
+    this.temperatureUnavailableReason,
+    this.pressureUnavailableReason,
+    this.hasHardwareBarometer = false,
+    this.hasHardwareAmbientTemp = false,
+    this.updatedAt,
   });
 
-  bool get hasData =>
-      (temperatureC != null && temperatureC!.isFinite) ||
-      (pressureHpa != null && pressureHpa!.isFinite);
+  bool get hasTemperature =>
+      temperatureC != null && temperatureC!.isFinite;
+
+  bool get hasPressure =>
+      pressureHpa != null && pressureHpa!.isFinite;
+
+  bool get hasData => hasTemperature || hasPressure;
+
+  String? get unavailableSummary {
+    if (hasTemperature && hasPressure) return null;
+    final parts = <String>[];
+    if (!hasTemperature &&
+        temperatureUnavailableReason != null &&
+        temperatureUnavailableReason!.trim().isNotEmpty) {
+      parts.add(temperatureUnavailableReason!.trim());
+    }
+    if (!hasPressure &&
+        pressureUnavailableReason != null &&
+        pressureUnavailableReason!.trim().isNotEmpty &&
+        !parts.contains(pressureUnavailableReason!.trim())) {
+      parts.add(pressureUnavailableReason!.trim());
+    }
+    if (parts.isEmpty) return null;
+    return parts.join(' • ');
+  }
+
+  String get formattedTemperature =>
+      hasTemperature ? '${temperatureC!.toStringAsFixed(1)}°C' : '';
+
+  String get formattedPressure =>
+      hasPressure ? '${pressureHpa!.round()} hPa' : '';
 
   String get formatted {
     final parts = <String>[];
-    if (temperatureC != null && temperatureC!.isFinite) {
-      parts.add('${temperatureC!.toStringAsFixed(1)}°C');
+    if (hasTemperature) {
+      parts.add(formattedTemperature);
     }
-    if (pressureHpa != null && pressureHpa!.isFinite) {
-      parts.add('${pressureHpa!.round()} hPa');
+    if (hasPressure) {
+      parts.add(formattedPressure);
     }
     return parts.join(' • ');
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EnvironmentData &&
+          runtimeType == other.runtimeType &&
+          temperatureC == other.temperatureC &&
+          pressureHpa == other.pressureHpa &&
+          temperatureSource == other.temperatureSource &&
+          pressureSource == other.pressureSource &&
+          temperatureUnavailableReason == other.temperatureUnavailableReason &&
+          pressureUnavailableReason == other.pressureUnavailableReason &&
+          hasHardwareBarometer == other.hasHardwareBarometer &&
+          hasHardwareAmbientTemp == other.hasHardwareAmbientTemp &&
+          updatedAt == other.updatedAt;
+
+  @override
+  int get hashCode => Object.hash(
+        temperatureC,
+        pressureHpa,
+        temperatureSource,
+        pressureSource,
+        temperatureUnavailableReason,
+        pressureUnavailableReason,
+        hasHardwareBarometer,
+        hasHardwareAmbientTemp,
+        updatedAt,
+      );
+}
+
+/// Vertical reference datum for altitude readings.
+enum AltitudeDatum {
+  msl,
+  wgs84,
+  unavailable,
+}
+
+/// Strictly validated altitude reading with vertical datum & unavailability reason.
+@immutable
+class AltitudeReading {
+  final double? meters;
+  final double? accuracyMeters;
+  final AltitudeDatum datum;
+  final bool isValid;
+  final String? unavailableReason;
+
+  const AltitudeReading({
+    this.meters,
+    this.accuracyMeters,
+    this.datum = AltitudeDatum.unavailable,
+    this.isValid = false,
+    this.unavailableReason,
+  });
+
+  String get formatted =>
+      (isValid && meters != null && meters!.isFinite) ? '${meters!.round()}m' : '--';
+}
+
+/// Magnetometer calibration / availability status.
+enum CompassAccuracyLevel {
+  unavailable,
+  uncalibrated,
+  low,
+  medium,
+  high,
+}
+
+/// Result of device time, timezone, GPS service, and fake-GPS integrity checks.
+@immutable
+class DeviceSecurityCheckResult {
+  final bool isSupportedPlatform;
+  final bool isAutoTimeEnabled;
+  final bool isAutoTimeZoneEnabled;
+  final bool isLocationEnabled;
+  final bool isMockLocationDetected;
+  final bool isTimeDriftDetected;
+  final int? gpsTimeDriftSeconds;
+  final DateTime checkedAt;
+
+  const DeviceSecurityCheckResult({
+    this.isSupportedPlatform = false,
+    this.isAutoTimeEnabled = true,
+    this.isAutoTimeZoneEnabled = true,
+    this.isLocationEnabled = true,
+    this.isMockLocationDetected = false,
+    this.isTimeDriftDetected = false,
+    this.gpsTimeDriftSeconds,
+    required this.checkedAt,
+  });
+
+  bool get isCompliant =>
+      isAutoTimeEnabled &&
+      isAutoTimeZoneEnabled &&
+      isLocationEnabled &&
+      !isMockLocationDetected &&
+      !isTimeDriftDetected;
+
+  bool get needsDateSettings =>
+      !isAutoTimeEnabled || !isAutoTimeZoneEnabled || isTimeDriftDetected;
+
+  bool get needsLocationSettings => !isLocationEnabled;
+
+  bool get needsDeveloperSettings => isMockLocationDetected;
+
+  List<String> get violationReasons {
+    final reasons = <String>[];
+    if (!isAutoTimeEnabled) {
+      reasons.add(
+        'Giờ hệ thống đang chỉnh tay — vui lòng bật "Đặt thời gian tự động".',
+      );
+    }
+    if (!isAutoTimeZoneEnabled) {
+      reasons.add(
+        'Múi giờ hệ thống đang chỉnh tay — vui lòng bật "Đặt múi giờ tự động".',
+      );
+    }
+    if (!isLocationEnabled) {
+      reasons.add(
+        'Dịch vụ định vị GPS đang tắt — vui lòng bật Vị trí (GPS).',
+      );
+    }
+    if (isMockLocationDetected) {
+      reasons.add(
+        'Phát hiện giả lập vị trí (Fake GPS / Mock Location) — vui lòng tắt ứng dụng giả lập và tắt vị trí giả trong Tùy chọn nhà phát triển.',
+      );
+    }
+    if (isTimeDriftDetected) {
+      final driftAbs = gpsTimeDriftSeconds?.abs();
+      reasons.add(
+        driftAbs != null
+            ? 'Đồng hồ thiết bị lệch $driftAbs giây so với giờ chuẩn vệ tinh GPS — vui lòng bật lại giờ tự động.'
+            : 'Đồng hồ thiết bị không khớp giờ chuẩn vệ tinh GPS — vui lòng bật lại giờ tự động.',
+      );
+    }
+    return reasons;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceSecurityCheckResult &&
+          runtimeType == other.runtimeType &&
+          isSupportedPlatform == other.isSupportedPlatform &&
+          isAutoTimeEnabled == other.isAutoTimeEnabled &&
+          isAutoTimeZoneEnabled == other.isAutoTimeZoneEnabled &&
+          isLocationEnabled == other.isLocationEnabled &&
+          isMockLocationDetected == other.isMockLocationDetected &&
+          isTimeDriftDetected == other.isTimeDriftDetected &&
+          gpsTimeDriftSeconds == other.gpsTimeDriftSeconds;
+
+  @override
+  int get hashCode => Object.hash(
+        isSupportedPlatform,
+        isAutoTimeEnabled,
+        isAutoTimeZoneEnabled,
+        isLocationEnabled,
+        isMockLocationDetected,
+        isTimeDriftDetected,
+        gpsTimeDriftSeconds,
+      );
 }
 
 class _VietnamProvinceEntry {
@@ -375,8 +635,12 @@ class LocationService {
       EventChannel('com.fulook.fulook/level');
   static const EventChannel _envChannel =
       EventChannel('com.fulook.fulook/env');
+  static const MethodChannel _envCtrlChannel =
+      MethodChannel('com.fulook.fulook/env_ctrl');
   static const MethodChannel _geocoderChannel =
       MethodChannel('com.fulook.fulook/geocoder');
+  static const MethodChannel _integrityChannel =
+      MethodChannel('com.fulook.fulook/integrity');
 
   static const int offlineVietnamProvinceCount = 63;
   static const List<_VietnamProvinceEntry> _vietnamProvinces = [
@@ -700,6 +964,7 @@ class LocationService {
   static const String _keyCachedLat = 'fulook_cached_lat';
   static const String _keyCachedLng = 'fulook_cached_lng';
   static const String _keyCachedAlt = 'fulook_cached_alt';
+  static const String _keyCachedAltAcc = 'fulook_cached_alt_acc';
   static const String _keyCachedAcc = 'fulook_cached_acc';
   static const String _keyCachedTs = 'fulook_cached_ts';
   static const String _keyCachedAddrLat = 'fulook_cached_addr_lat';
@@ -710,7 +975,18 @@ class LocationService {
   static const String _keyAnchorLat = 'fulook_anchor_lat';
   static const String _keyAnchorLng = 'fulook_anchor_lng';
   static const String _keyAnchorLabel = 'fulook_anchor_label';
+  static const String _keyCachedWeatherLat = 'fulook_cached_weather_lat';
+  static const String _keyCachedWeatherLng = 'fulook_cached_weather_lng';
+  static const String _keyCachedWeatherTemp = 'fulook_cached_weather_temp';
+  static const String _keyCachedWeatherPressure =
+      'fulook_cached_weather_pressure';
+  static const String _keyCachedWeatherTs = 'fulook_cached_weather_ts';
   static const int _maxAddressLruEntries = 500;
+  static const double maxTrustedAltitudeAccuracyM = 30.0;
+  static const Duration weatherCacheTtl = Duration(minutes: 20);
+  static const double weatherCacheRadiusKm = 1.5;
+  static const Duration _weatherFailureCooldown = Duration(seconds: 30);
+  static const Duration _weatherRequestTimeout = Duration(seconds: 4);
 
   /// Approximate global EGM96 geoid undulation N (meters above WGS84 ellipsoid)
   /// sampled every 15° in latitude (+90° down to -90°) and longitude (-180° to +165°).
@@ -756,10 +1032,36 @@ class LocationService {
   StreamSubscription<dynamic>? _levelSubscription;
   StreamSubscription<dynamic>? _envSubscription;
   bool _compassUnavailable = false;
+  CompassAccuracyLevel _compassAccuracy = CompassAccuracyLevel.medium;
+  bool _compassIsTrueNorth = false;
   bool _gnssUnavailable = false;
+  final Set<String> _gnssHolders = <String>{};
   bool _levelUnavailable = false;
   bool _envUnavailable = false;
+  bool _envMonitoringActive = false;
   Future<bool>? _permissionCheckInFlight;
+
+  double? _nativeHardwarePressureHpa;
+  double? _nativeHardwareAmbientTempC;
+  bool _nativeHasBarometer = false;
+  bool _nativeHasAmbientTemp = false;
+  bool _lastWeatherFailed = false;
+
+  double? _nativeMslLat;
+  double? _nativeMslLng;
+  double? _nativeMslRawAlt;
+  double? _nativeMslAltitudeMeters;
+  double? _nativeMslAccuracyMeters;
+
+  double? _weatherCacheLat;
+  double? _weatherCacheLng;
+  double? _weatherCacheTempC;
+  double? _weatherCachePressureHpa;
+  DateTime? _weatherCacheTime;
+  DateTime? _lastWeatherFailureTime;
+  Future<void>? _weatherFetchInFlight;
+  Future<({double? temperatureC, double? pressureHpa})?> Function(
+      double lat, double lng)? _weatherFetcherOverride;
 
   bool _hasLiveStreamPosition = false;
   DateTime? _lastPositionCacheTime;
@@ -768,6 +1070,14 @@ class LocationService {
   int _lastHeadingEmitMs = 0;
   int _lastLevelEmitMs = 0;
   bool _hasLevelReading = false;
+  bool _mockLocationObservedInStream = false;
+  bool _streamTimeDriftDetected = false;
+  int? _lastStreamDriftSeconds;
+  DeviceSecurityCheckResult _currentDeviceSecurity = DeviceSecurityCheckResult(
+    checkedAt: DateTime.fromMillisecondsSinceEpoch(0),
+  );
+  @visibleForTesting
+  DeviceSecurityCheckResult? debugSecurityCheckOverride;
   double? _cachedAnchorDistALat;
   double? _cachedAnchorDistALng;
   double? _cachedAnchorDistTLat;
@@ -780,6 +1090,8 @@ class LocationService {
   final _addressController = StreamController<String?>.broadcast();
   final _savedPlacesController = StreamController<List<SavedPlace>>.broadcast();
   final _anchorController = StreamController<bool>.broadcast();
+  final _deviceSecurityController =
+      StreamController<DeviceSecurityCheckResult>.broadcast();
   late final StreamController<double?> _headingController =
       StreamController<double?>.broadcast(onListen: _ensureCompassStarted);
   late final StreamController<GnssSnapshot> _gnssController =
@@ -813,6 +1125,51 @@ class LocationService {
       _currentPosition != null &&
       (_currentPosition!.accuracy > 0 && _currentPosition!.accuracy <= 100);
 
+  bool get hasCompassHardware => !_compassUnavailable;
+  bool get hasLevelHardware => !_levelUnavailable;
+  CompassAccuracyLevel get compassAccuracy => _compassAccuracy;
+  bool get isCompassUncalibrated =>
+      _compassAccuracy == CompassAccuracyLevel.uncalibrated ||
+      _compassAccuracy == CompassAccuracyLevel.low;
+  bool get isCompassTrueNorth => _compassIsTrueNorth;
+
+  String? get compassUnavailableReason {
+    if (_compassUnavailable ||
+        _compassAccuracy == CompassAccuracyLevel.unavailable) {
+      return 'Thiết bị không có cảm biến la bàn (từ kế)';
+    }
+    if (_compassAccuracy == CompassAccuracyLevel.uncalibrated) {
+      return 'La bàn chưa hiệu chuẩn — xoay máy hình số 8 để lấy hướng chuẩn';
+    }
+    if (_compassAccuracy == CompassAccuracyLevel.low) {
+      return 'Độ chính xác la bàn thấp — tránh gần kim loại hoặc nguồn từ';
+    }
+    if (_compassHeading == null) {
+      return 'Đang đọc cảm biến la bàn...';
+    }
+    return null;
+  }
+
+  AltitudeReading get currentAltitudeReading {
+    final pos = _currentPosition;
+    final hasNativeMsl = pos != null &&
+        _nativeMslAltitudeMeters != null &&
+        _nativeMslLat != null &&
+        _nativeMslLng != null &&
+        _nativeMslRawAlt != null &&
+        (pos.latitude - _nativeMslLat!).abs() < 1e-6 &&
+        (pos.longitude - _nativeMslLng!).abs() < 1e-6 &&
+        (pos.altitude - _nativeMslRawAlt!).abs() < 0.05;
+    return evaluateAltitude(
+      pos,
+      nativeMslMeters: hasNativeMsl ? _nativeMslAltitudeMeters : null,
+      nativeMslAccuracyMeters: hasNativeMsl ? _nativeMslAccuracyMeters : null,
+      nativeDatum: hasNativeMsl ? AltitudeDatum.msl : null,
+    );
+  }
+
+  String? get altitudeUnavailableReason => currentAltitudeReading.unavailableReason;
+
   Stream<GpsStatus> get statusStream => _statusController.stream;
   Stream<Position> get positionStream => _positionController.stream;
   Stream<String?> get addressStream => _addressController.stream;
@@ -823,6 +1180,125 @@ class LocationService {
   Stream<GnssSnapshot> get gnssStream => _gnssController.stream;
   Stream<LevelReading> get levelStream => _levelController.stream;
   Stream<EnvironmentData> get environmentStream => _envController.stream;
+  Stream<DeviceSecurityCheckResult> get deviceSecurityStream =>
+      _deviceSecurityController.stream;
+  DeviceSecurityCheckResult get currentDeviceSecurity =>
+      debugSecurityCheckOverride ?? _currentDeviceSecurity;
+
+  /// Verify device Auto Time, Auto Timezone, Location enabled, Fake GPS / Mock
+  /// Location, and GPS satellite UTC clock drift.
+  Future<DeviceSecurityCheckResult> checkDeviceSecurityNow() async {
+    final override = debugSecurityCheckOverride;
+    if (override != null) {
+      _emitDeviceSecurityIfUpdated(override);
+      return override;
+    }
+
+    final now = DateTime.now();
+    if (!kIsWeb) {
+      try {
+        final raw = await _integrityChannel
+            .invokeMapMethod<String, dynamic>('checkDeviceTimeAndGpsIntegrity')
+            .timeout(const Duration(milliseconds: 800));
+        if (raw != null) {
+          final nativeDrift = raw['gpsTimeDriftSeconds'] is num
+              ? (raw['gpsTimeDriftSeconds'] as num).toInt()
+              : null;
+          final result = DeviceSecurityCheckResult(
+            isSupportedPlatform: true,
+            isAutoTimeEnabled: raw['isAutoTimeEnabled'] != false,
+            isAutoTimeZoneEnabled: raw['isAutoTimeZoneEnabled'] != false,
+            isLocationEnabled: raw['isLocationEnabled'] != false,
+            isMockLocationDetected:
+                (raw['isMockLocationDetected'] == true) ||
+                    _mockLocationObservedInStream,
+            isTimeDriftDetected:
+                (raw['isTimeDriftDetected'] == true) ||
+                    _streamTimeDriftDetected,
+            gpsTimeDriftSeconds: nativeDrift ?? _lastStreamDriftSeconds,
+            checkedAt: now,
+          );
+          _emitDeviceSecurityIfUpdated(result);
+          return result;
+        }
+      } catch (_) {}
+    }
+
+    final fallback = DeviceSecurityCheckResult(
+      isSupportedPlatform: false,
+      isAutoTimeEnabled: true,
+      isAutoTimeZoneEnabled: true,
+      isLocationEnabled: true,
+      isMockLocationDetected: _mockLocationObservedInStream,
+      isTimeDriftDetected: _streamTimeDriftDetected,
+      gpsTimeDriftSeconds: _lastStreamDriftSeconds,
+      checkedAt: now,
+    );
+    _emitDeviceSecurityIfUpdated(fallback);
+    return fallback;
+  }
+
+  void _emitDeviceSecurityIfUpdated(DeviceSecurityCheckResult next) {
+    final prev = _currentDeviceSecurity;
+    _currentDeviceSecurity = next;
+    if (prev != next && !_deviceSecurityController.isClosed) {
+      _deviceSecurityController.add(next);
+    }
+  }
+
+  Future<bool> openSystemDateSettings() async {
+    if (kIsWeb) return false;
+    try {
+      final ok = await _integrityChannel
+          .invokeMethod<bool>('openDateSettings')
+          .timeout(const Duration(seconds: 2));
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openSystemLocationSettings() async {
+    if (kIsWeb) return false;
+    try {
+      final ok = await _integrityChannel
+          .invokeMethod<bool>('openLocationSettings')
+          .timeout(const Duration(seconds: 2));
+      if (ok == true) return true;
+    } catch (_) {}
+    return openLocationSettings();
+  }
+
+  /// Opens [lat],[lng] in the device's installed map app (Google Maps etc.).
+  /// Returns false on web/unsupported platforms or invalid coordinates.
+  Future<bool> openCoordinatesInMapApp(
+    double lat,
+    double lng, {
+    String label = '',
+  }) async {
+    if (kIsWeb || !lat.isFinite || !lng.isFinite) return false;
+    try {
+      final ok = await _integrityChannel.invokeMethod<bool>(
+        'openMapCoordinates',
+        {'lat': lat, 'lng': lng, 'label': label},
+      ).timeout(const Duration(seconds: 2));
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openSystemDeveloperSettings() async {
+    if (kIsWeb) return false;
+    try {
+      final ok = await _integrityChannel
+          .invokeMethod<bool>('openDeveloperSettings')
+          .timeout(const Duration(seconds: 2));
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   void _init() {
     // Run offline cache load, OS last-known position, compass, and GPS stream
@@ -858,6 +1334,9 @@ class LocationService {
         }
         final accRaw = map['accuracy'];
         final altRaw = map['altitude'];
+        final altAccRaw = map['altitudeAccuracy'];
+        final mslAltRaw = map['mslAltitude'];
+        final mslAltAccRaw = map['mslAltitudeAccuracy'];
         final timeRaw = map['timeMs'];
         final acc = (accRaw is num && accRaw.toDouble().isFinite && accRaw >= 0)
             ? accRaw.toDouble()
@@ -865,6 +1344,21 @@ class LocationService {
         final alt = (altRaw is num && altRaw.toDouble().isFinite)
             ? altRaw.toDouble()
             : 0.0;
+        final altAcc =
+            (altAccRaw is num && altAccRaw.toDouble().isFinite && altAccRaw > 0)
+                ? altAccRaw.toDouble()
+                : 0.0;
+        if (mslAltRaw is num && mslAltRaw.toDouble().isFinite) {
+          _nativeMslLat = lat;
+          _nativeMslLng = lng;
+          _nativeMslRawAlt = alt;
+          _nativeMslAltitudeMeters = mslAltRaw.toDouble();
+          _nativeMslAccuracyMeters = (mslAltAccRaw is num &&
+                  mslAltAccRaw.toDouble().isFinite &&
+                  mslAltAccRaw > 0)
+              ? mslAltAccRaw.toDouble()
+              : (altAcc > 0 ? altAcc : null);
+        }
         final timeMs = timeRaw is num ? timeRaw.toInt() : 0;
         final pos = Position(
           latitude: lat,
@@ -874,7 +1368,7 @@ class LocationService {
               : DateTime.fromMillisecondsSinceEpoch(0),
           accuracy: acc,
           altitude: alt,
-          altitudeAccuracy: 0.0,
+          altitudeAccuracy: altAcc,
           heading: -1.0,
           headingAccuracy: 0.0,
           speed: 0.0,
@@ -928,35 +1422,87 @@ class LocationService {
     _compassSubscription = _listenEventChannel(
       _compassChannel,
       (dynamic event) {
-        if (event is num) {
-          final raw = event.toDouble();
-          if (raw.isFinite) {
-            final normalized = ((raw % 360.0) + 360.0) % 360.0;
-            final prev = _compassHeading;
-            final nowMs = DateTime.now().millisecondsSinceEpoch;
-            if (prev != null) {
-              final delta = _angularDeltaDeg(normalized, prev);
-              if (delta < 0.35) return;
-              if (nowMs - _lastHeadingEmitMs < 33 && delta < 2.0) return;
-            }
-            _lastHeadingEmitMs = nowMs;
-            _compassHeading = normalized;
+        if (event is Map) {
+          final hasHw = event['hasHardware'];
+          final accRaw = event['accuracy'];
+          final trueNorth = event['isTrueNorth'];
+          if (trueNorth is bool) {
+            _compassIsTrueNorth = trueNorth;
+          }
+          if (hasHw == false || (accRaw is num && accRaw.toInt() < 0)) {
+            _compassUnavailable = true;
+            _compassAccuracy = CompassAccuracyLevel.unavailable;
+            _compassHeading = null;
             if (!_headingController.isClosed) {
-              _headingController.add(normalized);
+              _headingController.add(null);
+            }
+            return;
+          }
+          if (accRaw is num) {
+            switch (accRaw.toInt()) {
+              case 0:
+                _compassAccuracy = CompassAccuracyLevel.uncalibrated;
+                _compassHeading = null;
+                if (!_headingController.isClosed) {
+                  _headingController.add(null);
+                }
+                return;
+              case 1:
+                _compassAccuracy = CompassAccuracyLevel.low;
+                break;
+              case 2:
+                _compassAccuracy = CompassAccuracyLevel.medium;
+                break;
+              case 3:
+                _compassAccuracy = CompassAccuracyLevel.high;
+                break;
+              default:
+                _compassAccuracy = CompassAccuracyLevel.medium;
             }
           }
+          final headingRaw = event['heading'];
+          if (headingRaw is num) {
+            _emitValidatedCompassHeading(headingRaw.toDouble());
+          }
+          return;
+        }
+        if (event is num) {
+          _emitValidatedCompassHeading(event.toDouble());
         }
       },
       () {
         _compassSubscription = null;
         _compassUnavailable = true;
+        _compassAccuracy = CompassAccuracyLevel.unavailable;
       },
       'compass',
     );
   }
 
+  void _emitValidatedCompassHeading(double raw) {
+    if (!raw.isFinite) return;
+    final normalized = ((raw % 360.0) + 360.0) % 360.0;
+    final prev = _compassHeading;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (prev != null) {
+      final delta = _angularDeltaDeg(normalized, prev);
+      if (delta < 0.35) return;
+      if (nowMs - _lastHeadingEmitMs < 33 && delta < 2.0) return;
+    }
+    _lastHeadingEmitMs = nowMs;
+    _compassHeading = normalized;
+    if (!_headingController.isClosed) {
+      _headingController.add(normalized);
+    }
+  }
+
   void startCompass({bool force = false}) {
-    if (force) _compassUnavailable = false;
+    if (force) {
+      _compassUnavailable = false;
+      if (_compassAccuracy == CompassAccuracyLevel.unavailable) {
+        _compassAccuracy = CompassAccuracyLevel.medium;
+      }
+    }
     _ensureCompassStarted();
   }
 
@@ -972,53 +1518,8 @@ class LocationService {
     _gnssSubscription = _listenEventChannel(
       _gnssChannel,
       (dynamic event) {
-        if (event is! Map) return;
-        final usedRaw = event['usedCount'];
-        final totalRaw = event['totalCount'];
-        final satsRaw = event['satellites'];
-        final satellites = <GnssSatellite>[];
-        if (satsRaw is List) {
-          for (final item in satsRaw) {
-            if (item is! Map) continue;
-            final az = (item['azimuth'] is num)
-                ? (item['azimuth'] as num).toDouble()
-                : 0.0;
-            final el = (item['elevation'] is num)
-                ? (item['elevation'] as num).toDouble()
-                : 0.0;
-            final cn0 =
-                (item['cn0'] is num) ? (item['cn0'] as num).toDouble() : 0.0;
-            final used = item['usedInFix'] == true;
-            final constellation = (item['constellation'] is String &&
-                    (item['constellation'] as String).isNotEmpty)
-                ? (item['constellation'] as String).toLowerCase()
-                : 'other';
-            if (az.isFinite && el.isFinite && cn0.isFinite) {
-              satellites.add(
-                GnssSatellite(
-                  constellation: constellation,
-                  azimuth: ((az % 360.0) + 360.0) % 360.0,
-                  elevation: el.clamp(0.0, 90.0).toDouble(),
-                  cn0: math.max(0.0, cn0),
-                  usedInFix: used,
-                ),
-              );
-            }
-          }
-        }
-        final usedCount = usedRaw is num
-            ? usedRaw.toInt().clamp(0, 999)
-            : satellites.where((s) => s.usedInFix).length;
-        final totalCount = totalRaw is num
-            ? totalRaw.toInt().clamp(0, 999)
-            : satellites.length;
-        _currentGnss = GnssSnapshot(
-          usedCount: usedCount,
-          totalCount: totalCount,
-          satellites: List<GnssSatellite>.unmodifiable(satellites),
-        );
-        if (!_gnssController.isClosed) {
-          _gnssController.add(_currentGnss);
+        if (event is Map) {
+          _ingestGnssMap(event);
         }
       },
       () {
@@ -1029,15 +1530,136 @@ class LocationService {
     );
   }
 
-  void startGnssMonitoring({bool force = false}) {
-    if (force) _gnssUnavailable = false;
+  void _ingestGnssMap(Map<dynamic, dynamic> event) {
+    final usedRaw = event['usedCount'];
+    final totalRaw = event['totalCount'];
+    final satsRaw = event['satellites'];
+    final satellites = <GnssSatellite>[];
+    if (satsRaw is List) {
+      for (final item in satsRaw) {
+        if (item is! Map) continue;
+        final az = (item['azimuth'] is num)
+            ? (item['azimuth'] as num).toDouble()
+            : 0.0;
+        final el = (item['elevation'] is num)
+            ? (item['elevation'] as num).toDouble()
+            : 0.0;
+        final cn0 =
+            (item['cn0'] is num) ? (item['cn0'] as num).toDouble() : 0.0;
+        final used = item['usedInFix'] == true;
+        final constellation = (item['constellation'] is String &&
+                (item['constellation'] as String).isNotEmpty)
+            ? (item['constellation'] as String).toLowerCase()
+            : 'other';
+        if (az.isFinite && el.isFinite && cn0.isFinite) {
+          satellites.add(
+            GnssSatellite(
+              constellation: constellation,
+              azimuth: ((az % 360.0) + 360.0) % 360.0,
+              elevation: el.clamp(0.0, 90.0).toDouble(),
+              cn0: math.max(0.0, cn0),
+              usedInFix: used,
+            ),
+          );
+        }
+      }
+    }
+    final usedCount = usedRaw is num
+        ? usedRaw.toInt().clamp(0, 999)
+        : satellites.where((s) => s.usedInFix).length;
+    final totalCount = totalRaw is num
+        ? totalRaw.toInt().clamp(0, 999)
+        : satellites.length;
+
+    final isProviderActive = event['isProviderActive'] == true;
+    final permissionGranted = event['permissionGranted'] != false;
+    final gpsProviderEnabled = event['gpsProviderEnabled'] != false;
+    final rawAvgCn0 = event['avgCn0DbHz'];
+    double? avgCn0 =
+        (rawAvgCn0 is num && rawAvgCn0.toDouble().isFinite && rawAvgCn0 > 0)
+            ? rawAvgCn0.toDouble()
+            : null;
+    if (avgCn0 == null && satellites.isNotEmpty) {
+      double sum = 0.0;
+      int cnt = 0;
+      for (final s in satellites) {
+        if (s.cn0 > 0) {
+          sum += s.cn0;
+          cnt++;
+        }
+      }
+      if (cnt > 0) avgCn0 = sum / cnt;
+    }
+
+    final statusTag = event['status'] is String ? event['status'] as String : null;
+    String? unavailableReason;
+    if (!permissionGranted || statusTag == 'permission_denied') {
+      unavailableReason =
+          'Chưa cấp quyền Vị trí chính xác (Fine Location) để đọc vệ tinh GNSS';
+    } else if (!gpsProviderEnabled || statusTag == 'provider_disabled') {
+      unavailableReason = 'GPS phần cứng đang tắt — vui lòng bật Vị trí (GPS)';
+    } else if (totalCount == 0) {
+      unavailableReason = isProviderActive
+          ? 'Đang dò tín hiệu vệ tinh GNSS (hiệu quả nhất khi ở ngoài trời thoáng)...'
+          : 'Đang khởi động bộ thu vệ tinh GNSS...';
+    }
+
+    _currentGnss = GnssSnapshot(
+      usedCount: usedCount,
+      totalCount: totalCount,
+      satellites: List<GnssSatellite>.unmodifiable(satellites),
+      isProviderActive: isProviderActive,
+      permissionGranted: permissionGranted,
+      gpsProviderEnabled: gpsProviderEnabled,
+      avgCn0DbHz: avgCn0,
+      unavailableReason: unavailableReason,
+      updatedAt: DateTime.now(),
+    );
+    if (!_gnssController.isClosed) {
+      _gnssController.add(_currentGnss);
+    }
+  }
+
+  void startGnssMonitoring({bool force = false, String ownerId = 'default'}) {
+    _gnssHolders.add(ownerId);
+    if (force) {
+      _gnssUnavailable = false;
+      final prev = _gnssSubscription;
+      if (prev != null) {
+        _gnssSubscription = null;
+        unawaited(prev.cancel());
+      }
+    }
     _ensureGnssStarted();
   }
 
-  void stopGnssMonitoring() {
+  void stopGnssMonitoring({String ownerId = 'default'}) {
+    _gnssHolders.remove(ownerId);
+    if (_gnssHolders.isNotEmpty) {
+      return;
+    }
     final sub = _gnssSubscription;
     _gnssSubscription = null;
     sub?.cancel();
+  }
+
+  /// Force-restart native GNSS + GPS_PROVIDER updates and fetch a fresh GPS fix.
+  Future<void> refreshGnssNow({String ownerId = 'offline_hub'}) async {
+    startGnssMonitoring(force: true, ownerId: ownerId);
+    await refreshLocationNow();
+  }
+
+  @visibleForTesting
+  void debugSetGnssSnapshotForTest(GnssSnapshot snapshot) {
+    _currentGnss = snapshot;
+    if (!_gnssController.isClosed) {
+      _gnssController.add(snapshot);
+    }
+  }
+
+  @visibleForTesting
+  void debugIngestGnssMapForTest(Map<String, dynamic> event) {
+    _ingestGnssMap(event);
   }
 
   void _ensureLevelStarted() {
@@ -1055,8 +1677,8 @@ class LocationService {
           if (_hasLevelReading) {
             final dRoll = (roll - _currentLevel.rollDegrees).abs();
             final dPitch = (pitch - _currentLevel.pitchDegrees).abs();
-            if (dRoll < 0.3 && dPitch < 0.3) return;
-            if (nowMs - _lastLevelEmitMs < 33 && dRoll < 1.5 && dPitch < 1.5) {
+            if (dRoll < 0.35 && dPitch < 0.35) return;
+            if (nowMs - _lastLevelEmitMs < 50 && dRoll < 1.5 && dPitch < 1.5) {
               return;
             }
           }
@@ -1089,44 +1711,501 @@ class LocationService {
     sub?.cancel();
   }
 
-  void _ensureEnvStarted() {
-    if (_envSubscription != null || _envUnavailable) return;
-    _envSubscription = _listenEventChannel(
-      _envChannel,
-      (dynamic event) {
-        if (event is! Map) return;
-        final tempRaw = event['temperatureC'];
-        final pressureRaw = event['pressureHpa'];
-        final double? temp = (tempRaw is num && tempRaw.toDouble().isFinite)
-            ? tempRaw.toDouble()
-            : null;
-        final double? pressure =
-            (pressureRaw is num && pressureRaw.toDouble().isFinite)
-                ? pressureRaw.toDouble()
-                : null;
-        _currentEnvironment =
-            EnvironmentData(temperatureC: temp, pressureHpa: pressure);
-        if (!_envController.isClosed) {
-          _envController.add(_currentEnvironment);
-        }
-      },
-      () {
-        _envSubscription = null;
-        _envUnavailable = true;
-      },
-      'env',
+  static double? _validFiniteInRange(dynamic raw, double minVal, double maxVal) {
+    if (raw is! num) return null;
+    final val = raw.toDouble();
+    if (!val.isFinite || val < minVal || val > maxVal) return null;
+    return val;
+  }
+
+  /// Parses Open-Meteo `current=temperature_2m,surface_pressure` JSON response.
+  static ({double? temperatureC, double? pressureHpa})?
+      parseOpenMeteoResponse(String jsonBody) {
+    if (jsonBody.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(jsonBody);
+      if (decoded is! Map) return null;
+      final current = decoded['current'];
+      if (current is! Map) return null;
+      final temp = _validFiniteInRange(current['temperature_2m'], -80.0, 70.0);
+      final pressure =
+          _validFiniteInRange(current['surface_pressure'], 300.0, 1200.0);
+      if (temp == null && pressure == null) return null;
+      return (temperatureC: temp, pressureHpa: pressure);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Resolves final pressure & temperature strictly from genuine sources only:
+  /// - Pressure: hardware barometer (`Sensor.TYPE_PRESSURE`) > Open-Meteo `surface_pressure`.
+  /// - Temperature: hardware ambient (`Sensor.TYPE_AMBIENT_TEMPERATURE`) > Open-Meteo `temperature_2m`.
+  /// Never fabricates battery/CPU heat or ISA altitude pressure estimates.
+  static EnvironmentData resolveEnvironmentData({
+    double? hardwarePressureHpa,
+    double? hardwareAmbientTempC,
+    double? weatherPressureHpa,
+    double? weatherTempC,
+    bool hasHardwareBarometer = false,
+    bool hasHardwareAmbientTemp = false,
+    bool hasGpsFix = true,
+    bool weatherFetchFailed = false,
+    DateTime? updatedAt,
+  }) {
+    final hwPressure = _validFiniteInRange(hardwarePressureHpa, 300.0, 1200.0);
+    final wxPressure = _validFiniteInRange(weatherPressureHpa, 300.0, 1200.0);
+
+    final double? resolvedPressure;
+    final EnvironmentSource pressureSource;
+    String? pressureReason;
+    if (hwPressure != null) {
+      resolvedPressure = hwPressure;
+      pressureSource = EnvironmentSource.hardwareSensor;
+    } else if (wxPressure != null) {
+      resolvedPressure = wxPressure;
+      pressureSource = EnvironmentSource.weatherApi;
+    } else {
+      resolvedPressure = null;
+      pressureSource = EnvironmentSource.none;
+      if (hasHardwareBarometer) {
+        pressureReason = 'Đang chờ tín hiệu từ cảm biến áp kế...';
+      } else if (!hasGpsFix) {
+        pressureReason =
+            'Máy không có cảm biến áp kế — cần GPS để lấy áp suất thời tiết';
+      } else if (weatherFetchFailed) {
+        pressureReason =
+            'Máy không có cảm biến áp kế và không có mạng để lấy dữ liệu thời tiết';
+      } else {
+        pressureReason =
+            'Máy không có cảm biến áp kế — đang tra dữ liệu thời tiết...';
+      }
+    }
+
+    final hwTemp = _validFiniteInRange(hardwareAmbientTempC, -60.0, 100.0);
+    final wxTemp = _validFiniteInRange(weatherTempC, -80.0, 70.0);
+
+    final double? resolvedTemp;
+    final EnvironmentSource tempSource;
+    String? tempReason;
+    if (hwTemp != null) {
+      resolvedTemp = hwTemp;
+      tempSource = EnvironmentSource.hardwareSensor;
+    } else if (wxTemp != null) {
+      resolvedTemp = wxTemp;
+      tempSource = EnvironmentSource.weatherApi;
+    } else {
+      resolvedTemp = null;
+      tempSource = EnvironmentSource.none;
+      if (hasHardwareAmbientTemp) {
+        tempReason = 'Đang chờ tín hiệu từ cảm biến nhiệt độ môi trường...';
+      } else if (!hasGpsFix) {
+        tempReason =
+            'Máy không có cảm biến nhiệt độ môi trường — cần GPS để lấy nhiệt độ thời tiết';
+      } else if (weatherFetchFailed) {
+        tempReason =
+            'Máy không có cảm biến nhiệt độ môi trường và không có mạng để lấy dữ liệu thời tiết';
+      } else {
+        tempReason =
+            'Máy không có cảm biến nhiệt độ môi trường — đang tra dữ liệu thời tiết...';
+      }
+    }
+
+    return EnvironmentData(
+      temperatureC: resolvedTemp,
+      pressureHpa: resolvedPressure,
+      temperatureSource: tempSource,
+      pressureSource: pressureSource,
+      temperatureUnavailableReason: tempReason,
+      pressureUnavailableReason: pressureReason,
+      hasHardwareBarometer: hasHardwareBarometer,
+      hasHardwareAmbientTemp: hasHardwareAmbientTemp,
+      updatedAt: updatedAt,
     );
+  }
+
+  bool _hasValidWeatherCache(double lat, double lng, {DateTime? now}) {
+    final cacheTime = _weatherCacheTime;
+    final cLat = _weatherCacheLat;
+    final cLng = _weatherCacheLng;
+    if (cacheTime == null || cLat == null || cLng == null) return false;
+    if (_weatherCacheTempC == null && _weatherCachePressureHpa == null) {
+      return false;
+    }
+    final checkNow = now ?? DateTime.now();
+    if (checkNow.difference(cacheTime).abs() > weatherCacheTtl) return false;
+    return _haversineKm(lat, lng, cLat, cLng) <= weatherCacheRadiusKm;
+  }
+
+  void _ingestNativeEnvMap(Map<dynamic, dynamic> event) {
+    final hasBaroRaw = event['hasBarometer'];
+    if (hasBaroRaw is bool) _nativeHasBarometer = hasBaroRaw;
+    final hasAmbientRaw = event['hasAmbientTemp'];
+    if (hasAmbientRaw is bool) _nativeHasAmbientTemp = hasAmbientRaw;
+
+    final hwPressure = _validFiniteInRange(event['pressureHpa'], 300.0, 1200.0);
+    if (hwPressure != null) {
+      _nativeHardwarePressureHpa = hwPressure;
+      _nativeHasBarometer = true;
+    } else if (hasBaroRaw == false) {
+      _nativeHardwarePressureHpa = null;
+    }
+
+    final hasSourceMeta = event.containsKey('ambientTemperatureC') ||
+        event.containsKey('temperatureSource');
+    if (hasSourceMeta) {
+      final tempSource = event['temperatureSource'];
+      final ambient =
+          _validFiniteInRange(event['ambientTemperatureC'], -60.0, 100.0);
+      if (ambient != null) {
+        _nativeHardwareAmbientTempC = ambient;
+        _nativeHasAmbientTemp = true;
+      } else if (tempSource == 'hardware_ambient') {
+        final direct = _validFiniteInRange(event['temperatureC'], -60.0, 100.0);
+        if (direct != null) {
+          _nativeHardwareAmbientTempC = direct;
+          _nativeHasAmbientTemp = true;
+        }
+      } else if (hasAmbientRaw == false) {
+        _nativeHardwareAmbientTempC = null;
+      }
+    } else {
+      // Backwards-compatible payload without source metadata (treated as genuine hardware).
+      final temp = _validFiniteInRange(event['temperatureC'], -60.0, 100.0);
+      if (temp != null) {
+        _nativeHardwareAmbientTempC = temp;
+        _nativeHasAmbientTemp = true;
+      }
+    }
+
+    _recomputeAndEmitEnvironment();
+  }
+
+  void _recomputeAndEmitEnvironment({DateTime? now}) {
+    final pos = _currentPosition;
+    final hasGpsFix = pos != null &&
+        pos.latitude.isFinite &&
+        pos.longitude.isFinite &&
+        (pos.latitude != 0.0 || pos.longitude != 0.0);
+    final checkNow = now ?? DateTime.now();
+    final double? wxTemp;
+    final double? wxPressure;
+    if (hasGpsFix &&
+        _hasValidWeatherCache(pos.latitude, pos.longitude, now: checkNow)) {
+      wxTemp = _weatherCacheTempC;
+      wxPressure = _weatherCachePressureHpa;
+    } else {
+      wxTemp = null;
+      wxPressure = null;
+    }
+
+    final resolved = resolveEnvironmentData(
+      hardwarePressureHpa: _nativeHardwarePressureHpa,
+      hardwareAmbientTempC: _nativeHardwareAmbientTempC,
+      weatherPressureHpa: wxPressure,
+      weatherTempC: wxTemp,
+      hasHardwareBarometer: _nativeHasBarometer,
+      hasHardwareAmbientTemp: _nativeHasAmbientTemp,
+      hasGpsFix: hasGpsFix,
+      weatherFetchFailed: _lastWeatherFailed,
+      updatedAt: checkNow,
+    );
+
+    final prev = _currentEnvironment;
+    final changed = prev.temperatureC != resolved.temperatureC ||
+        prev.pressureHpa != resolved.pressureHpa ||
+        prev.temperatureSource != resolved.temperatureSource ||
+        prev.pressureSource != resolved.pressureSource ||
+        prev.temperatureUnavailableReason !=
+            resolved.temperatureUnavailableReason ||
+        prev.pressureUnavailableReason != resolved.pressureUnavailableReason ||
+        prev.hasHardwareBarometer != resolved.hasHardwareBarometer ||
+        prev.hasHardwareAmbientTemp != resolved.hasHardwareAmbientTemp;
+    _currentEnvironment = resolved;
+    if (changed && !_envController.isClosed) {
+      _envController.add(resolved);
+    }
+  }
+
+  Future<void> _fetchNativeEnvironmentNow() async {
+    if (kIsWeb) return;
+    try {
+      final map = await _envCtrlChannel
+          .invokeMapMethod<String, dynamic>('getEnvironmentNow')
+          .timeout(const Duration(milliseconds: 500));
+      if (map != null) {
+        _ingestNativeEnvMap(map);
+      }
+    } catch (_) {
+      // Platform channel unavailable (e.g. unit tests or non-Android).
+    }
+  }
+
+  Future<({double? temperatureC, double? pressureHpa})?> _fetchOpenMeteo(
+    double lat,
+    double lng,
+  ) async {
+    final override = _weatherFetcherOverride;
+    if (override != null) {
+      return await override(lat, lng);
+    }
+    if (kIsWeb) return null;
+    final client = HttpClient()..connectionTimeout = _weatherRequestTimeout;
+    try {
+      final uri = Uri.https('api.open-meteo.com', '/v1/forecast', {
+        'latitude': lat.toStringAsFixed(4),
+        'longitude': lng.toStringAsFixed(4),
+        'current': 'temperature_2m,surface_pressure',
+      });
+      final request =
+          await client.getUrl(uri).timeout(_weatherRequestTimeout);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final response = await request.close().timeout(_weatherRequestTimeout);
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>().catchError((_) {});
+        return null;
+      }
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(_weatherRequestTimeout);
+      return parseOpenMeteoResponse(body);
+    } catch (e) {
+      debugPrint('LocationService Open-Meteo fetch failed: $e');
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _maybeFetchWeatherForPosition(
+    Position pos, {
+    bool force = false,
+  }) async {
+    if (!pos.latitude.isFinite ||
+        !pos.longitude.isFinite ||
+        (pos.latitude == 0.0 && pos.longitude == 0.0)) {
+      return;
+    }
+
+    final hasHwPressure =
+        _nativeHasBarometer && _nativeHardwarePressureHpa != null;
+    final hasHwAmbient =
+        _nativeHasAmbientTemp && _nativeHardwareAmbientTempC != null;
+    if (hasHwPressure && hasHwAmbient) return;
+
+    final now = DateTime.now();
+    if (!force && _hasValidWeatherCache(pos.latitude, pos.longitude, now: now)) {
+      return;
+    }
+    if (!force &&
+        _lastWeatherFailureTime != null &&
+        now.difference(_lastWeatherFailureTime!) < _weatherFailureCooldown) {
+      return;
+    }
+
+    final existing = _weatherFetchInFlight;
+    if (existing != null) {
+      await existing;
+      return;
+    }
+
+    final future = _performWeatherFetch(pos.latitude, pos.longitude);
+    _weatherFetchInFlight = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_weatherFetchInFlight, future)) {
+        _weatherFetchInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _performWeatherFetch(double lat, double lng) async {
+    final result = await _fetchOpenMeteo(lat, lng);
+    if (result != null &&
+        (result.temperatureC != null || result.pressureHpa != null)) {
+      final fetchedAt = DateTime.now();
+      _weatherCacheLat = lat;
+      _weatherCacheLng = lng;
+      _weatherCacheTempC = result.temperatureC;
+      _weatherCachePressureHpa = result.pressureHpa;
+      _weatherCacheTime = fetchedAt;
+      _lastWeatherFailureTime = null;
+      _lastWeatherFailed = false;
+      unawaited(_saveWeatherCacheToPrefs());
+      _recomputeAndEmitEnvironment(now: fetchedAt);
+    } else {
+      _lastWeatherFailureTime = DateTime.now();
+      _lastWeatherFailed = true;
+      _recomputeAndEmitEnvironment();
+    }
+  }
+
+  Future<void> _saveWeatherCacheToPrefs() async {
+    try {
+      final lat = _weatherCacheLat;
+      final lng = _weatherCacheLng;
+      final ts = _weatherCacheTime;
+      if (lat == null || lng == null || ts == null) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_keyCachedWeatherLat, lat);
+      await prefs.setDouble(_keyCachedWeatherLng, lng);
+      await prefs.setInt(_keyCachedWeatherTs, ts.millisecondsSinceEpoch);
+      if (_weatherCacheTempC != null) {
+        await prefs.setDouble(_keyCachedWeatherTemp, _weatherCacheTempC!);
+      } else {
+        await prefs.remove(_keyCachedWeatherTemp);
+      }
+      if (_weatherCachePressureHpa != null) {
+        await prefs.setDouble(
+            _keyCachedWeatherPressure, _weatherCachePressureHpa!);
+      } else {
+        await prefs.remove(_keyCachedWeatherPressure);
+      }
+    } catch (_) {}
+  }
+
+  void _ensureEnvStarted() {
+    _envMonitoringActive = true;
+    if (_envSubscription == null && !_envUnavailable) {
+      _envSubscription = _listenEventChannel(
+        _envChannel,
+        (dynamic event) {
+          if (event is Map) {
+            _ingestNativeEnvMap(event);
+          }
+        },
+        () {
+          _envSubscription = null;
+          _envUnavailable = true;
+        },
+        'env',
+      );
+    }
+    _recomputeAndEmitEnvironment();
+    unawaited(_fetchNativeEnvironmentNow());
+    final pos = _currentPosition;
+    if (pos != null) {
+      unawaited(_maybeFetchWeatherForPosition(pos));
+    }
   }
 
   void startEnvironmentMonitoring({bool force = false}) {
     if (force) _envUnavailable = false;
+    _envMonitoringActive = true;
     _ensureEnvStarted();
+    unawaited(refreshEnvironmentNow(forceWeather: force));
+  }
+
+  /// Refreshes environment telemetry immediately from native sensors/battery,
+  /// GPS altitude barometric estimate, and Open-Meteo weather fallback.
+  Future<EnvironmentData> refreshEnvironmentNow({
+    bool forceWeather = false,
+  }) async {
+    _envMonitoringActive = true;
+    if (_envSubscription == null && !_envUnavailable) {
+      _ensureEnvStarted();
+    }
+    await _fetchNativeEnvironmentNow();
+    _recomputeAndEmitEnvironment();
+    final pos = _currentPosition;
+    if (pos != null) {
+      await _maybeFetchWeatherForPosition(pos, force: forceWeather);
+    }
+    return _currentEnvironment;
   }
 
   void stopEnvironmentMonitoring() {
+    _envMonitoringActive = false;
     final sub = _envSubscription;
     _envSubscription = null;
     sub?.cancel();
+  }
+
+  @visibleForTesting
+  void debugSetWeatherFetcherForTest(
+    Future<({double? temperatureC, double? pressureHpa})?> Function(
+            double lat, double lng)?
+        fetcher,
+  ) {
+    _weatherFetcherOverride = fetcher;
+  }
+
+  @visibleForTesting
+  void debugApplyPositionForTest(
+    Position position, {
+    bool isLive = true,
+    bool checkClockDrift = false,
+  }) {
+    _applyPosition(
+      position,
+      isLive: isLive,
+      resolveOnlineAddress: false,
+      checkClockDrift: checkClockDrift,
+    );
+  }
+
+  @visibleForTesting
+  void debugIngestNativeEnvironmentForTest(Map<String, dynamic> payload) {
+    _ingestNativeEnvMap(payload);
+  }
+
+  @visibleForTesting
+  void debugResetEnvironmentForTest() {
+    _envMonitoringActive = false;
+    _envUnavailable = false;
+    _envSubscription?.cancel();
+    _envSubscription = null;
+    _nativeHardwarePressureHpa = null;
+    _nativeHardwareAmbientTempC = null;
+    _nativeHasBarometer = false;
+    _nativeHasAmbientTemp = false;
+    _lastWeatherFailed = false;
+    _weatherCacheLat = null;
+    _weatherCacheLng = null;
+    _weatherCacheTempC = null;
+    _weatherCachePressureHpa = null;
+    _weatherCacheTime = null;
+    _lastWeatherFailureTime = null;
+    _weatherFetchInFlight = null;
+    _weatherFetcherOverride = null;
+    _nativeMslLat = null;
+    _nativeMslLng = null;
+    _nativeMslRawAlt = null;
+    _nativeMslAltitudeMeters = null;
+    _nativeMslAccuracyMeters = null;
+    _compassUnavailable = false;
+    _compassAccuracy = CompassAccuracyLevel.medium;
+    _compassIsTrueNorth = false;
+    _compassHeading = null;
+    _gnssHolders.clear();
+    _gnssUnavailable = false;
+    _gnssSubscription?.cancel();
+    _gnssSubscription = null;
+    _currentGnss = const GnssSnapshot();
+    _mockLocationObservedInStream = false;
+    _streamTimeDriftDetected = false;
+    _lastStreamDriftSeconds = null;
+    debugSecurityCheckOverride = null;
+    _currentDeviceSecurity = DeviceSecurityCheckResult(
+      checkedAt: DateTime.fromMillisecondsSinceEpoch(0),
+    );
+    _currentEnvironment = const EnvironmentData();
+    _currentPosition = null;
+  }
+
+  @visibleForTesting
+  void debugSetCompassAccuracyForTest(CompassAccuracyLevel level) {
+    _compassAccuracy = level;
+    if (level == CompassAccuracyLevel.unavailable) {
+      _compassUnavailable = true;
+      _compassHeading = null;
+    } else {
+      _compassUnavailable = false;
+      if (level == CompassAccuracyLevel.uncalibrated) {
+        _compassHeading = null;
+      }
+    }
   }
 
   @visibleForTesting
@@ -1141,10 +2220,13 @@ class LocationService {
     }
   }
 
-  /// Uses real magnetometer [_compassHeading] first; falls back to GPS course
-  /// only while genuinely moving (`speed > 1.0` m/s and `headingAccuracy > 0`).
+  /// Uses calibrated magnetometer [_compassHeading] first; falls back to GPS
+  /// course only while genuinely moving (`speed > 1.0` m/s, `accuracy <= 35m`,
+  /// `headingAccuracy` in `(0, 30]`). Never returns uncalibrated/fake headings.
   double? effectiveHeading([Position? pos]) {
-    if (_compassHeading != null &&
+    if (_compassAccuracy != CompassAccuracyLevel.uncalibrated &&
+        _compassAccuracy != CompassAccuracyLevel.unavailable &&
+        _compassHeading != null &&
         _compassHeading!.isFinite &&
         _compassHeading! >= 0) {
       return ((_compassHeading! % 360.0) + 360.0) % 360.0;
@@ -1156,11 +2238,38 @@ class LocationService {
         effectivePos.heading >= 0 &&
         effectivePos.speed.isFinite &&
         effectivePos.speed > 1.0 &&
+        (!effectivePos.speedAccuracy.isFinite ||
+            effectivePos.speedAccuracy <= 0 ||
+            effectivePos.speedAccuracy <= 3.0) &&
         effectivePos.headingAccuracy.isFinite &&
-        effectivePos.headingAccuracy > 0) {
+        effectivePos.headingAccuracy > 0 &&
+        effectivePos.headingAccuracy <= 30.0 &&
+        (!effectivePos.accuracy.isFinite ||
+            effectivePos.accuracy <= 0 ||
+            effectivePos.accuracy <= 35.0)) {
       return ((effectivePos.heading % 360.0) + 360.0) % 360.0;
     }
     return null;
+  }
+
+  /// Strictly validated GPS speed in km/h; returns `null` when unavailable or
+  /// horizontal/speed accuracy is too noisy, and clamps `< 0.5 m/s` drift to `0`.
+  static double? effectiveSpeedKmh(Position? position) {
+    if (position == null ||
+        !position.speed.isFinite ||
+        position.speed < 0) {
+      return null;
+    }
+    if (!position.accuracy.isFinite ||
+        position.accuracy <= 0 ||
+        position.accuracy > 35.0) {
+      return null;
+    }
+    if (position.speedAccuracy.isFinite && position.speedAccuracy > 5.0) {
+      return null;
+    }
+    if (position.speed < 0.5) return 0.0;
+    return position.speed * 3.6;
   }
 
   Future<void> _loadOfflineCacheOnStartup() async {
@@ -1227,6 +2336,7 @@ class LocationService {
           lng.isFinite &&
           (lat != 0.0 || lng != 0.0)) {
         final rawAlt = prefs.getDouble(_keyCachedAlt) ?? 0.0;
+        final rawAltAcc = prefs.getDouble(_keyCachedAltAcc) ?? 0.0;
         final rawAcc = prefs.getDouble(_keyCachedAcc) ?? 0.0;
         final tsMillis = prefs.getInt(_keyCachedTs);
         final cachedPos = Position(
@@ -1237,7 +2347,8 @@ class LocationService {
               : DateTime.fromMillisecondsSinceEpoch(0),
           accuracy: (rawAcc.isFinite && rawAcc >= 0) ? rawAcc : 0.0,
           altitude: rawAlt.isFinite ? rawAlt : 0.0,
-          altitudeAccuracy: 0.0,
+          altitudeAccuracy:
+              (rawAltAcc.isFinite && rawAltAcc > 0) ? rawAltAcc : 0.0,
           heading: -1.0,
           headingAccuracy: 0.0,
           speed: 0.0,
@@ -1259,6 +2370,29 @@ class LocationService {
           _currentPosition!.longitude,
         );
       }
+
+      // Load cached Open-Meteo weather if still fresh.
+      final wxLat = prefs.getDouble(_keyCachedWeatherLat);
+      final wxLng = prefs.getDouble(_keyCachedWeatherLng);
+      final wxTs = prefs.getInt(_keyCachedWeatherTs);
+      if (wxLat != null &&
+          wxLng != null &&
+          wxTs != null &&
+          wxLat.isFinite &&
+          wxLng.isFinite &&
+          _weatherCacheTime == null) {
+        final cachedAt = DateTime.fromMillisecondsSinceEpoch(wxTs);
+        if (DateTime.now().difference(cachedAt).abs() <= weatherCacheTtl) {
+          _weatherCacheLat = wxLat;
+          _weatherCacheLng = wxLng;
+          _weatherCacheTempC = _validFiniteInRange(
+              prefs.getDouble(_keyCachedWeatherTemp), -80.0, 70.0);
+          _weatherCachePressureHpa = _validFiniteInRange(
+              prefs.getDouble(_keyCachedWeatherPressure), 300.0, 1200.0);
+          _weatherCacheTime = cachedAt;
+        }
+      }
+      _recomputeAndEmitEnvironment();
     } catch (_) {}
   }
 
@@ -1802,6 +2936,9 @@ class LocationService {
         _updateStatus(GpsStatus.searching);
         _startPositionStream();
       }
+      if (_gnssHolders.isNotEmpty) {
+        startGnssMonitoring(force: true, ownerId: _gnssHolders.first);
+      }
       return true;
     } catch (e) {
       debugPrint('LocationService checkAndRequestPermission error: $e');
@@ -1814,7 +2951,57 @@ class LocationService {
     Position position, {
     required bool isLive,
     bool resolveOnlineAddress = true,
+    bool checkClockDrift = false,
   }) {
+    if (position.isMocked) {
+      _mockLocationObservedInStream = true;
+      final base = _currentDeviceSecurity;
+      _emitDeviceSecurityIfUpdated(
+        DeviceSecurityCheckResult(
+          isSupportedPlatform: base.isSupportedPlatform,
+          isAutoTimeEnabled: base.isAutoTimeEnabled,
+          isAutoTimeZoneEnabled: base.isAutoTimeZoneEnabled,
+          isLocationEnabled: base.isLocationEnabled,
+          isMockLocationDetected: true,
+          isTimeDriftDetected: base.isTimeDriftDetected,
+          gpsTimeDriftSeconds: base.gpsTimeDriftSeconds,
+          checkedAt: DateTime.now(),
+        ),
+      );
+      unawaited(checkDeviceSecurityNow());
+      return;
+    }
+
+    if (checkClockDrift &&
+        isLive &&
+        position.accuracy.isFinite &&
+        position.accuracy > 0 &&
+        position.accuracy <= 100 &&
+        position.timestamp.millisecondsSinceEpoch > 0) {
+      final driftSec =
+          DateTime.now().difference(position.timestamp).inSeconds;
+      _lastStreamDriftSeconds = driftSec;
+      if (driftSec.abs() > 120) {
+        _streamTimeDriftDetected = true;
+        final base = _currentDeviceSecurity;
+        _emitDeviceSecurityIfUpdated(
+          DeviceSecurityCheckResult(
+            isSupportedPlatform: base.isSupportedPlatform,
+            isAutoTimeEnabled: base.isAutoTimeEnabled,
+            isAutoTimeZoneEnabled: base.isAutoTimeZoneEnabled,
+            isLocationEnabled: base.isLocationEnabled,
+            isMockLocationDetected: base.isMockLocationDetected,
+            isTimeDriftDetected: true,
+            gpsTimeDriftSeconds: driftSec,
+            checkedAt: DateTime.now(),
+          ),
+        );
+        unawaited(checkDeviceSecurityNow());
+      } else {
+        _streamTimeDriftDetected = false;
+      }
+    }
+
     if (!position.latitude.isFinite ||
         !position.longitude.isFinite ||
         position.latitude < -90.0 ||
@@ -1854,6 +3041,56 @@ class LocationService {
     if (resolveOnlineAddress) {
       resolveAddress(position.latitude, position.longitude);
     }
+
+    _recomputeAndEmitEnvironment();
+    if (_envMonitoringActive) {
+      unawaited(_maybeFetchWeatherForPosition(position));
+    }
+    if (!kIsWeb &&
+        Platform.isAndroid &&
+        position.altitudeAccuracy.isFinite &&
+        position.altitudeAccuracy > 0 &&
+        position.altitudeAccuracy <= maxTrustedAltitudeAccuracyM) {
+      unawaited(_resolveNativeMslAltitude(position));
+    }
+  }
+
+  Future<void> _resolveNativeMslAltitude(Position position) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (!position.latitude.isFinite ||
+        !position.longitude.isFinite ||
+        !position.altitude.isFinite) {
+      return;
+    }
+    try {
+      final res = await _geocoderChannel
+          .invokeMapMethod<String, dynamic>('convertToMslAltitude', {
+        'latitude': position.latitude,
+        'longitude': position.longitude,
+        'altitude': position.altitude,
+        'altitudeAccuracy': position.altitudeAccuracy,
+      }).timeout(const Duration(milliseconds: 500));
+      if (res == null) return;
+      final mslRaw = res['mslAltitudeMeters'];
+      if (mslRaw is! num || !mslRaw.toDouble().isFinite) return;
+      final mslAccRaw = res['mslAltitudeAccuracyMeters'];
+      _nativeMslLat = position.latitude;
+      _nativeMslLng = position.longitude;
+      _nativeMslRawAlt = position.altitude;
+      _nativeMslAltitudeMeters = mslRaw.toDouble();
+      _nativeMslAccuracyMeters = (mslAccRaw is num &&
+              mslAccRaw.toDouble().isFinite &&
+              mslAccRaw > 0)
+          ? mslAccRaw.toDouble()
+          : position.altitudeAccuracy;
+      final current = _currentPosition;
+      if (current != null &&
+          (current.latitude - position.latitude).abs() < 1e-6 &&
+          (current.longitude - position.longitude).abs() < 1e-6 &&
+          !_positionController.isClosed) {
+        _positionController.add(current);
+      }
+    } catch (_) {}
   }
 
   void _startPositionStream() {
@@ -1868,7 +3105,11 @@ class LocationService {
       _positionSubscription = Geolocator.getPositionStream(
         locationSettings: locationSettings,
       ).listen(
-        (Position position) => _applyPosition(position, isLive: true),
+        (Position position) => _applyPosition(
+          position,
+          isLive: true,
+          checkClockDrift: true,
+        ),
         onError: (Object error) {
           debugPrint('Location stream error: $error');
           if (error is LocationServiceDisabledException) {
@@ -1915,6 +3156,7 @@ class LocationService {
         prefs.setDouble(_keyCachedLat, pos.latitude),
         prefs.setDouble(_keyCachedLng, pos.longitude),
         prefs.setDouble(_keyCachedAlt, pos.altitude),
+        prefs.setDouble(_keyCachedAltAcc, pos.altitudeAccuracy),
         prefs.setDouble(_keyCachedAcc, pos.accuracy),
         prefs.setInt(_keyCachedTs, pos.timestamp.millisecondsSinceEpoch),
       ]);
@@ -2176,7 +3418,11 @@ class LocationService {
 
       if (position != null &&
           (position.latitude != 0.0 || position.longitude != 0.0)) {
-        _applyPosition(position, isLive: gotLiveFix);
+        _applyPosition(
+          position,
+          isLive: gotLiveFix,
+          checkClockDrift: gotLiveFix,
+        );
       }
       return _currentPosition;
     } on LocationServiceDisabledException {
@@ -2249,6 +3495,7 @@ class LocationService {
           position,
           isLive: gotLiveFix,
           resolveOnlineAddress: false,
+          checkClockDrift: gotLiveFix,
         );
         await resolveAddress(position.latitude, position.longitude, force: true);
       } else if (_currentPosition != null) {
@@ -2319,14 +3566,56 @@ class LocationService {
     return top * (1.0 - ty) + bottom * ty;
   }
 
-  /// Orthometric MSL altitude (rejects unavailable or noisy >50m indoor fixes).
-  static double? effectiveAltitude(Position? position) {
-    if (position == null || !position.altitude.isFinite) return null;
-    if (position.altitude == 0.0 && position.altitudeAccuracy <= 0.0) {
-      return null;
+  /// Strictly validated orthometric MSL altitude reading (rejects missing
+  /// accuracy `<= 0` or noisy `> 30m` fixes, never guesses or returns bogus `0m`).
+  static AltitudeReading evaluateAltitude(
+    Position? position, {
+    double? nativeMslMeters,
+    double? nativeMslAccuracyMeters,
+    AltitudeDatum? nativeDatum,
+  }) {
+    if (position == null) {
+      return const AltitudeReading(
+        unavailableReason: 'Chưa có tín hiệu GPS',
+      );
     }
-    if (position.altitudeAccuracy.isFinite && position.altitudeAccuracy > 50.0) {
-      return null;
+    if (!position.altitude.isFinite) {
+      return const AltitudeReading(
+        unavailableReason: 'Dữ liệu cao độ GPS không hợp lệ',
+      );
+    }
+    if (position.altitude == 0.0 && position.altitudeAccuracy <= 0.0) {
+      return const AltitudeReading(
+        unavailableReason: 'Chưa có dữ liệu cao độ từ GPS',
+      );
+    }
+    if (!position.altitudeAccuracy.isFinite ||
+        position.altitudeAccuracy <= 0.0) {
+      return const AltitudeReading(
+        unavailableReason:
+            'Thiết bị chưa cung cấp độ chính xác cao độ GPS (cần khóa vệ tinh ngoài trời)',
+      );
+    }
+    if (position.altitudeAccuracy > maxTrustedAltitudeAccuracyM) {
+      return AltitudeReading(
+        accuracyMeters: position.altitudeAccuracy,
+        unavailableReason:
+            'Sai số cao độ quá lớn (±${position.altitudeAccuracy.round()}m > ${maxTrustedAltitudeAccuracyM.round()}m)',
+      );
+    }
+
+    if (nativeMslMeters != null && nativeMslMeters.isFinite) {
+      final acc = (nativeMslAccuracyMeters != null &&
+              nativeMslAccuracyMeters.isFinite &&
+              nativeMslAccuracyMeters > 0)
+          ? nativeMslAccuracyMeters
+          : position.altitudeAccuracy;
+      return AltitudeReading(
+        meters: nativeMslMeters,
+        accuracyMeters: acc,
+        datum: nativeDatum ?? AltitudeDatum.msl,
+        isValid: true,
+      );
     }
 
     double msl = position.altitude;
@@ -2334,12 +3623,16 @@ class LocationService {
         (defaultTargetPlatform != TargetPlatform.iOS &&
             defaultTargetPlatform != TargetPlatform.macOS);
 
-    if (needsGeoidCorrection &&
-        position.latitude.isFinite &&
-        position.longitude.isFinite &&
-        (position.latitude != 0.0 || position.longitude != 0.0)) {
-      msl = position.altitude -
-          estimateGeoidUndulation(position.latitude, position.longitude);
+    AltitudeDatum datum = AltitudeDatum.msl;
+    if (needsGeoidCorrection) {
+      if (position.latitude.isFinite &&
+          position.longitude.isFinite &&
+          (position.latitude != 0.0 || position.longitude != 0.0)) {
+        msl = position.altitude -
+            estimateGeoidUndulation(position.latitude, position.longitude);
+      } else {
+        datum = AltitudeDatum.wgs84;
+      }
     }
 
     if (msl < 0.0 &&
@@ -2348,8 +3641,18 @@ class LocationService {
         msl + position.altitudeAccuracy >= 0.0) {
       msl = 0.0;
     }
-    return msl;
+
+    return AltitudeReading(
+      meters: msl,
+      accuracyMeters: position.altitudeAccuracy,
+      datum: datum,
+      isValid: true,
+    );
   }
+
+  /// Orthometric MSL altitude (rejects missing accuracy or noisy >30m fixes).
+  static double? effectiveAltitude(Position? position) =>
+      evaluateAltitude(position).meters;
 
   static double _haversineKm(
     double lat1,
@@ -2723,5 +4026,6 @@ class LocationService {
     if (!_gnssController.isClosed) _gnssController.close();
     if (!_levelController.isClosed) _levelController.close();
     if (!_envController.isClosed) _envController.close();
+    if (!_deviceSecurityController.isClosed) _deviceSecurityController.close();
   }
 }

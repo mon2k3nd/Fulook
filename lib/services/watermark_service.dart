@@ -407,42 +407,427 @@ class WatermarkService {
     if (rendered.rgbaBytes != null &&
         rendered.width > 0 &&
         rendered.height > 0) {
-      // Native Android C++/Bitmap hardware JPEG encoder (~25-50ms)
-      if (!kIsWeb && Platform.isAndroid) {
-        try {
-          final encoded = await _imageEncodeChannel.invokeMethod<Uint8List>(
-            'encodeRgbaToJpeg',
-            {
-              'rgbaBytes': rendered.rgbaBytes!,
-              'width': rendered.width,
-              'height': rendered.height,
-              'quality': _jpegQuality,
-            },
-          );
-          if (encoded != null && encoded.isNotEmpty) {
-            return encoded;
-          }
-        } catch (e) {
-          debugPrint('WatermarkService native JPEG encode fallback: $e');
-        }
-      }
-
-      try {
-        return await compute(
-          _encodeJpegFromRgba,
-          _JpegEncodeRequest(
-            rgbaBytes: rendered.rgbaBytes!,
-            width: rendered.width,
-            height: rendered.height,
-            quality: _jpegQuality,
-          ),
-        );
-      } catch (e) {
-        debugPrint('WatermarkService JPEG encode error: $e');
-      }
+      return _encodeRgbaToJpegBytes(
+        rendered.rgbaBytes!,
+        width: rendered.width,
+        height: rendered.height,
+        fallbackBytes: rendered.fallbackPngBytes ?? imageBytes,
+      );
     }
 
     return rendered.fallbackPngBytes ?? imageBytes;
+  }
+
+  Future<Uint8List> _encodeRgbaToJpegBytes(
+    Uint8List rgbaBytes, {
+    required int width,
+    required int height,
+    required Uint8List fallbackBytes,
+  }) async {
+    // Native Android C++/Bitmap hardware JPEG encoder (~25-50ms)
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final encoded = await _imageEncodeChannel.invokeMethod<Uint8List>(
+          'encodeRgbaToJpeg',
+          {
+            'rgbaBytes': rgbaBytes,
+            'width': width,
+            'height': height,
+            'quality': _jpegQuality,
+          },
+        );
+        if (encoded != null && encoded.isNotEmpty) {
+          return encoded;
+        }
+      } catch (e) {
+        debugPrint('WatermarkService native JPEG encode fallback: $e');
+      }
+    }
+
+    try {
+      return await compute(
+        _encodeJpegFromRgba,
+        _JpegEncodeRequest(
+          rgbaBytes: rgbaBytes,
+          width: width,
+          height: height,
+          quality: _jpegQuality,
+        ),
+      );
+    } catch (e) {
+      debugPrint('WatermarkService JPEG encode error: $e');
+    }
+
+    return fallbackBytes;
+  }
+
+  /// Append a crisp, non-overlapping Scan Footer Strip strictly BELOW [scanBytes]
+  /// (extending canvas height rather than floating watermark text over document
+  /// contents). Returns [scanBytes] untouched when `settings.showWatermark == false`
+  /// unless [forceFooter] is `true`.
+  Future<Uint8List> applyScanFooterToBytes(
+    Uint8List scanBytes, {
+    required SettingsModel settings,
+    required DateTime timestamp,
+    Position? position,
+    String? address,
+    double? compassHeading,
+    String? shortHash,
+    String? projectName,
+    String? inspectorName,
+    bool forceFooter = false,
+  }) async {
+    if (scanBytes.isEmpty) return scanBytes;
+    if (!settings.showWatermark && !forceFooter) {
+      return scanBytes;
+    }
+
+    ui.Codec? codec;
+    ui.Image? docImage;
+    ui.Picture? picture;
+    ui.Image? outImage;
+    final painters = <TextPainter>[];
+    Uint8List? rgbaBytes;
+    int outW = 0;
+    int outH = 0;
+
+    try {
+      codec = await ui.instantiateImageCodec(scanBytes);
+      final frame = await codec.getNextFrame();
+      docImage = frame.image;
+      final docW = docImage.width;
+      final docH = docImage.height;
+      if (docW <= 0 || docH <= 0) return scanBytes;
+
+      final logoImage = settings.showAppName ? await _getLogoImage(settings) : null;
+
+      final s = (docW / 1080.0).clamp(0.45, 2.5);
+      final padX = 22.0 * s;
+      final padY = 14.0 * s;
+
+      final cleanHash = (shortHash ?? '').trim().toUpperCase();
+      final showHashBadge =
+          cleanHash.isNotEmpty && (settings.showHash || forceFooter);
+
+      // Build right-side seal / SHA-256 verification pill
+      final String badgeLabel =
+          showHashBadge ? 'SHA-256 $cleanHash' : 'VERIFIED SCAN';
+      final badgeTp = TextPainter(
+        text: TextSpan(
+          text: badgeLabel,
+          style: TextStyle(
+            color: const Color(0xFF047857),
+            fontSize: 13.5 * s,
+            fontWeight: FontWeight.w700,
+            fontFamily: showHashBadge ? 'monospace' : null,
+            letterSpacing: showHashBadge ? 0.3 * s : 0.4 * s,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: math.max(80.0 * s, docW * 0.34));
+      painters.add(badgeTp);
+
+      final sealIconSize = 14.0 * s;
+      final sealGap = 6.0 * s;
+      final badgePadX = 11.0 * s;
+      final badgePadY = 7.0 * s;
+      final rightBadgeW =
+          badgeTp.width + sealIconSize + sealGap + badgePadX * 2;
+      final rightBadgeH =
+          math.max(sealIconSize, badgeTp.height) + badgePadY * 2;
+
+      final leftMaxW = math.max(
+        90.0 * s,
+        docW - padX * 2 - rightBadgeW - 16.0 * s,
+      );
+
+      // Left header: mini icon + "FULOOK SCAN" badge + timestamp
+      final headerParts = <String>[
+        'FULOOK SCAN',
+        if (settings.showDateTime || forceFooter)
+          '${FulookWatermarkFormatter.formatTime(timestamp, settings)} • ${FulookWatermarkFormatter.formatShortDate(timestamp)}',
+      ];
+      final iconBox = 16.0 * s;
+      final iconGap = 7.0 * s;
+
+      final headerTp = TextPainter(
+        text: TextSpan(
+          children: [
+            TextSpan(
+              text: headerParts.first,
+              style: TextStyle(
+                color: const Color(0xFF0F172A),
+                fontSize: 15.0 * s,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.7 * s,
+              ),
+            ),
+            if (headerParts.length > 1)
+              TextSpan(
+                text: '   ${headerParts[1]}',
+                style: TextStyle(
+                  color: const Color(0xFF334155),
+                  fontSize: 14.0 * s,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [ui.FontFeature.tabularFigures()],
+                ),
+              ),
+          ],
+        ),
+        textDirection: ui.TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: math.max(60.0 * s, leftMaxW - iconBox - iconGap));
+      painters.add(headerTp);
+
+      final headerRowH = math.max(iconBox, headerTp.height);
+
+      // Optional GPS coordinates / altitude / compass / address / project / inspector
+      final telemetryParts = <String>[
+        if (settings.showCoordinates &&
+            position != null &&
+            position.latitude.isFinite &&
+            position.longitude.isFinite &&
+            (position.latitude != 0.0 || position.longitude != 0.0))
+          LocationService.formatCoordinatesWithFormat(
+            position,
+            settings.coordinateFormat,
+          ),
+        if (settings.showAltitude &&
+            position != null &&
+            position.altitude.isFinite &&
+            position.altitude != 0.0)
+          LocationService.formatAltitudeFromNum(position.altitude),
+        if (settings.showHeading &&
+            compassHeading != null &&
+            compassHeading.isFinite &&
+            compassHeading >= 0)
+          LocationService.formatHeading(compassHeading),
+      ];
+
+      final resolvedAddr = settings.showAddress
+          ? FulookWatermarkFormatter.resolveDisplayAddress(
+              settings: settings,
+              position: position,
+              address: address,
+              includePendingPlaceholder: false,
+            ).text
+          : '';
+
+      final effInspector = (inspectorName ?? settings.inspectorName).trim();
+      final effProject = (projectName ?? settings.projectName).trim();
+      final showInsp = effInspector.isNotEmpty &&
+          (settings.showInspector ||
+              (inspectorName != null && inspectorName.trim().isNotEmpty));
+      final showProj = effProject.isNotEmpty &&
+          (settings.showProject ||
+              (projectName != null && projectName.trim().isNotEmpty));
+
+      final detailLines = <String>[
+        if (resolvedAddr.isNotEmpty) resolvedAddr,
+        if (telemetryParts.isNotEmpty) telemetryParts.join(' • '),
+        if (showInsp || showProj)
+          [
+            if (showInsp) effInspector,
+            if (showProj) effProject,
+          ].join(' • '),
+      ];
+
+      TextPainter? detailTp;
+      if (detailLines.isNotEmpty) {
+        detailTp = TextPainter(
+          text: TextSpan(
+            text: detailLines.join('\n'),
+            style: TextStyle(
+              color: const Color(0xFF475569),
+              fontSize: 13.0 * s,
+              fontWeight: FontWeight.w500,
+              height: 1.28,
+            ),
+          ),
+          textDirection: ui.TextDirection.ltr,
+          maxLines: 3,
+          ellipsis: '…',
+        )..layout(maxWidth: leftMaxW);
+        painters.add(detailTp);
+      }
+
+      final leftGap = detailTp != null ? 5.0 * s : 0.0;
+      final leftTotalH = headerRowH + leftGap + (detailTp?.height ?? 0.0);
+      final footerH = math
+          .max(62.0 * s, math.max(leftTotalH, rightBadgeH) + padY * 2)
+          .ceil();
+
+      outW = docW;
+      outH = docH + footerH;
+
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+
+      // Base ground
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+        Paint()..color = Colors.white,
+      );
+
+      // Crisp scanned document above footer (100% untouched)
+      canvas.drawImage(docImage, Offset.zero, Paint());
+
+      // Scan Footer Strip below document
+      final footerTop = docH.toDouble();
+      canvas.drawRect(
+        Rect.fromLTWH(0, footerTop, outW.toDouble(), footerH.toDouble()),
+        Paint()..color = const Color(0xFFF8FAFC),
+      );
+      canvas.drawLine(
+        Offset(0, footerTop),
+        Offset(outW.toDouble(), footerTop),
+        Paint()
+          ..color = const Color(0xFFE2E8F0)
+          ..strokeWidth = math.max(1.0, 1.2 * s),
+      );
+
+      // Left column content
+      final leftTop = footerTop + (footerH - leftTotalH) / 2.0;
+      final iconRect = Rect.fromLTWH(
+        padX,
+        leftTop + (headerRowH - iconBox) / 2.0,
+        iconBox,
+        iconBox,
+      );
+      if (logoImage != null) {
+        canvas.drawImageRect(
+          logoImage,
+          Rect.fromLTWH(
+            0,
+            0,
+            logoImage.width.toDouble(),
+            logoImage.height.toDouble(),
+          ),
+          iconRect,
+          Paint()..filterQuality = FilterQuality.high,
+        );
+      } else {
+        // Minimal geometric pin badge when logo asset is unavailable
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(iconRect, Radius.circular(4.0 * s)),
+          Paint()..color = const Color(0xFF059669),
+        );
+        canvas.drawCircle(
+          iconRect.center,
+          iconBox * 0.22,
+          Paint()..color = Colors.white,
+        );
+      }
+
+      headerTp.paint(
+        canvas,
+        Offset(
+          padX + iconBox + iconGap,
+          leftTop + (headerRowH - headerTp.height) / 2.0,
+        ),
+      );
+
+      if (detailTp != null) {
+        detailTp.paint(
+          canvas,
+          Offset(padX, leftTop + headerRowH + leftGap),
+        );
+      }
+
+      // Right SHA-256 verification badge + subtle corner seal mark
+      final badgeLeft = outW - padX - rightBadgeW;
+      final badgeTop = footerTop + (footerH - rightBadgeH) / 2.0;
+      final badgeRRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(badgeLeft, badgeTop, rightBadgeW, rightBadgeH),
+        Radius.circular(8.0 * s),
+      );
+      canvas.drawRRect(
+        badgeRRect,
+        Paint()..color = const Color(0xFFECFDF5),
+      );
+      canvas.drawRRect(
+        badgeRRect,
+        Paint()
+          ..color = const Color(0xFFA7F3D0)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1.0, 1.0 * s),
+      );
+
+      final checkCenter = Offset(
+        badgeLeft + badgePadX + sealIconSize / 2.0,
+        badgeTop + rightBadgeH / 2.0,
+      );
+      canvas.drawCircle(
+        checkCenter,
+        sealIconSize / 2.0,
+        Paint()..color = const Color(0xFF059669),
+      );
+      final checkPath = Path()
+        ..moveTo(
+          checkCenter.dx - sealIconSize * 0.24,
+          checkCenter.dy + sealIconSize * 0.02,
+        )
+        ..lineTo(
+          checkCenter.dx - sealIconSize * 0.04,
+          checkCenter.dy + sealIconSize * 0.22,
+        )
+        ..lineTo(
+          checkCenter.dx + sealIconSize * 0.28,
+          checkCenter.dy - sealIconSize * 0.18,
+        );
+      canvas.drawPath(
+        checkPath,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1.2, 1.6 * s)
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+
+      badgeTp.paint(
+        canvas,
+        Offset(
+          badgeLeft + badgePadX + sealIconSize + sealGap,
+          badgeTop + (rightBadgeH - badgeTp.height) / 2.0,
+        ),
+      );
+
+      // Subtle corner seal accent mark at bottom-right edge
+      final sealCorner = Path()
+        ..moveTo(outW.toDouble(), outH - 12.0 * s)
+        ..lineTo(outW.toDouble(), outH.toDouble())
+        ..lineTo(outW - 12.0 * s, outH.toDouble())
+        ..close();
+      canvas.drawPath(
+        sealCorner,
+        Paint()..color = const Color(0x33059669),
+      );
+
+      picture = recorder.endRecording();
+      outImage = await picture.toImage(outW, outH);
+      final raw = await outImage.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (raw == null) return scanBytes;
+      rgbaBytes = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
+    } finally {
+      for (final tp in painters) {
+        tp.dispose();
+      }
+      codec?.dispose();
+      docImage?.dispose();
+      outImage?.dispose();
+      picture?.dispose();
+    }
+
+    return _encodeRgbaToJpegBytes(
+      rgbaBytes,
+      width: outW,
+      height: outH,
+      fallbackBytes: scanBytes,
+    );
   }
 
   Future<_CanvasRenderResult> _renderToRgba({
@@ -715,6 +1100,7 @@ class WatermarkService {
       gnss: gnss,
       env: env,
       photoNumber: photoNumber,
+      isCapture: true,
     );
 
     final hasContent = showBrand ||
@@ -813,22 +1199,20 @@ class WatermarkService {
       ));
     }
 
-    // 1. Top badge row (Brand + optional Project pill)
-    final includeProjectInBadge = styleIndex != 1 && showProject;
-    if (showBrand || includeProjectInBadge) {
+    // 1. Top badge row (Brand logo & name only; project renders below inspector without background)
+    if (showBrand) {
       final rawLogoPercent = settings.logoSizePercent;
       final logoScale =
           (rawLogoPercent.isFinite ? rawLogoPercent : 100.0).clamp(40.0, 300.0) /
               100.0;
       final rawIconSize = 18.0 * s * logoScale;
       final iconGap = cleanBrand.isNotEmpty ? 6.0 * s : 0.0;
-      final maxIconSize = (showBrand && cleanBrand.isNotEmpty)
+      final maxIconSize = cleanBrand.isNotEmpty
           ? math.max(12.0 * s, textColumnMaxW - iconGap - 24.0 * fs)
           : textColumnMaxW;
       final iconSize = math.min(rawIconSize, maxIconSize);
-      final gapBetween = 6.0 * s;
 
-      final brandTp = (showBrand && cleanBrand.isNotEmpty)
+      final brandTp = cleanBrand.isNotEmpty
           ? makePainter(
               TextSpan(
                 text: cleanBrand,
@@ -850,153 +1234,57 @@ class WatermarkService {
             )
           : null;
 
-      final pillPadX = 8.0 * s;
-      final pillPadY = 3.0 * s;
-      final projTp = includeProjectInBadge
-          ? makePainter(
-              TextSpan(
-                text: cleanProject,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 10.5 * fs,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.2 * fs,
-                ),
-              ),
-              maxW: math.max(40.0, textColumnMaxW - pillPadX * 2),
-              maxLines: 1,
-              ellipsis: '…',
-            )
-          : null;
-
-      final pillW = projTp != null ? projTp.width + pillPadX * 2 : 0.0;
-      final pillH = projTp != null ? projTp.height + pillPadY * 2 : 0.0;
-      final brandW = showBrand
-          ? (logoImage != null ? iconSize + iconGap : 0.0) +
-              (brandTp?.width ?? 0.0)
-          : 0.0;
-      final brandH = showBrand
-          ? (logoImage != null
-              ? math.max(iconSize, brandTp?.height ?? 0.0)
-              : (brandTp?.height ?? 0.0))
-          : 0.0;
-
-      final both = showBrand && projTp != null;
-      final singleLine = !both ||
-          (brandW + (both ? gapBetween : 0.0) + pillW) <= textColumnMaxW;
-      final blockW = singleLine
-          ? brandW + (both ? gapBetween : 0.0) + pillW
-          : math.max(brandW, pillW);
-      final blockH = singleLine
-          ? math.max(brandH, pillH)
-          : brandH + (both ? 4.0 * s : 0.0) + pillH;
-      final projectFirst = styleIndex == 3;
+      final brandW = (logoImage != null ? iconSize + iconGap : 0.0) +
+          (brandTp?.width ?? 0.0);
+      final brandH = logoImage != null
+          ? math.max(iconSize, brandTp?.height ?? 0.0)
+          : (brandTp?.height ?? 0.0);
 
       colBlocks.add((
-        height: blockH,
-        width: blockW,
+        height: brandH,
+        width: brandW,
         bottomGap: 4.0 * s,
         paint: (Canvas canvas, double x, double y, double colW) {
-          void paintBrand(double bx, double by) {
-            if (!showBrand) return;
-            if (logoImage != null) {
-              final imgW = logoImage.width.toDouble();
-              final imgH = logoImage.height.toDouble();
-              final fitScale = math.min(iconSize / imgW, iconSize / imgH);
-              final drawW = imgW * fitScale;
-              final drawH = imgH * fitScale;
-              final boxRect = Rect.fromLTWH(
-                bx,
-                by + (brandH - iconSize) / 2.0,
-                iconSize,
-                iconSize,
-              );
-              final dst = Rect.fromLTWH(
-                bx + (iconSize - drawW) / 2.0,
-                by + (brandH - drawH) / 2.0,
-                drawW,
-                drawH,
-              );
-              canvas.save();
-              canvas.clipRRect(
-                RRect.fromRectAndRadius(boxRect, Radius.circular(4.0 * s)),
-              );
-              canvas.drawImageRect(
-                logoImage,
-                Rect.fromLTWH(0, 0, imgW, imgH),
-                dst,
-                Paint()
-                  ..filterQuality = FilterQuality.high
-                  ..isAntiAlias = true,
-              );
-              canvas.restore();
-              if (brandTp != null) {
-                brandTp.paint(
-                  canvas,
-                  Offset(bx + iconSize + iconGap, by + (brandH - brandTp.height) / 2.0),
-                );
-              }
-            } else if (brandTp != null) {
-              brandTp.paint(canvas, Offset(bx, by + (brandH - brandTp.height) / 2.0));
-            }
-          }
-
-          void paintPill(double px, double py) {
-            if (projTp == null) return;
-            final rrect = RRect.fromRectAndRadius(
-              Rect.fromLTWH(px, py, pillW, pillH),
-              Radius.circular(6.0 * s),
+          final bx = isRightAligned ? (x + colW - brandW) : x;
+          if (logoImage != null) {
+            final imgW = logoImage.width.toDouble();
+            final imgH = logoImage.height.toDouble();
+            final fitScale = math.min(iconSize / imgW, iconSize / imgH);
+            final drawW = imgW * fitScale;
+            final drawH = imgH * fitScale;
+            final boxRect = Rect.fromLTWH(
+              bx,
+              y + (brandH - iconSize) / 2.0,
+              iconSize,
+              iconSize,
             );
-            canvas.drawRRect(
-              rrect,
-              Paint()..color = const Color(0xB30F172A),
+            final dst = Rect.fromLTWH(
+              bx + (iconSize - drawW) / 2.0,
+              y + (brandH - drawH) / 2.0,
+              drawW,
+              drawH,
             );
-            canvas.drawRRect(
-              rrect,
+            canvas.save();
+            canvas.clipRRect(
+              RRect.fromRectAndRadius(boxRect, Radius.circular(4.0 * s)),
+            );
+            canvas.drawImageRect(
+              logoImage,
+              Rect.fromLTWH(0, 0, imgW, imgH),
+              dst,
               Paint()
-                ..color = Colors.white.withValues(alpha: 0.24)
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = 0.8 * s,
+                ..filterQuality = FilterQuality.high
+                ..isAntiAlias = true,
             );
-            projTp.paint(canvas, Offset(px + pillPadX, py + pillPadY));
-          }
-
-          final startX = isRightAligned ? (x + colW - blockW) : x;
-          if (singleLine) {
-            double curX = startX;
-            if (projectFirst) {
-              if (projTp != null) {
-                paintPill(curX, y + (blockH - pillH) / 2.0);
-                curX += pillW + gapBetween;
-              }
-              paintBrand(curX, y + (blockH - brandH) / 2.0);
-            } else {
-              if (showBrand) {
-                paintBrand(curX, y + (blockH - brandH) / 2.0);
-                curX += brandW + gapBetween;
-              }
-              paintPill(curX, y + (blockH - pillH) / 2.0);
+            canvas.restore();
+            if (brandTp != null) {
+              brandTp.paint(
+                canvas,
+                Offset(bx + iconSize + iconGap, y + (brandH - brandTp.height) / 2.0),
+              );
             }
-          } else {
-            double curY = y;
-            void drawStackedBrand() {
-              if (!showBrand) return;
-              paintBrand(isRightAligned ? (x + colW - brandW) : x, curY);
-              curY += brandH + 4.0 * s;
-            }
-
-            void drawStackedPill() {
-              paintPill(isRightAligned ? (x + colW - pillW) : x, curY);
-              curY += pillH + 4.0 * s;
-            }
-
-            if (projectFirst) {
-              drawStackedPill();
-              drawStackedBrand();
-            } else {
-              drawStackedBrand();
-              drawStackedPill();
-            }
+          } else if (brandTp != null) {
+            brandTp.paint(canvas, Offset(bx, y + (brandH - brandTp.height) / 2.0));
           }
         },
       ));
@@ -1241,47 +1529,50 @@ class WatermarkService {
       addTelemetry();
     }
 
-    // 4. Project / Inspector / Note / Hash
-    if (styleIndex == 1 && (showProject || showInspector)) {
+    // 4. Inspector / Project (below inspector, backgroundless) / Note / Hash
+    final metaFontSize =
+        (styleIndex == 1 ? 10.5 : (styleIndex == 3 ? 11.0 : 10.8)) * fs;
+    final metaStyle = TextStyle(
+      color: const Color(0xFFF8FAFC),
+      fontSize: metaFontSize,
+      fontFamily: styleIndex == 2 ? 'monospace' : null,
+      fontWeight: FontWeight.w600,
+      shadows: shadows,
+    );
+
+    final String? inspectorLabel;
+    if (!showInspector) {
+      inspectorLabel = null;
+    } else if (styleIndex == 1) {
+      inspectorLabel = cleanInspector;
+    } else if (styleIndex == 3) {
+      inspectorLabel =
+          settings.showDateTime ? null : 'Kiểm định: $cleanInspector';
+    } else {
+      inspectorLabel =
+          styleIndex == 2 ? 'NV: $cleanInspector' : 'Người chụp: $cleanInspector';
+    }
+
+    final String? projectLabel = !showProject
+        ? null
+        : (styleIndex == 1 ? cleanProject : 'Dự án: $cleanProject');
+
+    if (inspectorLabel != null) {
       addTextBlock(
-        [
-          if (showProject) cleanProject,
-          if (showInspector) cleanInspector,
-        ].join(' · '),
-        TextStyle(
-          color: const Color(0xFFF8FAFC),
-          fontSize: 10.5 * fs,
-          fontWeight: FontWeight.w600,
-          shadows: shadows,
-        ),
+        inspectorLabel,
+        metaStyle,
         maxLines: 1,
         ellipsis: '…',
-        bottomGap: 2.0 * s,
+        bottomGap: (styleIndex == 1 && showProject ? 2.0 : 2.5) * s,
       );
-    } else if (styleIndex != 3 && showInspector) {
+    }
+    if (projectLabel != null) {
       addTextBlock(
-        styleIndex == 2 ? 'NV: $cleanInspector' : 'Người chụp: $cleanInspector',
-        TextStyle(
-          color: const Color(0xFFF8FAFC),
-          fontSize: 10.8 * fs,
-          fontFamily: styleIndex == 2 ? 'monospace' : null,
-          fontWeight: FontWeight.w600,
-          shadows: shadows,
-        ),
+        projectLabel,
+        metaStyle,
         maxLines: 1,
         ellipsis: '…',
-      );
-    } else if (styleIndex == 3 && !settings.showDateTime && showInspector) {
-      addTextBlock(
-        'Kiểm định: $cleanInspector',
-        TextStyle(
-          color: const Color(0xFFF8FAFC),
-          fontSize: 11.0 * fs,
-          fontWeight: FontWeight.w600,
-          shadows: shadows,
-        ),
-        maxLines: 1,
-        ellipsis: '…',
+        bottomGap: 2.5 * s,
       );
     }
 

@@ -16,15 +16,18 @@ import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/gallery_screen.dart';
 import 'package:fulook/screens/offline_hub_screen.dart';
+import 'package:fulook/screens/scan_review_screen.dart';
 import 'package:fulook/screens/settings_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/scan_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/camera/camera_painters.dart';
 import 'package:fulook/widgets/fulook_watermark_widget.dart';
 
-enum CameraMode { photo, video, compare }
+enum CameraMode { photo, video, compare, scan }
 
 class _VideoSnapshot {
   final Position? position;
@@ -48,9 +51,60 @@ class _VideoSnapshot {
   });
 }
 
+class _FlyingThumbFlight {
+  final int id;
+  final String? imagePath;
+  final Uint8List? memoryBytes;
+  final bool isDemo;
+  final Rect startRect;
+  final Rect endRect;
+  final AnimationController controller;
+
+  const _FlyingThumbFlight({
+    required this.id,
+    required this.startRect,
+    required this.endRect,
+    required this.controller,
+    this.imagePath,
+    this.memoryBytes,
+    this.isDemo = false,
+  });
+}
+
+@visibleForTesting
+class CameraScreenDebugBridge {
+  final VoidCallback enableDemoMode;
+  final void Function({String? path, bool isVideo}) simulateSavedCapture;
+  final void Function(int count) setSessionUnseenForTest;
+  final int Function() getSessionUnseenCount;
+  final FlashMode Function() getFlashMode;
+  final bool Function() getSelfieFillLight;
+  final bool Function() getHasCustomTapFocusPoint;
+  final bool Function() getIsAeAfLocked;
+  final List<ResolutionPreset> Function() getPhotoResolutionFallbacks;
+  final int Function() getFlyingThumbCount;
+  final void Function(ScanQuad quad) setLiveScanQuadForTest;
+
+  const CameraScreenDebugBridge({
+    required this.enableDemoMode,
+    required this.simulateSavedCapture,
+    required this.setSessionUnseenForTest,
+    required this.getSessionUnseenCount,
+    required this.getFlashMode,
+    required this.getSelfieFillLight,
+    required this.getHasCustomTapFocusPoint,
+    required this.getIsAeAfLocked,
+    required this.getPhotoResolutionFallbacks,
+    required this.getFlyingThumbCount,
+    required this.setLiveScanQuadForTest,
+  });
+}
+
 /// Minimalist, flagship field-camera screen for FULOOK.
 class CameraScreen extends StatefulWidget {
-  const CameraScreen({super.key});
+  final void Function(CameraScreenDebugBridge bridge)? debugBridgeCallback;
+
+  const CameraScreen({super.key, this.debugBridgeCallback});
 
   @override
   State<CameraScreen> createState() => _CameraScreenState();
@@ -90,9 +144,14 @@ class _CameraScreenState extends State<CameraScreen>
       _ultrawideBackCameraIndex != null &&
       _selectedCameraIndex == _ultrawideBackCameraIndex;
   VideoQualityPreset? _activeVideoQuality;
+  ResolutionPreset? _activeAppliedPreset;
+  Map<String, bool> _flashCapabilities = const {};
   bool _isCameraInitialized = false;
+  bool _isInitialColdBoot = true;
+  bool _isSoftReinitializing = false;
   bool _isCameraBusy = false;
   bool _isInitializingCamera = false;
+  bool _isSwitchingLens = false;
   bool _isFindingCameras = false;
   bool _isRequestingMicPermission = false;
   bool _pendingAudioEnableAfterInit = false;
@@ -133,16 +192,21 @@ class _CameraScreenState extends State<CameraScreen>
   _VideoSnapshot? _videoStart;
 
   FlashMode _currentFlashMode = FlashMode.off;
-  bool get _hasFlash =>
-      _isDemoMode ||
-      _cameras.isEmpty ||
-      _selectedCameraIndex >= _cameras.length ||
-      _cameras[_selectedCameraIndex].lensDirection == CameraLensDirection.back;
+  bool get _hasFlash {
+    if (_isDemoMode || _cameras.isEmpty || _selectedCameraIndex >= _cameras.length) {
+      return _isDemoMode || _cameras.isEmpty || _selectedCameraIndex >= _cameras.length;
+    }
+    final desc = _cameras[_selectedCameraIndex];
+    final hwCap = _flashCapabilities[desc.name];
+    if (hwCap != null) return hwCap;
+    return desc.lensDirection == CameraLensDirection.back;
+  }
 
   Offset? _focusPoint;
   bool _showFocusEvOverlay = false;
   bool _isDraggingEv = false;
   bool _isAeAfLocked = false;
+  bool _hasCustomTapFocusPoint = false;
   double _evValue = 0.0;
   double _minExposureOffset = -1.5;
   double _maxExposureOffset = 1.5;
@@ -159,6 +223,35 @@ class _CameraScreenState extends State<CameraScreen>
   bool _selfieFillLight = false;
   int _captureSeq = 0;
   int _latestSavedSeq = 0;
+  final List<Uint8List> _pendingScanPages = <Uint8List>[];
+  ScanEnhanceMode _scanEnhanceMode = ScanEnhanceMode.colorEnhanced;
+  Uint8List? _lastScanRawBytes;
+  Uint8List? _lastScanCleanBytes;
+  Uint8List? _lastScanProcessedBytes;
+  ScanQuad? _lastScanQuad;
+  File? _lastScanSavedFile;
+  ScanEnhanceMode _lastScanEnhanceMode = ScanEnhanceMode.colorEnhanced;
+  bool _showScanSavedToast = false;
+  Timer? _scanSavedToastTimer;
+  bool _isScanStreamActive = false;
+  bool _isDetectingScanQuad = false;
+  Future<void>? _scanStreamOp;
+  DateTime _lastScanDetectAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _scanMissStreak = 0;
+  ScanQuad? _liveScanQuad;
+  ScanQuad? _liveScanSensorQuad;
+  ScanQuad? _scanAnimFromQuad;
+  ScanQuad? _scanAnimTargetQuad;
+  Size? _lastViewfinderSize;
+  bool _lastViewfinderLandscape = false;
+  late final AnimationController _scanQuadAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 200),
+  );
+  late final AnimationController _scanDetectFadeAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  );
 
   late final AnimationController _focusAnim = AnimationController(
     vsync: this,
@@ -232,6 +325,8 @@ class _CameraScreenState extends State<CameraScreen>
     vsync: this,
     duration: const Duration(milliseconds: 240),
   );
+  late final AnimationController _zoomFlingAnim =
+      AnimationController.unbounded(vsync: this);
   late final AnimationController _modeSwitchAnim = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 220),
@@ -265,7 +360,12 @@ class _CameraScreenState extends State<CameraScreen>
   String? _latestThumbnailPath;
   String? _latestPhotoOnlyPath;
   bool _hasValidThumbnail = false;
-  int _mediaCount = 0;
+  int _sessionUnseenCaptures = 0;
+
+  final GlobalKey _stageStackKey = GlobalKey();
+  final GlobalKey _galleryThumbKey = GlobalKey();
+  final List<_FlyingThumbFlight> _flyingThumbs = [];
+  int _nextFlightId = 0;
 
   final ValueNotifier<DateTime> _timestampNotifier =
       ValueNotifier<DateTime>(DateTime.now());
@@ -274,9 +374,20 @@ class _CameraScreenState extends State<CameraScreen>
   final ValueNotifier<double?> _compassHeadingNotifier =
       ValueNotifier<double?>(null);
   GnssSnapshot _currentGnss = const GnssSnapshot();
-  LevelReading _levelReading = const LevelReading();
+  final ValueNotifier<LevelReading> _levelReadingNotifier =
+      ValueNotifier<LevelReading>(const LevelReading());
   EnvironmentData _currentEnv = const EnvironmentData();
   bool _wasHorizonLevel = false;
+  bool _wasSensorDataEnabled = false;
+  final ValueNotifier<DeviceSecurityCheckResult> _securityNotifier =
+      ValueNotifier<DeviceSecurityCheckResult>(
+    LocationService.instance.currentDeviceSecurity,
+  );
+  final ValueNotifier<bool> _securityCheckingNotifier =
+      ValueNotifier<bool>(false);
+  bool _isSecurityDialogOpen = false;
+  BuildContext? _securityDialogContext;
+  bool _isSecurityCheckPending = false;
 
   double _currentZoomLevel = 1.0;
   double _minZoomLevel = 1.0;
@@ -464,8 +575,12 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _showMicroToast(String message) {
     _toastTimer?.cancel();
+    _scanSavedToastTimer?.cancel();
     if (!mounted) return;
-    setState(() => _microToastMessage = message);
+    setState(() {
+      _showScanSavedToast = false;
+      _microToastMessage = message;
+    });
     _toastAnim.forward(from: 0.0);
     _toastTimer = Timer(const Duration(milliseconds: 1400), () {
       if (!mounted) return;
@@ -477,11 +592,37 @@ class _CameraScreenState extends State<CameraScreen>
     });
   }
 
+  void _showScanSavedPill() {
+    _scanSavedToastTimer?.cancel();
+    _toastTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _microToastMessage = null;
+      _showScanSavedToast = true;
+    });
+    _scanSavedToastTimer = Timer(const Duration(milliseconds: 4500), () {
+      if (mounted) {
+        setState(() => _showScanSavedToast = false);
+      }
+    });
+  }
+
+  void _dismissScanSavedToast() {
+    _scanSavedToastTimer?.cancel();
+    if (_showScanSavedToast && mounted) {
+      setState(() => _showScanSavedToast = false);
+    } else {
+      _showScanSavedToast = false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _zoomGlideAnim.addListener(_onZoomGlideTick);
     _zoomGlideAnim.addStatusListener(_onZoomGlideStatus);
+    _zoomFlingAnim.addListener(_onZoomFlingTick);
+    _zoomFlingAnim.addStatusListener(_onZoomFlingStatus);
     WidgetsBinding.instance.addObserver(this);
     _lockPortrait();
     if (_isAndroid) {
@@ -513,8 +654,61 @@ class _CameraScreenState extends State<CameraScreen>
     _initServices();
     _initCameras();
     _loadMediaSummary();
+    if (widget.debugBridgeCallback != null) {
+      widget.debugBridgeCallback!(
+        CameraScreenDebugBridge(
+          enableDemoMode: () {
+            if (!mounted) return;
+            setState(() {
+              _isDemoMode = true;
+              _isInitialColdBoot = false;
+              _cameraErrorMessage = null;
+            });
+          },
+          simulateSavedCapture: ({String? path, bool isVideo = false}) {
+            if (!mounted) return;
+            setState(() {
+              if (path != null && path.isNotEmpty) {
+                _latestThumbnailPath = path;
+                if (!isVideo) _latestPhotoOnlyPath = path;
+                _hasValidThumbnail = true;
+              }
+              _sessionUnseenCaptures += 1;
+            });
+            _launchFlyToGalleryAnimation(
+              imagePath: isVideo ? null : path,
+              isDemo: path == null,
+            );
+          },
+          setSessionUnseenForTest: (count) {
+            if (!mounted) return;
+            setState(() => _sessionUnseenCaptures = count);
+          },
+          getSessionUnseenCount: () => _sessionUnseenCaptures,
+          getFlashMode: () => _currentFlashMode,
+          getSelfieFillLight: () => _selfieFillLight,
+          getHasCustomTapFocusPoint: () => _hasCustomTapFocusPoint,
+          getIsAeAfLocked: () => _isAeAfLocked,
+          getPhotoResolutionFallbacks: _photoResolutionFallbacks,
+          getFlyingThumbCount: () => _flyingThumbs.length,
+          setLiveScanQuadForTest: (quad) {
+            if (!mounted) return;
+            if (quad.autoDetected) {
+              _liveScanSensorQuad = quad;
+              _applyDetectedScanQuad(quad);
+            } else {
+              _scanMissStreak = 2;
+              _applyScanDetectionMiss();
+            }
+          },
+        ),
+      );
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_syncVolumeShutter());
+      if (mounted) {
+        unawaited(_syncVolumeShutter());
+        unawaited(_verifyAndEnforceDeviceSecurity());
+      }
     });
   }
 
@@ -558,14 +752,18 @@ class _CameraScreenState extends State<CameraScreen>
     if (_countdownRemaining > 0) _cancelCountdown();
     _stopIntervalometer(silent: true);
     LocationService.instance.stopLevelMonitoring();
+    _wasSensorDataEnabled = false;
     LocationService.instance.stopEnvironmentMonitoring();
     unawaited(_syncVolumeShutter(forceEnabled: false));
+    unawaited(_stopScanImageStream());
   }
 
   void _resumeCameraSensorsForRoute() {
     _isRoutePaused = false;
     _syncHardwareSensors();
     unawaited(_syncVolumeShutter());
+    unawaited(_verifyAndEnforceDeviceSecurity());
+    _syncScanImageStream();
   }
 
   void _initServices() {
@@ -574,19 +772,38 @@ class _CameraScreenState extends State<CameraScreen>
     _currentAddress = loc.currentAddress;
     _compassHeadingNotifier.value = loc.compassHeading;
     _currentGnss = loc.currentGnss;
-    _levelReading = loc.currentLevel;
+    _levelReadingNotifier.value = loc.currentLevel;
     _currentEnv = loc.currentEnvironment;
 
     _subs.addAll([
-      loc.positionStream
-          .listen((p) => mounted ? setState(() => _currentPosition = p) : null),
-      loc.addressStream
-          .listen((a) => mounted ? setState(() => _currentAddress = a) : null),
+      loc.positionStream.listen((p) {
+        if (!mounted) return;
+        final prev = _currentPosition;
+        if (prev != null &&
+            prev.latitude == p.latitude &&
+            prev.longitude == p.longitude &&
+            prev.accuracy == p.accuracy &&
+            prev.altitude == p.altitude) {
+          return;
+        }
+        setState(() => _currentPosition = p);
+      }),
+      loc.addressStream.listen((a) {
+        if (!mounted || a == _currentAddress) return;
+        setState(() => _currentAddress = a);
+      }),
       loc.headingStream.listen((h) {
         if (mounted) _compassHeadingNotifier.value = h;
       }),
-      loc.gnssStream
-          .listen((g) => mounted ? setState(() => _currentGnss = g) : null),
+      loc.gnssStream.listen((g) {
+        if (!mounted) return;
+        if (g.usedCount == _currentGnss.usedCount &&
+            g.totalCount == _currentGnss.totalCount &&
+            g.avgCn0DbHz == _currentGnss.avgCn0DbHz) {
+          return;
+        }
+        setState(() => _currentGnss = g);
+      }),
       loc.levelStream.listen((r) {
         if (!mounted) return;
         if (r.isLevel &&
@@ -597,11 +814,20 @@ class _CameraScreenState extends State<CameraScreen>
         } else if (r.rollDegrees.abs() > 2.8) {
           _wasHorizonLevel = false;
         }
-        setState(() => _levelReading = r);
+        _levelReadingNotifier.value = r;
       }),
-      loc.environmentStream
-          .listen((e) => mounted ? setState(() => _currentEnv = e) : null),
+      loc.environmentStream.listen((e) {
+        if (!mounted) return;
+        if (e.pressureHpa == _currentEnv.pressureHpa &&
+            e.temperatureC == _currentEnv.temperatureC) {
+          return;
+        }
+        setState(() => _currentEnv = e);
+      }),
       loc.anchorStream.listen((_) => mounted ? setState(() {}) : null),
+      loc.deviceSecurityStream.listen((res) {
+        if (mounted) _applyDeviceSecurityResult(res);
+      }),
     ]);
 
     _syncHardwareSensors();
@@ -618,9 +844,17 @@ class _CameraScreenState extends State<CameraScreen>
     loc.startCompass();
     loc.startGnssMonitoring();
     s.showLevel ? loc.startLevelMonitoring() : loc.stopLevelMonitoring();
-    s.showSensorData
-        ? loc.startEnvironmentMonitoring()
-        : loc.stopEnvironmentMonitoring();
+    if (s.showSensorData) {
+      final justEnabled = !_wasSensorDataEnabled;
+      _wasSensorDataEnabled = true;
+      loc.startEnvironmentMonitoring(force: justEnabled);
+      if (justEnabled || !loc.currentEnvironment.hasData) {
+        unawaited(loc.refreshEnvironmentNow(forceWeather: justEnabled));
+      }
+    } else {
+      _wasSensorDataEnabled = false;
+      loc.stopEnvironmentMonitoring();
+    }
   }
 
   void _onSettingsChanged() {
@@ -649,14 +883,18 @@ class _CameraScreenState extends State<CameraScreen>
 
     final nextQuality = SettingsController.instance
         .clampVideoQuality(SettingsController.instance.settings.videoQuality);
-    if (_activeVideoQuality != null &&
+    if (_cameraMode == CameraMode.video &&
+        _activeVideoQuality != null &&
         nextQuality != _activeVideoQuality &&
         !_isRecordingVideo &&
         !_isDemoMode &&
         !_isAppPaused &&
         !_isInitializingCamera &&
         _cameras.isNotEmpty) {
-      unawaited(_setupCameraController(_cameras[_selectedCameraIndex]));
+      unawaited(_setupCameraController(
+        _cameras[_selectedCameraIndex],
+        softReinit: true,
+      ));
     }
     setState(() {});
   }
@@ -688,7 +926,6 @@ class _CameraScreenState extends State<CameraScreen>
               : await File(_ghostPhotoPath!).exists());
       if (mounted) {
         setState(() {
-          _mediaCount = files.length;
           _latestThumbnailPath = validThumb ? latestAny : null;
           _hasValidThumbnail = validThumb;
           _latestPhotoOnlyPath = validPhoto ? latestPhoto : null;
@@ -718,8 +955,14 @@ class _CameraScreenState extends State<CameraScreen>
         return;
       }
       _cameras = cameras;
-      await _detectBackCameraLenses(cameras);
-      await SettingsController.instance.probeHardwareVideoCapabilitiesIfNeeded();
+      await Future.wait([
+        _detectBackCameraLenses(cameras),
+        SettingsController.instance.probeHardwareVideoCapabilitiesIfNeeded(),
+        SettingsController.instance
+            .getHardwareFlashCapabilities()
+            .then((caps) => _flashCapabilities = caps)
+            .catchError((_) => <String, bool>{}),
+      ]);
       if (!mounted || _isAppPaused) return;
       final backIdx = _mainBackCameraIndex ??
           cameras.indexWhere((c) => c.lensDirection == CameraLensDirection.back);
@@ -792,6 +1035,15 @@ class _CameraScreenState extends State<CameraScreen>
     } catch (_) {}
   }
 
+  List<ResolutionPreset> _photoResolutionFallbacks() {
+    return const [
+      ResolutionPreset.max,
+      ResolutionPreset.ultraHigh,
+      ResolutionPreset.veryHigh,
+      ResolutionPreset.high,
+    ];
+  }
+
   List<ResolutionPreset> _resolutionFallbacks(VideoQualityPreset q) {
     return switch (q) {
       VideoQualityPreset.uhd4k => const [
@@ -815,17 +1067,22 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _setupCameraController(
     CameraDescription desc, {
     bool? forceEnableAudio,
+    bool isLensSwitch = false,
+    bool softReinit = false,
   }) async {
     if (_isInitializingCamera || _isAppPaused) return;
     _isInitializingCamera = true;
+    _isSwitchingLens = isLensSwitch;
     _pendingZoomTarget = null;
     _isSettingZoom = false;
     _pendingExposureOffset = null;
     _isApplyingExposure = false;
     _lastLockedCaptureOrientation = null;
     _isAeAfLocked = false;
+    _hasCustomTapFocusPoint = false;
 
     await SettingsController.instance.setActiveCameraId(desc.name);
+    final isVideoMode = _cameraMode == CameraMode.video;
     final targetQuality = SettingsController.instance
         .clampVideoQuality(SettingsController.instance.settings.videoQuality);
     _activeVideoQuality = targetQuality;
@@ -833,6 +1090,8 @@ class _CameraScreenState extends State<CameraScreen>
     try {
       final prev = _controller;
       _controller = null;
+      final useSoft = softReinit || isLensSwitch || !_isInitialColdBoot || prev != null;
+      _isSoftReinitializing = useSoft;
       if (mounted) {
         setState(() {
           _isCameraInitialized = false;
@@ -840,6 +1099,10 @@ class _CameraScreenState extends State<CameraScreen>
         });
       }
       prev?.removeListener(_onCameraControllerChanged);
+      await _stopScanImageStream(controllerOverride: prev);
+      if (prev != null && _currentFlashMode == FlashMode.torch) {
+        await _quietly(() => prev.setFlashMode(FlashMode.off));
+      }
       await prev?.dispose();
       if (!mounted || _isAppPaused) return;
 
@@ -853,7 +1116,9 @@ class _CameraScreenState extends State<CameraScreen>
       CameraController? initialized;
       ResolutionPreset? appliedPreset;
       Object? lastErr;
-      final presets = _resolutionFallbacks(targetQuality);
+      final presets = isVideoMode
+          ? _resolutionFallbacks(targetQuality)
+          : _photoResolutionFallbacks();
       for (final preset in presets) {
         final candidate =
             CameraController(desc, preset, enableAudio: enableAudio);
@@ -887,32 +1152,35 @@ class _CameraScreenState extends State<CameraScreen>
       if (initialized == null) {
         throw lastErr ?? StateError('Camera initialization failed');
       }
+      _activeAppliedPreset = appliedPreset;
 
-      // Enforce actual hardware resolution ceiling if preset fell back or if
-      // Web stream reported a lower native camera resolution than requested.
-      final Size? pvSize = initialized.value.previewSize;
-      int? ceilingShortPx;
-      if (appliedPreset != null && appliedPreset != presets.first) {
-        ceilingShortPx = switch (appliedPreset) {
-          ResolutionPreset.veryHigh => 1080,
-          _ => 720,
-        };
-      } else if (kIsWeb && pvSize != null) {
-        ceilingShortPx = math.min(pvSize.width, pvSize.height).round();
-      }
-      if (ceilingShortPx != null && ceilingShortPx > 0) {
-        final clamped = await SettingsController.instance
-            .recordObservedVideoCeiling(
-          cameraId: desc.name,
-          attemptedQuality: targetQuality,
-          actualShortPx: ceilingShortPx,
-        );
-        if (clamped != null && clamped != targetQuality) {
-          _activeVideoQuality = clamped;
-          if (mounted) {
-            _showMicroToast(
-              'Camera chỉ hỗ trợ tối đa ${clamped.displayName}',
-            );
+      // Enforce actual hardware resolution ceiling only when probing in Video mode
+      // so high-res Photo preset fallbacks never falsely downgrade videoQuality.
+      if (isVideoMode) {
+        final Size? pvSize = initialized.value.previewSize;
+        int? ceilingShortPx;
+        if (appliedPreset != null && appliedPreset != presets.first) {
+          ceilingShortPx = switch (appliedPreset) {
+            ResolutionPreset.veryHigh => 1080,
+            _ => 720,
+          };
+        } else if (kIsWeb && pvSize != null) {
+          ceilingShortPx = math.min(pvSize.width, pvSize.height).round();
+        }
+        if (ceilingShortPx != null && ceilingShortPx > 0) {
+          final clamped = await SettingsController.instance
+              .recordObservedVideoCeiling(
+            cameraId: desc.name,
+            attemptedQuality: targetQuality,
+            actualShortPx: ceilingShortPx,
+          );
+          if (clamped != null && clamped != targetQuality) {
+            _activeVideoQuality = clamped;
+            if (mounted) {
+              _showMicroToast(
+                'Camera chỉ hỗ trợ tối đa ${clamped.displayName}',
+              );
+            }
           }
         }
       }
@@ -924,6 +1192,7 @@ class _CameraScreenState extends State<CameraScreen>
 
       initialized.addListener(_onCameraControllerChanged);
       await _quietly(() => initialized!.setFocusMode(FocusMode.auto));
+      await _quietly(() => initialized!.setFocusPoint(null));
       await _quietly(() => initialized!.setExposureMode(ExposureMode.auto));
 
       try {
@@ -942,9 +1211,14 @@ class _CameraScreenState extends State<CameraScreen>
       }
 
       final isBack = desc.lensDirection == CameraLensDirection.back;
-      await _quietly(() => initialized!.setFlashMode(
-            isBack ? _currentFlashMode : FlashMode.off,
-          ));
+      final hwFlash = _flashCapabilities[desc.name] ?? isBack;
+      final targetFlash = hwFlash ? _currentFlashMode : FlashMode.off;
+      try {
+        await initialized.setFlashMode(targetFlash);
+      } catch (_) {
+        _currentFlashMode = FlashMode.off;
+        await _quietly(() => initialized!.setFlashMode(FlashMode.off));
+      }
 
       try {
         final minZ = await initialized.getMinZoomLevel();
@@ -979,20 +1253,27 @@ class _CameraScreenState extends State<CameraScreen>
       setState(() {
         _controller = initialized;
         _isCameraInitialized = true;
+        _isInitialColdBoot = false;
+        _isSoftReinitializing = false;
         _isCameraBusy = false;
         _cameraErrorMessage = null;
       });
+      _syncScanImageStream();
     } catch (e) {
       if (mounted) {
         setState(() {
           _controller = null;
           _isCameraInitialized = false;
+          _isInitialColdBoot = false;
+          _isSoftReinitializing = false;
           _isCameraBusy = false;
           _cameraErrorMessage = 'Không thể khởi tạo máy ảnh: $e';
         });
       }
     } finally {
       _isInitializingCamera = false;
+      _isSwitchingLens = false;
+      _isSoftReinitializing = false;
       _isCameraBusy = false;
       if (mounted &&
           !_isAppPaused &&
@@ -1007,11 +1288,13 @@ class _CameraScreenState extends State<CameraScreen>
             !_controller!.enableAudio;
         _pendingAudioEnableAfterInit = false;
         if (needsAudioReinit ||
-            (_activeVideoQuality != null &&
+            (_cameraMode == CameraMode.video &&
+                _activeVideoQuality != null &&
                 desiredQuality != _activeVideoQuality)) {
           unawaited(_setupCameraController(
             _cameras[_selectedCameraIndex],
             forceEnableAudio: needsAudioReinit ? true : null,
+            softReinit: true,
           ));
         }
       } else {
@@ -1057,6 +1340,7 @@ class _CameraScreenState extends State<CameraScreen>
     if (_isIntervalRunning) _stopIntervalometer(silent: true);
     if (_isRecordingVideo) await _quietly(_stopVideoRecording);
     LocationService.instance.stopLevelMonitoring();
+    _wasSensorDataEnabled = false;
     LocationService.instance.stopEnvironmentMonitoring();
     if (!_isRoutePaused) {
       LocationService.instance.stopCompass();
@@ -1065,6 +1349,7 @@ class _CameraScreenState extends State<CameraScreen>
 
     final prev = _controller;
     _controller = null;
+    await _stopScanImageStream(controllerOverride: prev);
     if (mounted) {
       setState(() => _isCameraInitialized = false);
     } else {
@@ -1086,6 +1371,7 @@ class _CameraScreenState extends State<CameraScreen>
     _syncHardwareSensors();
     unawaited(_syncVolumeShutter());
     LocationService.instance.checkAndRequestPermission();
+    unawaited(_verifyAndEnforceDeviceSecurity());
 
     if (!_isCameraInitialized || _controller == null) {
       if (_isInitializingCamera || _isFindingCameras || _isDemoMode) return;
@@ -1120,15 +1406,23 @@ class _CameraScreenState extends State<CameraScreen>
       _countdownTimer,
       _intervalTimer,
       _toastTimer,
+      _scanSavedToastTimer,
     ]) {
       t?.cancel();
     }
     LocationService.instance.stopLevelMonitoring();
+    _wasSensorDataEnabled = false;
     LocationService.instance.stopEnvironmentMonitoring();
     LocationService.instance.stopCompass();
     LocationService.instance.stopGnssMonitoring();
     _zoomGlideAnim.removeListener(_onZoomGlideTick);
     _zoomGlideAnim.removeStatusListener(_onZoomGlideStatus);
+    _zoomFlingAnim.removeListener(_onZoomFlingTick);
+    _zoomFlingAnim.removeStatusListener(_onZoomFlingStatus);
+    for (final flight in _flyingThumbs) {
+      flight.controller.dispose();
+    }
+    _flyingThumbs.clear();
     _focusFadeOpacity.dispose();
     _toastOpacity.dispose();
     _aspectCurve.dispose();
@@ -1142,13 +1436,22 @@ class _CameraScreenState extends State<CameraScreen>
     _toastAnim.dispose();
     _aspectAnim.dispose();
     _zoomGlideAnim.dispose();
+    _zoomFlingAnim.dispose();
+    _scanQuadAnim.dispose();
+    _scanDetectFadeAnim.dispose();
     _modeSwitchAnim.dispose();
     _quickToolsDrawerAnim.dispose();
     _bottomQuickMenuAnim.dispose();
     _recordingSecondsNotifier.dispose();
     _timestampNotifier.dispose();
     _compassHeadingNotifier.dispose();
+    _levelReadingNotifier.dispose();
+    _securityNotifier.dispose();
+    _securityCheckingNotifier.dispose();
     _controller?.removeListener(_onCameraControllerChanged);
+    if (_controller?.value.isStreamingImages == true) {
+      unawaited(_quietly(() => _controller!.stopImageStream()));
+    }
     _controller?.dispose();
     SettingsController.instance.removeListener(_onSettingsChanged);
     super.dispose();
@@ -1254,20 +1557,25 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _toggleFlash() async {
-    if (_isRecordingVideo) {
+    if (_isRecordingVideo || _cameraMode == CameraMode.video) {
       await _toggleVideoTorch();
       return;
     }
     if (_isCapturing || _isBurstRunning) return;
     if (!_hasFlash) {
-      _showMicroToast('Camera trước không có Flash');
+      if (_isFrontCameraActive) {
+        _toggleSelfieFillLight();
+      } else {
+        _showMicroToast('Camera không có đèn Flash');
+      }
       return;
     }
     HapticFeedback.selectionClick();
     final (nextMode, label) = switch (_currentFlashMode) {
       FlashMode.off => (FlashMode.auto, 'Flash: Tự động'),
       FlashMode.auto => (FlashMode.always, 'Flash: Bật'),
-      _ => (FlashMode.off, 'Flash: Tắt'),
+      FlashMode.always => (FlashMode.torch, 'Flash: Đèn sáng'),
+      FlashMode.torch => (FlashMode.off, 'Flash: Tắt'),
     };
     if (_isDemoMode) {
       setState(() => _currentFlashMode = nextMode);
@@ -1282,27 +1590,71 @@ class _CameraScreenState extends State<CameraScreen>
         _showMicroToast(label);
       }
     } catch (e) {
-      debugPrint('Flash error: $e');
+      debugPrint('Flash error ($nextMode): $e');
+      // Try sensible fallback if device rejects a specific flash mode (e.g. auto/torch)
+      final fallbackMode = switch (nextMode) {
+        FlashMode.auto => FlashMode.always,
+        FlashMode.torch => FlashMode.off,
+        _ => FlashMode.off,
+      };
+      try {
+        await _controller!.setFlashMode(fallbackMode);
+        if (mounted) {
+          setState(() => _currentFlashMode = fallbackMode);
+          _showMicroToast(
+            fallbackMode == FlashMode.always ? 'Flash: Bật' : 'Flash: Tắt',
+          );
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() => _currentFlashMode = FlashMode.off);
+          _showMicroToast('Thiết bị không hỗ trợ chế độ Flash này');
+        }
+      }
     }
   }
 
   Future<void> _toggleVideoTorch() async {
     if (!_hasFlash) {
-      _showMicroToast('Camera trước không có Đèn');
+      if (_isFrontCameraActive) {
+        _toggleSelfieFillLight();
+      } else {
+        _showMicroToast('Camera trước không có Đèn');
+      }
       return;
     }
-    if (_controller == null || !_isCameraInitialized || _isDemoMode) return;
+    if (_isDemoMode) {
+      HapticFeedback.selectionClick();
+      final nextTorch = !_isVideoTorchOn;
+      setState(() {
+        _isVideoTorchOn = nextTorch;
+        _currentFlashMode = nextTorch ? FlashMode.torch : FlashMode.off;
+      });
+      _showMicroToast(nextTorch ? 'Đèn trợ sáng: Bật' : 'Đèn trợ sáng: Tắt');
+      return;
+    }
+    if (_controller == null || !_isCameraInitialized) return;
     HapticFeedback.selectionClick();
     final nextTorch = !_isVideoTorchOn;
+    final targetMode = nextTorch ? FlashMode.torch : FlashMode.off;
     try {
-      await _controller!
-          .setFlashMode(nextTorch ? FlashMode.torch : FlashMode.off);
+      await _controller!.setFlashMode(targetMode);
       if (mounted) {
-        setState(() => _isVideoTorchOn = nextTorch);
+        setState(() {
+          _isVideoTorchOn = nextTorch;
+          _currentFlashMode = targetMode;
+        });
         _showMicroToast(nextTorch ? 'Đèn trợ sáng: Bật' : 'Đèn trợ sáng: Tắt');
       }
     } catch (e) {
       debugPrint('Torch toggle error: $e');
+      if (mounted) {
+        setState(() {
+          _isVideoTorchOn = false;
+          _currentFlashMode = FlashMode.off;
+        });
+        _showMicroToast('Không thể bật đèn trợ sáng trên thiết bị này');
+      }
     }
   }
 
@@ -1479,28 +1831,16 @@ class _CameraScreenState extends State<CameraScreen>
     await _unlockOrientations();
     try {
       if (!mounted) return null;
-      return await Navigator.of(context).push<T>(
-        PageRouteBuilder<T>(
-          transitionDuration: const Duration(milliseconds: 260),
-          reverseTransitionDuration: const Duration(milliseconds: 220),
-          pageBuilder: (_, _, _) => page,
-          transitionsBuilder: (_, anim, _, child) {
-            final curved = CurvedAnimation(
-              parent: anim,
-              curve: Curves.easeOutCubic,
-              reverseCurve: Curves.easeInCubic,
-            );
-            return FadeTransition(
-              opacity: curved,
-              child: SlideTransition(
-                position: Tween<Offset>(begin: beginOffset, end: Offset.zero)
-                    .animate(curved),
-                child: child,
+      final route = beginOffset.dy.abs() >= beginOffset.dx.abs()
+          ? FulookTransitions.verticalSheetRoute<T>(page: page)
+          : FulookTransitions.slideFadeRoute<T>(
+              page: page,
+              beginOffset: Offset(
+                beginOffset.dx.sign * 0.10,
+                0.0,
               ),
             );
-          },
-        ),
-      );
+      return await Navigator.of(context).push<T>(route);
     } finally {
       _isPushingRoute = false;
       if (mounted) {
@@ -1518,6 +1858,7 @@ class _CameraScreenState extends State<CameraScreen>
           previewPhotoFile:
               _latestPhotoOnlyPath != null ? File(_latestPhotoOnlyPath!) : null,
           initialTab: initialTab,
+          heroTag: FulookHeroTags.cameraToStudioCard,
         ),
         reloadSettings: true,
       );
@@ -1536,6 +1877,11 @@ class _CameraScreenState extends State<CameraScreen>
       );
 
   Future<void> _openGallery() async {
+    if (_sessionUnseenCaptures > 0 && mounted) {
+      setState(() => _sessionUnseenCaptures = 0);
+    } else {
+      _sessionUnseenCaptures = 0;
+    }
     final path =
         await _pushRoute<String>(const GalleryScreen(), reloadMedia: true);
     if (path != null && path.trim().isNotEmpty && !StorageService.isVideo(path)) {
@@ -1582,6 +1928,21 @@ class _CameraScreenState extends State<CameraScreen>
             !_isDraggingEv &&
             _focusFadeAnim.status == AnimationStatus.dismissed) {
           setState(() => _showFocusEvOverlay = false);
+          if (!_isAeAfLocked && _hasCustomTapFocusPoint) {
+            _hasCustomTapFocusPoint = false;
+            final c = _controller;
+            if (c != null &&
+                _isCameraInitialized &&
+                !_isDemoMode &&
+                c.value.isInitialized) {
+              unawaited(_quietly(() => c.setFocusPoint(null)));
+              unawaited(_quietly(() => c.setFocusMode(FocusMode.auto)));
+              if (_evValue.abs() < 0.05) {
+                unawaited(_quietly(() => c.setExposurePoint(null)));
+                unawaited(_quietly(() => c.setExposureMode(ExposureMode.auto)));
+              }
+            }
+          }
         }
       });
     });
@@ -1610,6 +1971,10 @@ class _CameraScreenState extends State<CameraScreen>
       _cancelCountdown();
       return;
     }
+    if (_isBottomQuickMenuOpen) {
+      _closeBottomQuickMenu();
+      return;
+    }
     if (closeQuickToolsOnTap && _isQuickToolsOpen) {
       _closeQuickTools();
       return;
@@ -1627,6 +1992,7 @@ class _CameraScreenState extends State<CameraScreen>
       _showFocusEvOverlay = true;
       _isDraggingEv = false;
       _isAeAfLocked = lockAeAf;
+      _hasCustomTapFocusPoint = !lockAeAf;
       if (!lockAeAf) _evValue = 0.0;
     });
     _focusAnim.forward(from: 0.0);
@@ -1685,9 +2051,14 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _unlockAeAf() async {
     if (!_isAeAfLocked) return;
     HapticFeedback.selectionClick();
-    setState(() => _isAeAfLocked = false);
+    setState(() {
+      _isAeAfLocked = false;
+      _hasCustomTapFocusPoint = false;
+    });
     if (_controller != null && _isCameraInitialized && !_isDemoMode) {
+      await _quietly(() => _controller!.setFocusPoint(null));
       await _quietly(() => _controller!.setFocusMode(FocusMode.auto));
+      await _quietly(() => _controller!.setExposurePoint(null));
       await _quietly(() => _controller!.setExposureMode(ExposureMode.auto));
     }
     _showMicroToast('Đã mở khóa AE/AF');
@@ -1818,10 +2189,36 @@ class _CameraScreenState extends State<CameraScreen>
   void _scheduleZoomDialCollapse() {
     _zoomCollapseTimer?.cancel();
     _zoomCollapseTimer = Timer(const Duration(milliseconds: 2000), () {
-      if (mounted && !_isDraggingZoomDial && !_isPinchZooming) {
+      if (mounted &&
+          !_isDraggingZoomDial &&
+          !_isPinchZooming &&
+          !_zoomFlingAnim.isAnimating) {
         setState(() => _isZoomDialExpanded = false);
       }
     });
+  }
+
+  void _onZoomFlingTick() {
+    if (!mounted || !_canZoom || !_zoomFlingAnim.isAnimating) return;
+    final rawU = _zoomFlingAnim.value;
+    final clampedU = rawU.clamp(0.0, 1.0);
+    _vernierRawZoom = _logNormToZoom(clampedU);
+    _setZoomLevelLive(
+      _vernierRawZoom,
+      expandDial: true,
+      emitTick: true,
+      cancelGlide: false,
+    );
+    if (rawU <= 0.0 || rawU >= 1.0) {
+      _zoomFlingAnim.stop();
+      _finishZoomDialDrag();
+    }
+  }
+
+  void _onZoomFlingStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && mounted && _canZoom) {
+      _finishZoomDialDrag();
+    }
   }
 
   void _onZoomGlideTick() {
@@ -1842,13 +2239,15 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _onZoomGlideStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed && mounted && _canZoom) {
+      final settled = _zoomGlideTo.clamp(_dialMinZoom, _dialMaxZoom);
       _setZoomLevelLive(
-        _zoomGlideTo.clamp(_dialMinZoom, _dialMaxZoom),
+        settled,
         expandDial: false,
         emitTick: false,
         cancelGlide: false,
         forceHardware: true,
       );
+      _maybeSwitchPhysicalBackLens(settled);
     }
   }
 
@@ -1858,6 +2257,7 @@ class _CameraScreenState extends State<CameraScreen>
     bool emitTick = true,
   }) {
     if (!_canZoom) return;
+    _zoomFlingAnim.stop();
     final clamped = targetZoom.clamp(_dialMinZoom, _dialMaxZoom);
     if (emitTick) {
       HapticFeedback.selectionClick();
@@ -1890,8 +2290,9 @@ class _CameraScreenState extends State<CameraScreen>
     bool forceHardware = false,
   }) {
     if (!_canZoom) return;
-    if (cancelGlide && _zoomGlideAnim.isAnimating) {
-      _zoomGlideAnim.stop();
+    if (cancelGlide) {
+      if (_zoomGlideAnim.isAnimating) _zoomGlideAnim.stop();
+      if (_zoomFlingAnim.isAnimating) _zoomFlingAnim.stop();
     }
     final clamped = targetZoom.clamp(_dialMinZoom, _dialMaxZoom);
     final octaves = math.log(_dialMaxZoom / _dialMinZoom) / math.ln2;
@@ -1915,31 +2316,49 @@ class _CameraScreenState extends State<CameraScreen>
     if (_isInitializingCamera && _pendingLensSwitchZoom != null) {
       _pendingLensSwitchZoom = clamped;
     }
-    if (_hasHardwareZoom &&
-        _ultrawideBackCameraIndex != null &&
-        _mainBackCameraIndex != null &&
-        !_isFrontCameraActive &&
-        _mainBackMinZoom >= 0.85 &&
-        !_isRecordingVideo &&
-        !_isInitializingCamera &&
-        !_isCameraBusy) {
-      if (clamped < 0.88 && !_isUltrawideLensActive) {
-        _pendingLensSwitchZoom = clamped;
-        _selectedCameraIndex = _ultrawideBackCameraIndex!;
-        unawaited(_setupCameraController(_cameras[_selectedCameraIndex]));
-        return;
-      } else if (clamped >= 0.94 && _isUltrawideLensActive) {
-        _pendingLensSwitchZoom = clamped;
-        _selectedCameraIndex = _mainBackCameraIndex!;
-        unawaited(_setupCameraController(_cameras[_selectedCameraIndex]));
-        return;
-      }
+    // Never dispose/reopen CameraController mid-gesture; defer physical lens
+    // switching until drag, pinch, or glide settles so preview stays live.
+    if (!_isDraggingZoomDial &&
+        !_isPinchZooming &&
+        !_zoomGlideAnim.isAnimating) {
+      _maybeSwitchPhysicalBackLens(clamped);
     }
-    if (_hasHardwareZoom && _controller != null && _isCameraInitialized) {
+    if (_hasHardwareZoom &&
+        _controller != null &&
+        _isCameraInitialized &&
+        !_isInitializingCamera) {
       _applyHardwareZoom(
         _hardwareZoomFor(clamped),
         force: forceHardware,
       );
+    }
+  }
+
+  void _maybeSwitchPhysicalBackLens(double targetZoom) {
+    if (!_hasHardwareZoom ||
+        _ultrawideBackCameraIndex == null ||
+        _mainBackCameraIndex == null ||
+        _isFrontCameraActive ||
+        _mainBackMinZoom < 0.85 ||
+        _isRecordingVideo ||
+        _isInitializingCamera ||
+        _isCameraBusy) {
+      return;
+    }
+    if (targetZoom < 0.88 && !_isUltrawideLensActive) {
+      _pendingLensSwitchZoom = targetZoom;
+      _selectedCameraIndex = _ultrawideBackCameraIndex!;
+      unawaited(_setupCameraController(
+        _cameras[_selectedCameraIndex],
+        isLensSwitch: true,
+      ));
+    } else if (targetZoom >= 0.94 && _isUltrawideLensActive) {
+      _pendingLensSwitchZoom = targetZoom;
+      _selectedCameraIndex = _mainBackCameraIndex!;
+      unawaited(_setupCameraController(
+        _cameras[_selectedCameraIndex],
+        isLensSwitch: true,
+      ));
     }
   }
 
@@ -1978,6 +2397,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _handleViewfinderScaleStart(ScaleStartDetails details) {
     _zoomGlideAnim.stop();
+    _zoomFlingAnim.stop();
     _activeGesturePointers = details.pointerCount;
     _pinchOccurredInGesture = details.pointerCount >= 2;
     _viewfinderSwipeAxis = 0;
@@ -2068,8 +2488,11 @@ class _CameraScreenState extends State<CameraScreen>
     if (_isPinchZooming && mounted) {
       setState(() => _isPinchZooming = false);
     }
-    if (hadPinch && _isZoomDialExpanded) {
-      _scheduleZoomDialCollapse();
+    if (hadPinch) {
+      _maybeSwitchPhysicalBackLens(_currentZoomLevel);
+      if (_isZoomDialExpanded) {
+        _scheduleZoomDialCollapse();
+      }
     }
     if (_isDraggingEv) {
       setState(() => _isDraggingEv = false);
@@ -2091,9 +2514,10 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _stepCameraMode(int delta) async {
     const order = <CameraMode>[
+      CameraMode.compare,
       CameraMode.photo,
       CameraMode.video,
-      CameraMode.compare,
+      CameraMode.scan,
     ];
     final idx = order.indexOf(_cameraMode);
     if (idx < 0) return;
@@ -2105,6 +2529,7 @@ class _CameraScreenState extends State<CameraScreen>
   void _handleZoomDialDragStart(DragStartDetails details) {
     if (!_canZoom) return;
     _zoomGlideAnim.stop();
+    _zoomFlingAnim.stop();
     _zoomCollapseTimer?.cancel();
     _isDraggingZoomDial = true;
     _vernierRawZoom = _currentZoomLevel;
@@ -2136,6 +2561,21 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   void _handleZoomDialDragEnd(DragEndDetails details) {
+    final vx = details.velocity.pixelsPerSecond.dx;
+    if (_canZoom && vx.abs() > 90.0 && mounted) {
+      _isDraggingZoomDial = false;
+      final startU = _zoomToLogNorm(_vernierRawZoom);
+      final velU = (-vx / _vernierTrackWidth).clamp(-2.8, 2.8);
+      final sim = FrictionSimulation(
+        0.045,
+        startU,
+        velU,
+        tolerance: const Tolerance(distance: 0.002, velocity: 0.02),
+      );
+      _zoomCollapseTimer?.cancel();
+      _zoomFlingAnim.animateWith(sim);
+      return;
+    }
     _finishZoomDialDrag();
   }
 
@@ -2146,6 +2586,7 @@ class _CameraScreenState extends State<CameraScreen>
   void _finishZoomDialDrag() {
     if (!_isDraggingZoomDial && !_isZoomDialExpanded) return;
     _isDraggingZoomDial = false;
+    _maybeSwitchPhysicalBackLens(_currentZoomLevel);
     if (_hasHardwareZoom) {
       _applyHardwareZoom(
         _hardwareZoomFor(_currentZoomLevel),
@@ -2167,6 +2608,7 @@ class _CameraScreenState extends State<CameraScreen>
     if (_cameraMode == mode || _isRecordingVideo || _isCapturing || _isBurstRunning) {
       return;
     }
+    final prevMode = _cameraMode;
     _closeQuickTools();
     _zoomCollapseTimer?.cancel();
     HapticFeedback.selectionClick();
@@ -2175,12 +2617,40 @@ class _CameraScreenState extends State<CameraScreen>
       _ghostEnabled = mode == CameraMode.compare;
       _isFilterBarOpen = false;
       _isZoomDialExpanded = false;
+      if (prevMode == CameraMode.video &&
+          (_isVideoTorchOn || _currentFlashMode == FlashMode.torch)) {
+        _isVideoTorchOn = false;
+        _currentFlashMode = FlashMode.off;
+      }
     });
+    if (prevMode == CameraMode.video &&
+        _controller != null &&
+        _isCameraInitialized &&
+        !_isDemoMode) {
+      unawaited(_quietly(() => _controller!.setFlashMode(FlashMode.off)));
+    }
+    if (prevMode == CameraMode.scan && mode != CameraMode.scan) {
+      unawaited(_stopScanImageStream());
+      _dismissScanSavedToast();
+      _scanMissStreak = 0;
+      _liveScanQuad = null;
+      _liveScanSensorQuad = null;
+      _scanAnimFromQuad = null;
+      _scanAnimTargetQuad = null;
+      _scanDetectFadeAnim.value = 0.0;
+    }
     _modeSwitchAnim.forward(from: 0.0);
     if (mode == CameraMode.compare) {
       _showMicroToast((_ghostPhotoPath == null && _latestPhotoOnlyPath == null)
           ? 'Chụp 1 ảnh hoặc chọn từ Thư viện'
           : 'Chế độ đối chiếu');
+    } else if (mode == CameraMode.scan) {
+      _showMicroToast(
+        _pendingScanPages.isEmpty
+            ? 'Căn tài liệu vào khung để quét'
+            : 'Đang quét: ${_pendingScanPages.length} trang',
+      );
+      _syncScanImageStream();
     }
     if (mode == CameraMode.video &&
         !kIsWeb &&
@@ -2188,50 +2658,393 @@ class _CameraScreenState extends State<CameraScreen>
         !_isRequestingMicPermission) {
       _isRequestingMicPermission = true;
       try {
-        final mic = await Permission.microphone.request();
-        if (mic.isGranted &&
-            _cameraMode == CameraMode.video &&
+        bool hasAudio = _controller?.enableAudio ?? false;
+        if (!hasAudio) {
+          final mic = await Permission.microphone.request();
+          hasAudio = mic.isGranted;
+        }
+        if (_cameraMode == CameraMode.video &&
             !_isRecordingVideo &&
             !_isAppPaused &&
             mounted) {
+          final desiredQuality = SettingsController.instance.clampVideoQuality(
+            SettingsController.instance.settings.videoQuality,
+          );
+          final targetPreset = desiredQuality.resolutionPreset;
+          final needsAudioReinit =
+              hasAudio && _controller != null && !_controller!.enableAudio;
+          final needsVideoQualityReinit = _controller != null &&
+              desiredQuality == VideoQualityPreset.hd720 &&
+              _activeAppliedPreset != ResolutionPreset.high &&
+              _activeAppliedPreset != ResolutionPreset.medium;
           if (_isInitializingCamera) {
-            _pendingAudioEnableAfterInit = true;
-          } else if (_controller != null &&
-              !_controller!.enableAudio &&
+            if (needsAudioReinit) _pendingAudioEnableAfterInit = true;
+          } else if ((needsAudioReinit || needsVideoQualityReinit) &&
               _cameras.isNotEmpty) {
             await _setupCameraController(
               _cameras[_selectedCameraIndex],
-              forceEnableAudio: true,
+              forceEnableAudio: hasAudio ? true : null,
+              softReinit: true,
             );
+          } else {
+            _activeVideoQuality = desiredQuality;
+            if (_activeAppliedPreset != targetPreset &&
+                desiredQuality == VideoQualityPreset.uhd4k &&
+                _activeAppliedPreset != ResolutionPreset.max &&
+                _activeAppliedPreset != ResolutionPreset.ultraHigh &&
+                _cameras.isNotEmpty) {
+              await _setupCameraController(
+                _cameras[_selectedCameraIndex],
+                forceEnableAudio: hasAudio ? true : null,
+                softReinit: true,
+              );
+            }
           }
         }
       } finally {
         _isRequestingMicPermission = false;
       }
+    } else if (prevMode == CameraMode.video &&
+        mode != CameraMode.video &&
+        !_isDemoMode &&
+        !_isInitializingCamera &&
+        _cameras.isNotEmpty &&
+        (_activeAppliedPreset == ResolutionPreset.high ||
+            _activeAppliedPreset == ResolutionPreset.medium)) {
+      unawaited(_setupCameraController(
+        _cameras[_selectedCameraIndex],
+        softReinit: true,
+      ));
     }
+  }
+
+  void _applyDeviceSecurityResult(DeviceSecurityCheckResult res) {
+    if (!mounted) return;
+    _securityNotifier.value = res;
+    if (!res.isCompliant) {
+      if (_countdownRemaining > 0) _cancelCountdown();
+      if (_isIntervalRunning) _stopIntervalometer(silent: true);
+      _showSecurityBlockDialog();
+    } else if (_isSecurityDialogOpen) {
+      final dlgCtx = _securityDialogContext;
+      if (dlgCtx != null && dlgCtx.mounted) {
+        Navigator.of(dlgCtx).pop();
+      }
+    }
+  }
+
+  Future<DeviceSecurityCheckResult> _verifyAndEnforceDeviceSecurity({
+    bool notifyIfStillBlocked = false,
+  }) async {
+    _securityCheckingNotifier.value = true;
+    try {
+      final res = await LocationService.instance.checkDeviceSecurityNow();
+      if (!mounted) return res;
+      _applyDeviceSecurityResult(res);
+      if (notifyIfStillBlocked && !res.isCompliant) {
+        _showMicroToast(
+          res.violationReasons.isNotEmpty
+              ? res.violationReasons.first
+              : 'Thiết bị chưa đạt chuẩn giờ/GPS tự động',
+        );
+      }
+      return res;
+    } finally {
+      _securityCheckingNotifier.value = false;
+    }
+  }
+
+  Future<bool> _ensureCompliantBeforeCapture() async {
+    final res = await _verifyAndEnforceDeviceSecurity();
+    if (!mounted) return false;
+    if (!res.isCompliant) {
+      _showSecurityBlockDialog();
+      return false;
+    }
+    return true;
+  }
+
+  void _showSecurityBlockDialog() {
+    if (_isSecurityDialogOpen || !mounted) return;
+    _isSecurityDialogOpen = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        useRootNavigator: true,
+        builder: (dialogCtx) {
+          _securityDialogContext = dialogCtx;
+          final c = dialogCtx.fulook;
+          return PopScope(
+            canPop: false,
+            child: ValueListenableBuilder<DeviceSecurityCheckResult>(
+              valueListenable: _securityNotifier,
+              builder: (ctx, sec, _) {
+                final reasons = sec.violationReasons;
+                return AlertDialog(
+                  key: const ValueKey('security_gate_dialog'),
+                  backgroundColor: c.bgCard,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    side: BorderSide(color: c.danger.withValues(alpha: 0.45)),
+                  ),
+                  title: Row(
+                    children: [
+                      Icon(Icons.gpp_maybe_rounded, color: c.danger, size: 24),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Chặn chụp để bảo toàn xác thực',
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Ứng dụng yêu cầu bật Ngày & Giờ tự động, GPS tự động và không dùng giả lập vị trí mới được phép chụp ảnh hoặc quay video.',
+                          style: TextStyle(
+                            color: c.ink2,
+                            fontSize: 13,
+                            height: 1.4,
+                          ),
+                        ),
+                        if (reasons.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          for (final reason in reasons)
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.danger.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    Icons.error_outline_rounded,
+                                    color: c.danger,
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      reason,
+                                      style: TextStyle(
+                                        color: c.ink,
+                                        fontSize: 12.5,
+                                        height: 1.35,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                  actions: [
+                    SizedBox(
+                      width: double.infinity,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (sec.needsDateSettings) ...[
+                            ElevatedButton.icon(
+                              key: const ValueKey(
+                                'security_open_date_settings_btn',
+                              ),
+                              onPressed: () {
+                                HapticFeedback.selectionClick();
+                                unawaited(
+                                  LocationService.instance
+                                      .openSystemDateSettings(),
+                                );
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: c.skyDeep,
+                                foregroundColor: c.onAccent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.schedule_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('Mở Cài đặt Ngày & Giờ'),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          if (sec.needsLocationSettings) ...[
+                            ElevatedButton.icon(
+                              key: const ValueKey(
+                                'security_open_location_settings_btn',
+                              ),
+                              onPressed: () {
+                                HapticFeedback.selectionClick();
+                                unawaited(
+                                  LocationService.instance
+                                      .openSystemLocationSettings(),
+                                );
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: c.skyDeep,
+                                foregroundColor: c.onAccent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.location_on_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Mở Cài đặt GPS / Vị trí'),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          if (sec.needsDeveloperSettings) ...[
+                            ElevatedButton.icon(
+                              key: const ValueKey(
+                                'security_open_developer_settings_btn',
+                              ),
+                              onPressed: () {
+                                HapticFeedback.selectionClick();
+                                unawaited(
+                                  LocationService.instance
+                                      .openSystemDeveloperSettings(),
+                                );
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: c.danger,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.developer_mode_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('Mở Tùy chọn nhà phát triển'),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _securityCheckingNotifier,
+                            builder: (_, checking, _) => OutlinedButton.icon(
+                              key: const ValueKey('security_recheck_btn'),
+                              onPressed: checking
+                                  ? null
+                                  : () {
+                                      HapticFeedback.selectionClick();
+                                      unawaited(
+                                        _verifyAndEnforceDeviceSecurity(
+                                          notifyIfStillBlocked: true,
+                                        ),
+                                      );
+                                    },
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: c.ink,
+                                side: BorderSide(color: c.hairline),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              icon: Icon(
+                                checking
+                                    ? Icons.hourglass_top_rounded
+                                    : Icons.refresh_rounded,
+                                size: 18,
+                              ),
+                              label: Text(
+                                checking
+                                    ? 'Đang kiểm tra...'
+                                    : 'Kiểm tra lại',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          );
+        },
+      ).whenComplete(() {
+        _isSecurityDialogOpen = false;
+        _securityDialogContext = null;
+      }),
+    );
   }
 
   void _onShutterPressed() {
     _closeQuickTools();
     if (_cameraMode == CameraMode.video) {
-      _toggleVideoRecording();
+      if (_isRecordingVideo) {
+        _toggleVideoRecording();
+      } else {
+        unawaited(_onShutterPressedGuarded());
+      }
       return;
     }
     if (_isIntervalRunning) {
       _stopIntervalometer();
       return;
     }
-    if (_isBurstRunning) return;
-    final settings = SettingsController.instance.settings;
-    if (settings.intervalSeconds > 0) {
-      _startIntervalometer(settings.intervalSeconds);
+    if (_countdownRemaining > 0) {
+      _cancelCountdown();
       return;
     }
-    final secs = settings.timerSeconds;
-    if (secs > 0) {
-      _countdownRemaining > 0 ? _cancelCountdown() : _startCountdown(secs);
-    } else {
-      unawaited(_executePhotoCapture());
+    if (_isBurstRunning) return;
+    unawaited(_onShutterPressedGuarded());
+  }
+
+  Future<void> _onShutterPressedGuarded() async {
+    if (_isSecurityCheckPending) return;
+    _isSecurityCheckPending = true;
+    try {
+      final sec = LocationService.instance.currentDeviceSecurity;
+      final canFastPath = sec.isCompliant &&
+          DateTime.now().difference(sec.checkedAt).inSeconds < 5;
+      if (!canFastPath && !await _ensureCompliantBeforeCapture()) return;
+      if (!mounted) return;
+      if (_cameraMode == CameraMode.video) {
+        await _toggleVideoRecording();
+        return;
+      }
+      final settings = SettingsController.instance.settings;
+      if (settings.intervalSeconds > 0 && _cameraMode != CameraMode.scan) {
+        _startIntervalometer(settings.intervalSeconds);
+        return;
+      }
+      final secs = settings.timerSeconds;
+      if (secs > 0) {
+        _startCountdown(secs);
+      } else {
+        await _executePhotoCapture(skipSecurityPreCheck: canFastPath);
+      }
+    } finally {
+      _isSecurityCheckPending = false;
     }
   }
 
@@ -2262,11 +3075,586 @@ class _CameraScreenState extends State<CameraScreen>
     });
   }
 
-  Future<void> _executePhotoCapture() async {
+  Future<void> _executePhotoCapture({bool skipSecurityPreCheck = false}) async {
+    if (_cameraMode == CameraMode.scan) {
+      await _captureScanPhoto(skipSecurityCheck: skipSecurityPreCheck);
+      return;
+    }
     if (SettingsController.instance.settings.burstMode) {
-      await _captureBurst();
+      await _captureBurst(skipSecurityPreCheck: skipSecurityPreCheck);
     } else {
-      await _captureSinglePhoto();
+      await _captureSinglePhoto(skipSecurityCheck: skipSecurityPreCheck);
+    }
+  }
+
+  Future<Uint8List> _buildDemoScanSampleBytes() async {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, 320, 440),
+      Paint()..color = const Color(0xFFF8FAFC),
+    );
+    canvas.drawRect(
+      const Rect.fromLTWH(28, 36, 264, 368),
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawRect(
+      const Rect.fromLTWH(28, 36, 264, 368),
+      Paint()
+        ..color = const Color(0xFF0F172A)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+    final linePaint = Paint()..color = const Color(0xFF334155);
+    for (int i = 0; i < 6; i++) {
+      canvas.drawRect(
+        Rect.fromLTWH(48, 72.0 + i * 32.0, i == 0 ? 150.0 : 216.0, 10),
+        linePaint,
+      );
+    }
+    final picture = recorder.endRecording();
+    final imgObj = await picture.toImage(320, 440);
+    final data = await imgObj.toByteData(format: ui.ImageByteFormat.png);
+    imgObj.dispose();
+    return data!.buffer.asUint8List();
+  }
+
+  void _syncScanImageStream() {
+    if (!mounted) return;
+    final shouldStream = _cameraMode == CameraMode.scan &&
+        _isCameraInitialized &&
+        !_isAppPaused &&
+        !_isRoutePaused &&
+        !_isCapturing &&
+        !kIsWeb &&
+        !_isDemoMode &&
+        _controller != null &&
+        _controller!.value.isInitialized;
+    if (shouldStream && !_isScanStreamActive) {
+      unawaited(_startScanImageStream());
+    } else if (!shouldStream && _isScanStreamActive) {
+      unawaited(_stopScanImageStream());
+    }
+  }
+
+  Future<void> _startScanImageStream() {
+    final prevOp = _scanStreamOp ?? Future<void>.value();
+    final op = prevOp.then((_) async {
+      final c = _controller;
+      if (!mounted ||
+          _cameraMode != CameraMode.scan ||
+          !_isCameraInitialized ||
+          _isAppPaused ||
+          _isRoutePaused ||
+          _isCapturing ||
+          kIsWeb ||
+          _isDemoMode ||
+          c == null ||
+          !c.value.isInitialized ||
+          _isScanStreamActive) {
+        return;
+      }
+      if (c.value.isStreamingImages) {
+        _isScanStreamActive = true;
+        return;
+      }
+      try {
+        _isScanStreamActive = true;
+        await c.startImageStream(_onScanCameraImage);
+      } catch (_) {
+        _isScanStreamActive = false;
+      }
+    });
+    _scanStreamOp = op.catchError((_) {});
+    return _scanStreamOp!;
+  }
+
+  Future<void> _stopScanImageStream({CameraController? controllerOverride}) {
+    final prevOp = _scanStreamOp ?? Future<void>.value();
+    final op = prevOp.then((_) async {
+      final c = controllerOverride ?? _controller;
+      _isScanStreamActive = false;
+      _isDetectingScanQuad = false;
+      if (c != null && c.value.isInitialized && c.value.isStreamingImages) {
+        await _quietly(() => c.stopImageStream());
+      }
+    });
+    _scanStreamOp = op.catchError((_) {});
+    return _scanStreamOp!;
+  }
+
+  ({Uint8List lumaBytes, int width, int height})? _extractDownsampledLuma(
+    CameraImage image,
+  ) {
+    if (image.planes.isEmpty || image.width <= 0 || image.height <= 0) {
+      return null;
+    }
+    final plane = image.planes[0];
+    final bytes = plane.bytes;
+    if (bytes.isEmpty) return null;
+
+    final srcW = image.width;
+    final srcH = image.height;
+    final scale = math.max(1.0, math.max(srcW, srcH) / 120.0);
+    final dstW = math.max(8, (srcW / scale).round());
+    final dstH = math.max(8, (srcH / scale).round());
+    final stride = plane.bytesPerRow;
+    final pixelStride = plane.bytesPerPixel ??
+        (image.format.group == ImageFormatGroup.bgra8888 ? 4 : 1);
+    final isBgra = image.format.group == ImageFormatGroup.bgra8888;
+    final out = Uint8List(dstW * dstH);
+
+    for (int y = 0; y < dstH; y++) {
+      final sy = ((y * srcH) ~/ dstH).clamp(0, srcH - 1);
+      final rowOff = sy * stride;
+      final outRow = y * dstW;
+      for (int x = 0; x < dstW; x++) {
+        final sx = ((x * srcW) ~/ dstW).clamp(0, srcW - 1);
+        final idx = rowOff + sx * pixelStride;
+        if (isBgra) {
+          if (idx + 2 < bytes.length) {
+            final b = bytes[idx];
+            final g = bytes[idx + 1];
+            final r = bytes[idx + 2];
+            out[outRow + x] = (b * 29 + g * 150 + r * 77) >> 8;
+          }
+        } else if (idx < bytes.length) {
+          out[outRow + x] = bytes[idx];
+        }
+      }
+    }
+    return (lumaBytes: out, width: dstW, height: dstH);
+  }
+
+  void _onScanCameraImage(CameraImage image) {
+    if (!_isScanStreamActive ||
+        _cameraMode != CameraMode.scan ||
+        _isDetectingScanQuad ||
+        _isCapturing ||
+        _isAppPaused ||
+        _isRoutePaused ||
+        !mounted) {
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_lastScanDetectAt).inMilliseconds < 380) return;
+
+    final luma = _extractDownsampledLuma(image);
+    if (luma == null) return;
+
+    _isDetectingScanQuad = true;
+    _lastScanDetectAt = now;
+
+    final hasCamDesc =
+        _cameras.isNotEmpty && _selectedCameraIndex < _cameras.length;
+    final sensorOrientation =
+        hasCamDesc ? _cameras[_selectedCameraIndex].sensorOrientation : 90;
+    final isFront = hasCamDesc &&
+        _cameras[_selectedCameraIndex].lensDirection ==
+            CameraLensDirection.front;
+    final uprightSwap = sensorOrientation == 90 || sensorOrientation == 270;
+    final uprightW = (uprightSwap ? image.height : image.width).toDouble();
+    final uprightH = (uprightSwap ? image.width : image.height).toDouble();
+
+    unawaited(
+      ScanService.instance
+          .detectDocumentCornersFromLuma(
+        lumaBytes: luma.lumaBytes,
+        width: luma.width,
+        height: luma.height,
+        rotationDegrees: sensorOrientation,
+      )
+          .then((detected) {
+        if (!mounted || !_isScanStreamActive || _cameraMode != CameraMode.scan) {
+          return;
+        }
+        if (detected.autoDetected) {
+          final sensorQuad = isFront
+              ? ScanQuad(
+                  topLeft: Offset(1.0 - detected.topRight.dx, detected.topRight.dy),
+                  topRight: Offset(1.0 - detected.topLeft.dx, detected.topLeft.dy),
+                  bottomRight:
+                      Offset(1.0 - detected.bottomLeft.dx, detected.bottomLeft.dy),
+                  bottomLeft:
+                      Offset(1.0 - detected.bottomRight.dx, detected.bottomRight.dy),
+                  autoDetected: true,
+                ).clamped()
+              : detected;
+          _liveScanSensorQuad = sensorQuad;
+          final vfQuad = _mapCameraQuadToViewfinder(
+            sensorQuad,
+            uprightW: uprightW,
+            uprightH: uprightH,
+          );
+          _applyDetectedScanQuad(vfQuad);
+        } else {
+          _applyScanDetectionMiss();
+        }
+      }).catchError((_) {}).whenComplete(() {
+        _isDetectingScanQuad = false;
+      }),
+    );
+  }
+
+  ScanQuad _mapCameraQuadToViewfinder(
+    ScanQuad sensorQuad, {
+    required double uprightW,
+    required double uprightH,
+  }) {
+    final vfSize = _lastViewfinderSize;
+    if (vfSize == null ||
+        vfSize.width <= 1 ||
+        vfSize.height <= 1 ||
+        uprightW <= 1 ||
+        uprightH <= 1) {
+      return sensorQuad;
+    }
+    final dim = _lastViewfinderLandscape
+        ? Size(math.max(uprightW, uprightH), math.min(uprightW, uprightH))
+        : Size(math.min(uprightW, uprightH), math.max(uprightW, uprightH));
+    final scale = math.max(
+      vfSize.width / math.max(1.0, dim.width),
+      vfSize.height / math.max(1.0, dim.height),
+    );
+    final rw = dim.width * scale;
+    final rh = dim.height * scale;
+    Offset mapPt(Offset p) => Offset(
+          ((p.dx * rw - (rw - vfSize.width) * 0.5) / vfSize.width)
+              .clamp(0.0, 1.0),
+          ((p.dy * rh - (rh - vfSize.height) * 0.5) / vfSize.height)
+              .clamp(0.0, 1.0),
+        );
+    return ScanQuad(
+      topLeft: mapPt(sensorQuad.topLeft),
+      topRight: mapPt(sensorQuad.topRight),
+      bottomRight: mapPt(sensorQuad.bottomRight),
+      bottomLeft: mapPt(sensorQuad.bottomLeft),
+      autoDetected: sensorQuad.autoDetected,
+    );
+  }
+
+  ScanQuad? _currentAnimatedScanQuad() {
+    if (_scanAnimFromQuad != null && _scanAnimTargetQuad != null) {
+      final t = Curves.easeOutCubic.transform(_scanQuadAnim.value);
+      return ScanQuad.lerp(_scanAnimFromQuad!, _scanAnimTargetQuad!, t);
+    }
+    return _liveScanQuad;
+  }
+
+  void _applyDetectedScanQuad(ScanQuad vfQuad) {
+    _scanMissStreak = 0;
+    final prev = _currentAnimatedScanQuad();
+    _scanAnimFromQuad = prev ?? vfQuad;
+    _scanAnimTargetQuad = vfQuad;
+    _liveScanQuad = vfQuad;
+    _scanQuadAnim.forward(from: 0.0);
+    if (_scanDetectFadeAnim.status != AnimationStatus.completed &&
+        _scanDetectFadeAnim.status != AnimationStatus.forward) {
+      _scanDetectFadeAnim.forward();
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _applyScanDetectionMiss() {
+    _scanMissStreak += 1;
+    if (_scanMissStreak < 2) return;
+    _liveScanSensorQuad = null;
+    if (_scanDetectFadeAnim.value > 0.01 &&
+        _scanDetectFadeAnim.status != AnimationStatus.reverse) {
+      _scanDetectFadeAnim.reverse().then((_) {
+        if (mounted && _scanDetectFadeAnim.status == AnimationStatus.dismissed) {
+          setState(() {
+            _liveScanQuad = null;
+            _scanAnimFromQuad = null;
+            _scanAnimTargetQuad = null;
+          });
+        }
+      });
+    }
+  }
+
+  Future<void> _captureScanPhoto({bool skipSecurityCheck = false}) async {
+    _closeQuickTools();
+    if (!skipSecurityCheck && !await _ensureCompliantBeforeCapture()) {
+      return;
+    }
+    final loc = LocationService.instance;
+    final settings = SettingsController.instance.settings;
+    final pos = _currentPosition ?? loc.currentPosition;
+    final addr = _currentAddress ?? loc.currentAddress;
+    final heading = _compassHeadingNotifier.value ?? loc.effectiveHeading(pos);
+    final gnss = _currentGnss;
+    final zoomLevel = _currentZoomLevel;
+    final hintedQuad = _liveScanSensorQuad ?? _liveScanQuad;
+    final enhanceMode = _scanEnhanceMode;
+
+    if (_isDemoMode) {
+      if (_isCapturing) return;
+      setState(() => _isCapturing = true);
+      HapticFeedback.heavyImpact();
+      unawaited(_playShutterAudio());
+      _shutterFlashAnim.forward(from: 0.0);
+      try {
+        final demoBytes = await _buildDemoScanSampleBytes();
+        await _finalizeAndSaveScanBytes(
+          rawBytes: demoBytes,
+          isDemo: true,
+          hintedQuad: hintedQuad,
+          enhanceMode: enhanceMode,
+          settings: settings,
+          position: pos,
+          address: addr,
+          compassHeading: heading,
+          gnss: gnss,
+          zoomLevel: zoomLevel,
+          timestamp: DateTime.now(),
+        );
+      } catch (e) {
+        if (mounted) {
+          _showMicroToast('Không thể quét tài liệu: $e');
+        }
+      } finally {
+        if (mounted) {
+          setState(() => _isCapturing = false);
+        } else {
+          _isCapturing = false;
+        }
+      }
+      return;
+    }
+    if (_controller == null ||
+        !_isCameraInitialized ||
+        _isCapturing ||
+        _isCameraBusy) {
+      return;
+    }
+
+    setState(() => _isCapturing = true);
+    HapticFeedback.heavyImpact();
+    unawaited(_playShutterAudio());
+    _shutterFlashAnim.forward(from: 0.0);
+
+    File? rawTemp;
+    try {
+      await _stopScanImageStream();
+      await _applyCaptureOrientationLock();
+      final c = _controller!;
+      if (!_isAeAfLocked && !_showFocusEvOverlay && _hasCustomTapFocusPoint) {
+        _hasCustomTapFocusPoint = false;
+        await _quietly(() => c.setFocusPoint(null));
+        await _quietly(() => c.setFocusMode(FocusMode.auto));
+      }
+      if (_hasFlash) {
+        await _quietly(() => c.setFlashMode(_currentFlashMode));
+      }
+      final XFile rawFile = await c.takePicture();
+      if (!kIsWeb) rawTemp = File(rawFile.path);
+      final bytes = await rawFile.readAsBytes();
+      if (mounted) {
+        setState(() => _isCapturing = false);
+      } else {
+        _isCapturing = false;
+      }
+      if (skipSecurityCheck && !await _ensureCompliantBeforeCapture()) {
+        return;
+      }
+      unawaited(
+        _finalizeAndSaveScanBytes(
+          rawBytes: bytes,
+          isDemo: false,
+          hintedQuad: hintedQuad,
+          enhanceMode: enhanceMode,
+          settings: settings,
+          position: pos,
+          address: addr,
+          compassHeading: heading,
+          gnss: gnss,
+          zoomLevel: zoomLevel,
+          timestamp: DateTime.now(),
+        ).catchError((Object e) {
+          debugPrint('Background 1-tap scan failed: $e');
+          if (mounted) {
+            _showMicroToast('Không thể quét tài liệu: $e');
+          }
+        }),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isCapturing = false);
+        _showMicroToast('Không thể quét tài liệu: $e');
+      } else {
+        _isCapturing = false;
+      }
+    } finally {
+      await _deleteQuietly(rawTemp);
+      _syncScanImageStream();
+    }
+  }
+
+  Future<void> _finalizeAndSaveScanBytes({
+    required Uint8List rawBytes,
+    required bool isDemo,
+    required ScanQuad? hintedQuad,
+    required ScanEnhanceMode enhanceMode,
+    required SettingsModel settings,
+    required Position? position,
+    required String? address,
+    required double? compassHeading,
+    required GnssSnapshot gnss,
+    required double zoomLevel,
+    required DateTime timestamp,
+  }) async {
+    final scanResult = await ScanService.instance.autoScanDocument(
+      imageBytes: rawBytes,
+      hintedQuad: hintedQuad,
+      mode: enhanceMode,
+    );
+    final shortHash = (settings.showWatermark && settings.showHash)
+        ? StorageService.shortSha256(
+            StorageService.computeBytesSha256(scanResult.processedBytes),
+          )
+        : null;
+    final stampedBytes =
+        await WatermarkService.instance.applyScanFooterToBytes(
+      scanResult.processedBytes,
+      settings: settings,
+      timestamp: timestamp,
+      position: position,
+      address: address,
+      compassHeading: compassHeading,
+      shortHash: shortHash,
+      projectName: settings.projectName,
+      inspectorName: settings.inspectorName,
+    );
+
+    File? savedFile;
+    if (!isDemo || kIsWeb) {
+      savedFile = await StorageService.instance.saveScannedPhotoBytes(
+        stampedBytes,
+        metadata: _buildMediaMetadata(
+          timestamp: timestamp,
+          settings: settings,
+          position: position,
+          address: address,
+          compassHeading: compassHeading,
+          gnss: gnss,
+          zoomLevel: zoomLevel,
+          burnedIn: settings.showWatermark,
+        ),
+        originalRawBytes: settings.saveOriginal ? rawBytes : null,
+      );
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _lastScanRawBytes = rawBytes;
+      _lastScanCleanBytes = scanResult.processedBytes;
+      _lastScanProcessedBytes = stampedBytes;
+      _lastScanQuad = scanResult.quadUsed;
+      _lastScanSavedFile = savedFile;
+      _lastScanEnhanceMode = enhanceMode;
+      _hasValidThumbnail = true;
+      _sessionUnseenCaptures += 1;
+      if (savedFile != null) {
+        _latestThumbnailPath = savedFile.path;
+        _latestPhotoOnlyPath = savedFile.path;
+      }
+    });
+    _launchFlyToGalleryAnimation(
+      imagePath: (!isDemo && !kIsWeb) ? savedFile?.path : null,
+      memoryBytes: (isDemo || kIsWeb) ? stampedBytes : null,
+      isDemo: isDemo,
+    );
+    _showScanSavedPill();
+  }
+
+  Future<void> _openLastScanInReview() async {
+    final raw = _lastScanRawBytes ?? _lastScanProcessedBytes;
+    if (raw == null || raw.isEmpty) return;
+    _dismissScanSavedToast();
+    await _openScanReviewWithBytes(
+      raw,
+      preProcessedBytes: _lastScanCleanBytes,
+      initialEnhanceMode: _lastScanEnhanceMode,
+      existingSavedFile: _lastScanSavedFile,
+      hintedQuad: _lastScanQuad,
+    );
+  }
+
+  Future<void> _openScanReviewWithBytes(
+    Uint8List imageBytes, {
+    Uint8List? preProcessedBytes,
+    ScanEnhanceMode initialEnhanceMode = ScanEnhanceMode.colorEnhanced,
+    File? existingSavedFile,
+    ScanQuad? hintedQuad,
+  }) async {
+    if (!mounted) return;
+    final loc = LocationService.instance;
+    final pos = _currentPosition ?? loc.currentPosition;
+    final addr = _currentAddress ?? loc.currentAddress;
+    final heading = _compassHeadingNotifier.value ?? loc.effectiveHeading(pos);
+    final env = loc.currentEnvironment.hasData ? loc.currentEnvironment : _currentEnv;
+    final handoffQuad = hintedQuad ?? _liveScanSensorQuad ?? _liveScanQuad;
+
+    final result = await _pushRoute<ScanReviewResult>(
+      ScanReviewScreen(
+        initialImageBytes: imageBytes,
+        existingPages: List<Uint8List>.unmodifiable(_pendingScanPages),
+        initialQuad: (handoffQuad != null && handoffQuad.autoDetected)
+            ? handoffQuad
+            : null,
+        preProcessedBytes: preProcessedBytes,
+        initialEnhanceMode: initialEnhanceMode,
+        existingSavedFile: existingSavedFile,
+        position: pos,
+        address: addr,
+        compassHeading: heading,
+        gnss: _currentGnss,
+        env: env,
+      ),
+      beginOffset: const Offset(0.0, 1.0),
+      reloadMedia: true,
+    );
+    if (!mounted || result == null) return;
+
+    switch (result.outcome) {
+      case ScanReviewOutcome.addMorePages:
+        setState(() {
+          _cameraMode = CameraMode.scan;
+          _pendingScanPages
+            ..clear()
+            ..addAll(result.scannedPages);
+        });
+        _showMicroToast(
+          _pendingScanPages.isEmpty
+              ? 'Chụp trang tài liệu tiếp theo'
+              : 'Đang quét: ${_pendingScanPages.length} trang · Chụp tiếp',
+        );
+      case ScanReviewOutcome.savedImages:
+        setState(() {
+          _pendingScanPages.clear();
+          if (result.savedFiles.isNotEmpty) {
+            final lastPath = result.savedFiles.last.path;
+            _latestThumbnailPath = lastPath;
+            _latestPhotoOnlyPath = lastPath;
+            _hasValidThumbnail = true;
+            _sessionUnseenCaptures += result.savedFiles.length;
+          }
+        });
+        if (result.savedFiles.isNotEmpty) {
+          _launchFlyToGalleryAnimation(
+            imagePath: kIsWeb ? null : result.savedFiles.last.path,
+            isDemo: kIsWeb,
+          );
+          _showMicroToast('Đã lưu ${result.savedFiles.length} ảnh quét');
+        }
+      case ScanReviewOutcome.exportedPdf:
+        setState(() => _pendingScanPages.clear());
+        _showMicroToast('Đã xuất PDF tài liệu');
+      case ScanReviewOutcome.cancelled:
+        break;
     }
   }
 
@@ -2344,7 +3732,7 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  Future<void> _captureBurst() async {
+  Future<void> _captureBurst({bool skipSecurityPreCheck = false}) async {
     if (_isBurstRunning ||
         _isCapturing ||
         _isCameraBusy ||
@@ -2365,12 +3753,15 @@ class _CameraScreenState extends State<CameraScreen>
           break;
         }
         _showMicroToast('Đang chụp liên tiếp $i/3...');
-        final ok = await _captureSinglePhoto(showDemoToast: false);
+        final ok = await _captureSinglePhoto(
+          showDemoToast: false,
+          skipSecurityCheck: skipSecurityPreCheck && i > 1,
+        );
         if (!ok) break;
         captured += 1;
         if (i < 3) {
           await Future<void>.delayed(
-            Duration(milliseconds: _isDemoMode ? 90 : 50),
+            Duration(milliseconds: _isDemoMode ? 90 : 35),
           );
         }
       }
@@ -2398,6 +3789,9 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  /// Deterministic pre-encode SHA-256 preview fingerprint for live HUD & video
+  /// overlay; final saved media files get exact post-write SHA-256 & seals in
+  /// [StorageService].
   String _computePreviewShortHash(
     SettingsModel settings,
     Position? pos,
@@ -2406,7 +3800,7 @@ class _CameraScreenState extends State<CameraScreen>
     final seed =
         '${pos?.latitude.toStringAsFixed(4) ?? '0'}|${pos?.longitude.toStringAsFixed(4) ?? '0'}|${ts.year}${ts.month}${ts.day}${ts.hour}${ts.minute}|${settings.projectName}';
     return StorageService.shortSha256(
-      StorageService.computeSha256Hex(Uint8List.fromList(utf8.encode(seed))),
+      StorageService.computeBytesSha256(Uint8List.fromList(utf8.encode(seed))),
     );
   }
 
@@ -2420,7 +3814,7 @@ class _CameraScreenState extends State<CameraScreen>
     required double zoomLevel,
     required bool burnedIn,
   }) {
-    final resolvedAddress = settings.effectiveAddress(address);
+    final resolvedAddress = (address ?? '').trim();
     return MediaMetadata(
       timestamp: timestamp,
       latitude: position?.latitude,
@@ -2453,13 +3847,82 @@ class _CameraScreenState extends State<CameraScreen>
     } catch (_) {}
   }
 
-  Future<bool> _captureSinglePhoto({bool showDemoToast = true}) async {
+  void _launchFlyToGalleryAnimation({
+    String? imagePath,
+    Uint8List? memoryBytes,
+    bool isDemo = false,
+  }) {
+    if (!mounted) return;
+    final geo = _aspectTargetGeo;
+    final vf = geo?.vfRect ?? const Rect.fromLTWH(20, 120, 280, 360);
+    final startSide = math.min(96.0, vf.width * 0.28).clamp(56.0, 96.0);
+    final startRect = Rect.fromCenter(
+      center: vf.center,
+      width: startSide,
+      height: startSide * 1.24,
+    );
+
+    Rect endRect = Rect.fromLTWH(
+      28.0,
+      (geo?.screenH ?? 700.0) - (geo?.safeBottom ?? 0.0) - 86.0,
+      46.0,
+      46.0,
+    );
+    final stackBox =
+        _stageStackKey.currentContext?.findRenderObject() as RenderBox?;
+    final thumbBox =
+        _galleryThumbKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stackBox != null &&
+        thumbBox != null &&
+        stackBox.hasSize &&
+        thumbBox.hasSize) {
+      final globalTopLeft = thumbBox.localToGlobal(Offset.zero);
+      final localTopLeft = stackBox.globalToLocal(globalTopLeft);
+      endRect = localTopLeft & thumbBox.size;
+    }
+
+    final ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
+    final flight = _FlyingThumbFlight(
+      id: ++_nextFlightId,
+      imagePath: imagePath,
+      memoryBytes: memoryBytes,
+      isDemo: isDemo,
+      startRect: startRect,
+      endRect: endRect,
+      controller: ctrl,
+    );
+    ctrl.addStatusListener((status) {
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        if (mounted) {
+          setState(() => _flyingThumbs.removeWhere((f) => f.id == flight.id));
+          _thumbPopAnim.forward(from: 0.0);
+        } else {
+          _flyingThumbs.removeWhere((f) => f.id == flight.id);
+        }
+        ctrl.dispose();
+      }
+    });
+    setState(() => _flyingThumbs.add(flight));
+    ctrl.forward();
+  }
+
+  Future<bool> _captureSinglePhoto({
+    bool showDemoToast = true,
+    bool skipSecurityCheck = false,
+  }) async {
     _closeQuickTools();
+    if (!skipSecurityCheck && !await _ensureCompliantBeforeCapture()) {
+      return false;
+    }
     if (_isDemoMode) {
       HapticFeedback.heavyImpact();
       unawaited(_playShutterAudio());
       _shutterFlashAnim.forward(from: 0.0);
-      _thumbPopAnim.forward(from: 0.0);
+      _launchFlyToGalleryAnimation(isDemo: true);
       if (showDemoToast) _showMicroToast('Đã chụp (Demo)');
       return true;
     }
@@ -2476,9 +3939,19 @@ class _CameraScreenState extends State<CameraScreen>
     _shutterFlashAnim.forward(from: 0.0);
 
     try {
+      await _stopScanImageStream();
       await _applyCaptureOrientationLock();
+      final c = _controller!;
+      if (!_isAeAfLocked && !_showFocusEvOverlay && _hasCustomTapFocusPoint) {
+        _hasCustomTapFocusPoint = false;
+        await _quietly(() => c.setFocusPoint(null));
+        await _quietly(() => c.setFocusMode(FocusMode.auto));
+      }
+      if (_hasFlash) {
+        await _quietly(() => c.setFlashMode(_currentFlashMode));
+      }
       final isFront = _isFrontCameraActive;
-      final XFile rawFile = await _controller!.takePicture();
+      final XFile rawFile = await c.takePicture();
       HapticFeedback.mediumImpact();
 
       final loc = LocationService.instance;
@@ -2487,11 +3960,15 @@ class _CameraScreenState extends State<CameraScreen>
       final compassHeading =
           _compassHeadingNotifier.value ?? loc.effectiveHeading(position);
       final gnss = _currentGnss;
-      final env = _currentEnv;
+      final latestEnv = loc.currentEnvironment;
+      final env = latestEnv.hasData ? latestEnv : _currentEnv;
       final settings = SettingsController.instance.settings;
-      final int? photoNumber = settings.showCounter
-          ? await SettingsController.instance.consumeNextPhotoNumber()
-          : null;
+      final Future<int?> photoNumberFuture = settings.showCounter
+          ? SettingsController.instance.consumeNextPhotoNumber()
+          : Future<int?>.value(null);
+      final Future<bool> securityVerifyFuture = skipSecurityCheck
+          ? _ensureCompliantBeforeCapture()
+          : Future<bool>.value(true);
       final timestamp = DateTime.now();
       final zoomLevel = _currentZoomLevel;
       final seq = ++_captureSeq;
@@ -2505,13 +3982,21 @@ class _CameraScreenState extends State<CameraScreen>
             _hasValidThumbnail = true;
           }
         });
-        if (!kIsWeb) _thumbPopAnim.forward(from: 0.0);
+        if (!kIsWeb) {
+          _launchFlyToGalleryAnimation(imagePath: rawFile.path);
+        }
       } else {
         _isCapturing = false;
       }
 
       if (kIsWeb) {
+        final okSec = await securityVerifyFuture;
+        if (!okSec) return false;
+        final photoNumber = await photoNumberFuture;
         final webBytes = await rawFile.readAsBytes();
+        if (mounted) {
+          _launchFlyToGalleryAnimation(memoryBytes: webBytes);
+        }
         final stampedWebBytes =
             await WatermarkService.instance.applyWatermarkToBytes(
           imageBytes: webBytes,
@@ -2523,7 +4008,7 @@ class _CameraScreenState extends State<CameraScreen>
           env: env,
           shortHash: (settings.showWatermark && settings.showHash)
               ? StorageService.shortSha256(
-                  StorageService.computeSha256Hex(webBytes))
+                  StorageService.computeBytesSha256(webBytes))
               : null,
           photoNumber: photoNumber,
           timestamp: timestamp,
@@ -2550,7 +4035,7 @@ class _CameraScreenState extends State<CameraScreen>
               _latestThumbnailPath = savedWebFile.path;
               _hasValidThumbnail = true;
             }
-            _mediaCount += 1;
+            _sessionUnseenCaptures += 1;
           });
           _thumbPopAnim.forward(from: 0.0);
           if (showDemoToast) _showMicroToast('Đã chụp ảnh (Web)');
@@ -2567,7 +4052,8 @@ class _CameraScreenState extends State<CameraScreen>
         compassHeading: compassHeading,
         gnss: gnss,
         env: env,
-        photoNumber: photoNumber,
+        photoNumberFuture: photoNumberFuture,
+        securityVerifyFuture: securityVerifyFuture,
         timestamp: timestamp,
         zoomLevel: zoomLevel,
         mirrorPhoto: shouldMirror,
@@ -2593,7 +4079,8 @@ class _CameraScreenState extends State<CameraScreen>
     double? compassHeading,
     required GnssSnapshot gnss,
     required EnvironmentData env,
-    int? photoNumber,
+    required Future<int?> photoNumberFuture,
+    required Future<bool> securityVerifyFuture,
     required DateTime timestamp,
     required double zoomLevel,
     required bool mirrorPhoto,
@@ -2601,9 +4088,19 @@ class _CameraScreenState extends State<CameraScreen>
     final rawFile = File(rawFilePath);
     File? stampedTempFile;
     try {
-      final rawBytes = await rawFile.readAsBytes();
+      final results = await Future.wait([
+        securityVerifyFuture,
+        photoNumberFuture,
+        rawFile.readAsBytes(),
+      ]);
+      final isCompliant = results[0] as bool;
+      if (!isCompliant) return;
+      final photoNumber = results[1] as int?;
+      final rawBytes = results[2] as Uint8List;
       final previewHash = (settings.showWatermark && settings.showHash)
-          ? StorageService.shortSha256(StorageService.computeSha256Hex(rawBytes))
+          ? StorageService.shortSha256(
+              StorageService.computeBytesSha256(rawBytes),
+            )
           : null;
 
       final stampedBytes =
@@ -2663,7 +4160,7 @@ class _CameraScreenState extends State<CameraScreen>
               _hasValidThumbnail = true;
             }
           }
-          _mediaCount += 1;
+          _sessionUnseenCaptures += 1;
         });
       }
     } catch (e) {
@@ -2689,6 +4186,7 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _toggleVideoRecording() async {
     _closeQuickTools();
     _closeFilterBar();
+    if (!_isRecordingVideo && !await _ensureCompliantBeforeCapture()) return;
     if (_isDemoMode) {
       HapticFeedback.mediumImpact();
       _showMicroToast('Quay video không khả dụng ở Demo');
@@ -2713,6 +4211,7 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _startVideoRecording() async {
+    if (!await _ensureCompliantBeforeCapture()) return;
     if (_controller == null ||
         !_isCameraInitialized ||
         _isRecordingVideo ||
@@ -2735,7 +4234,9 @@ class _CameraScreenState extends State<CameraScreen>
         address: _currentAddress ?? loc.currentAddress,
         heading: _compassHeadingNotifier.value ?? loc.effectiveHeading(pos),
         gnss: _currentGnss,
-        env: _currentEnv,
+        env: loc.currentEnvironment.hasData
+            ? loc.currentEnvironment
+            : _currentEnv,
         timestamp: DateTime.now(),
         settings: SettingsController.instance.settings,
         zoom: _currentZoomLevel,
@@ -2854,7 +4355,11 @@ class _CameraScreenState extends State<CameraScreen>
           _compassHeadingNotifier.value ??
           loc.effectiveHeading(pos),
       gnss: snap?.gnss ?? _currentGnss,
-      env: snap?.env ?? _currentEnv,
+      env: (snap?.env.hasData ?? false)
+          ? snap!.env
+          : (loc.currentEnvironment.hasData
+              ? loc.currentEnvironment
+              : _currentEnv),
       timestamp: snap?.timestamp ?? DateTime.now(),
       zoomLevel: snap?.zoom ?? _currentZoomLevel,
     ));
@@ -2955,7 +4460,7 @@ class _CameraScreenState extends State<CameraScreen>
         setState(() {
           _latestThumbnailPath = savedVideo.path;
           _hasValidThumbnail = true;
-          _mediaCount += 1;
+          _sessionUnseenCaptures += 1;
         });
         _thumbPopAnim.forward(from: 0.0);
         _showMicroToast(didBurnIn ? 'Đã lưu video có tem GPS' : 'Đã lưu video');
@@ -3045,6 +4550,7 @@ class _CameraScreenState extends State<CameraScreen>
                   : (geo.screenW * 0.75).clamp(236.0, 340.0);
 
               final Widget mainCameraCanvas = Stack(
+                key: _stageStackKey,
                 fit: StackFit.expand,
                 children: [
                   // Layer 1: Unified studio/cinema canvas transitioning smoothly
@@ -3062,7 +4568,17 @@ class _CameraScreenState extends State<CameraScreen>
                     ),
                   ),
 
-                  // Layer 3: Portrait Top Bar & Bottom Deck OR Landscape Rails
+                  // Layer 3: Dismiss scrim when filter strip is open (below top bar)
+                  if (_isFilterBarOpen)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: _closeFilterBar,
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+
+                  // Layer 4: Portrait Top Bar (with collapsible filter tray) & Bottom Deck OR Landscape Rails
                   if (!geo.isLandscape) ...[
                     Positioned(
                       top: 0,
@@ -3104,87 +4620,37 @@ class _CameraScreenState extends State<CameraScreen>
                       width: geo.rightRailTotalW,
                       child: _buildLandscapeRightRail(colors, geo),
                     ),
+                    Positioned(
+                      top: geo.safeTop + 8.0,
+                      left: geo.leftChromeEnd + 10.0,
+                      right: geo.rightRailTotalW + 10.0,
+                      child: AnimatedSize(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.topCenter,
+                        child: (_isFilterBarOpen &&
+                                !_isRecordingVideo &&
+                                !_isQuickToolsOpen)
+                            ? KeyedSubtree(
+                                key: const ValueKey('filter_picker_bar'),
+                                child: _buildFilterPickerBar(
+                                  settings,
+                                  colors: colors,
+                                  labelsOverVf: true,
+                                  swatchesOverVf: true,
+                                ),
+                              )
+                            : const SizedBox(
+                                key: ValueKey('filter_picker_bar_empty'),
+                                width: double.infinity,
+                                height: 0,
+                              ),
+                      ),
+                    ),
                   ],
 
-                  // Layer 3.5: Rotating Curved Arc Zoom Ring overlay
-                  Positioned(
-                    bottom: geo.isLandscape
-                        ? (geo.safeBottom + 4.0)
-                        : math.max(0.0, geo.bottomDeckTotalH - geo.zoomRowH),
-                    left: geo.isLandscape ? geo.leftChromeEnd : 0.0,
-                    right: geo.isLandscape ? geo.rightRailTotalW : 0.0,
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 200),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, anim) => FadeTransition(
-                        opacity: anim,
-                        child: ScaleTransition(
-                          scale: Tween<double>(begin: 0.94, end: 1.0)
-                              .animate(anim),
-                          alignment: Alignment.bottomCenter,
-                          child: child,
-                        ),
-                      ),
-                      child: (_isZoomDialExpanded &&
-                              _canZoom &&
-                              !_isQuickToolsOpen)
-                          ? KeyedSubtree(
-                              key: const ValueKey('expanded_arc_zoom_dial'),
-                              child: _buildExpandedArcZoomDial(colors, geo),
-                            )
-                          : const SizedBox.shrink(
-                              key: ValueKey('expanded_arc_zoom_dial_empty'),
-                            ),
-                    ),
-                  ),
-
-                  // Layer 4: Floating live Filter Bar dismiss scrim & strip
-                  if (_isFilterBarOpen)
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _closeFilterBar,
-                        child: const SizedBox.expand(),
-                      ),
-                    ),
-                  Positioned(
-                    bottom: geo.isLandscape
-                        ? (geo.safeBottom + 48.0)
-                        : (geo.bottomDeckTotalH + 8.0),
-                    left: geo.isLandscape ? (geo.leftChromeEnd + 10.0) : 12.0,
-                    right: geo.isLandscape ? (geo.rightRailTotalW + 10.0) : 12.0,
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 200),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, anim) => FadeTransition(
-                        opacity: anim,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0, 0.08),
-                            end: Offset.zero,
-                          ).animate(anim),
-                          child: ScaleTransition(
-                            scale: Tween<double>(begin: 0.94, end: 1.0)
-                                .animate(anim),
-                            alignment: Alignment.bottomCenter,
-                            child: child,
-                          ),
-                        ),
-                      ),
-                      child: (_isFilterBarOpen &&
-                              !_isRecordingVideo &&
-                              !_isQuickToolsOpen)
-                          ? KeyedSubtree(
-                              key: const ValueKey('filter_picker_bar'),
-                              child: _buildFilterPickerBar(settings),
-                            )
-                          : const SizedBox.shrink(
-                              key: ValueKey('filter_picker_bar_empty'),
-                            ),
-                    ),
-                  ),
+                  // Layer 5: Fly-to-gallery captured thumbnail arcs
+                  if (_flyingThumbs.isNotEmpty) _buildFlyingThumbnailsOverlay(),
                 ],
               );
 
@@ -3370,38 +4836,58 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       ),
       _buildTopIconSlot(
-        tooltip: _isRecordingVideo ? 'Đèn trợ sáng' : 'Đèn Flash',
+        tooltip: (_isRecordingVideo || _cameraMode == CameraMode.video)
+            ? 'Đèn trợ sáng'
+            : (_isFrontCameraActive && !_hasFlash
+                ? 'Đèn màn hình selfie'
+                : 'Đèn Flash'),
         onTap: _toggleFlash,
         iconTurns: iconTurns,
-        enabled: _hasFlash,
+        enabled: _hasFlash || _isFrontCameraActive,
         slotSize: slotSize,
-        child: _isRecordingVideo
-            ? Icon(
-                _isVideoTorchOn
-                    ? Icons.flashlight_on_rounded
-                    : Icons.flashlight_off_rounded,
-                size: 21,
-                color: _isVideoTorchOn ? activeInk : baseInk,
-              )
-            : (_currentFlashMode == FlashMode.torch
+        child: (_isRecordingVideo || _cameraMode == CameraMode.video)
+            ? (_isFrontCameraActive && !_hasFlash
                 ? Icon(
-                    Icons.flashlight_on_rounded,
+                    _selfieFillLight
+                        ? Icons.wb_incandescent_rounded
+                        : Icons.wb_incandescent_outlined,
                     size: 21,
-                    color: activeInk,
+                    color: _selfieFillLight ? activeInk : baseInk,
                   )
-                : SizedBox(
-                    width: 24,
-                    height: 22,
-                    child: CustomPaint(
-                      painter: _FlashIconPainter(
-                        mode: _currentFlashMode,
-                        color: _currentFlashMode != FlashMode.off
-                            ? activeInk
-                            : baseInk,
-                        badgeColor: activeInk,
-                      ),
-                    ),
-                  )),
+                : Icon(
+                    _isVideoTorchOn
+                        ? Icons.flashlight_on_rounded
+                        : Icons.flashlight_off_rounded,
+                    size: 21,
+                    color: _isVideoTorchOn ? activeInk : baseInk,
+                  ))
+            : (_isFrontCameraActive && !_hasFlash
+                ? Icon(
+                    _selfieFillLight
+                        ? Icons.wb_incandescent_rounded
+                        : Icons.wb_incandescent_outlined,
+                    size: 21,
+                    color: _selfieFillLight ? activeInk : baseInk,
+                  )
+                : (_currentFlashMode == FlashMode.torch
+                    ? Icon(
+                        Icons.flashlight_on_rounded,
+                        size: 21,
+                        color: activeInk,
+                      )
+                    : SizedBox(
+                        width: 24,
+                        height: 22,
+                        child: CustomPaint(
+                          painter: FlashIconPainter(
+                            mode: _currentFlashMode,
+                            color: _currentFlashMode != FlashMode.off
+                                ? activeInk
+                                : baseInk,
+                            badgeColor: activeInk,
+                          ),
+                        ),
+                      ))),
       ),
       _buildTopIconSlot(
         tooltip: 'Bộ lọc màu',
@@ -3417,7 +4903,7 @@ class _CameraScreenState extends State<CameraScreen>
               width: 22,
               height: 21,
               child: CustomPaint(
-                painter: _FilterTriadIconPainter(
+                painter: FilterTriadIconPainter(
                   color: (_isFilterBarOpen ||
                           settings.colorFilter != CameraFilterPreset.none)
                       ? activeInk
@@ -3478,6 +4964,12 @@ class _CameraScreenState extends State<CameraScreen>
   ) {
     final overlayT = geo.anyOverT.clamp(0.0, 1.0);
     final slotSize = math.min(42.0, geo.topBarH);
+    final showFilterTray =
+        _isFilterBarOpen && !_isRecordingVideo && !_isQuickToolsOpen;
+    final trayTopY = geo.topChromeEnd;
+    final swatchesOverVf = (trayTopY + 12.0) >= geo.vfRect.top;
+    final labelsOverVf = (trayTopY + 42.0) >= geo.vfRect.top;
+
     return Stack(
       children: [
         if (overlayT > 0.01)
@@ -3485,7 +4977,7 @@ class _CameraScreenState extends State<CameraScreen>
             top: 0,
             left: 0,
             right: 0,
-            height: geo.topChromeEnd + 22.0,
+            height: geo.topChromeEnd + (showFilterTray ? 68.0 : 22.0),
             child: IgnorePointer(
               child: Opacity(
                 opacity: overlayT,
@@ -3506,26 +4998,55 @@ class _CameraScreenState extends State<CameraScreen>
               ),
             ),
           ),
-        Container(
-          color: Color.lerp(colors.bgChrome, Colors.transparent, overlayT),
-          padding: EdgeInsets.only(top: geo.safeTop),
-          child: SizedBox(
-            height: geo.topBarH,
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: geo.screenW < 340 ? 6 : 10,
-              ),
-              child: Row(
-                children: _buildTopActionSlots(
-                  colors,
-                  settings,
-                  iconTurns,
-                  overlayT: overlayT,
-                  slotSize: slotSize,
-                ).map((w) => Expanded(child: Center(child: w))).toList(),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              color: Color.lerp(colors.bgChrome, Colors.transparent, overlayT),
+              padding: EdgeInsets.only(top: geo.safeTop),
+              child: SizedBox(
+                height: geo.topBarH,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: geo.screenW < 340 ? 6 : 10,
+                  ),
+                  child: Row(
+                    children: _buildTopActionSlots(
+                      colors,
+                      settings,
+                      iconTurns,
+                      overlayT: overlayT,
+                      slotSize: slotSize,
+                    ).map((w) => Expanded(child: Center(child: w))).toList(),
+                  ),
+                ),
               ),
             ),
-          ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              reverseDuration: const Duration(milliseconds: 180),
+              alignment: Alignment.topCenter,
+              child: showFilterTray
+                  ? KeyedSubtree(
+                      key: const ValueKey('filter_picker_bar'),
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 4, bottom: 6),
+                        child: _buildFilterPickerBar(
+                          settings,
+                          colors: colors,
+                          labelsOverVf: labelsOverVf,
+                          swatchesOverVf: swatchesOverVf,
+                        ),
+                      ),
+                    )
+                  : const SizedBox(
+                      key: ValueKey('filter_picker_bar_empty'),
+                      width: double.infinity,
+                      height: 0,
+                    ),
+            ),
+          ],
         ),
       ],
     );
@@ -3579,14 +5100,16 @@ class _CameraScreenState extends State<CameraScreen>
     final hasQuickNote =
         (settings.showCustomNote && settings.customNote.trim().isNotEmpty) ||
             (settings.showProject && settings.projectName.trim().isNotEmpty);
-    final hasSavedPlaceActive =
-        settings.useCustomAddress || settings.activeSavedPlaceId != null;
+    final hasSavedPlaceActive = settings.activeSavedPlaceId != null;
     final modeSubtitle = switch (_cameraMode) {
       CameraMode.photo =>
         'Chụp ảnh · ${_currentZoomLevel.toStringAsFixed(1)}×',
       CameraMode.video =>
         'Quay video · ${SettingsController.instance.clampVideoQuality(settings.videoQuality).displayName}',
       CameraMode.compare => 'Đối chiếu trước / sau',
+      CameraMode.scan => _pendingScanPages.isEmpty
+          ? 'Quét tài liệu'
+          : 'Quét tài liệu · ${_pendingScanPages.length} trang',
     };
     final hPad = drawerWidth < 260 ? 12.0 : 16.0;
 
@@ -3690,8 +5213,18 @@ class _CameraScreenState extends State<CameraScreen>
         onTap: () {
           HapticFeedback.selectionClick();
           final next = !settings.showCompassHud;
+          final locService = LocationService.instance;
           SettingsController.instance.updateSettings(showCompassHud: next);
-          _showMicroToast(next ? 'La bàn nổi: Bật' : 'La bàn nổi: Tắt');
+          if (next &&
+              (!locService.hasCompassHardware ||
+                  locService.isCompassUncalibrated)) {
+            _showMicroToast(
+              locService.compassUnavailableReason ??
+                  'Thiết bị không có cảm biến la bàn',
+            );
+          } else {
+            _showMicroToast(next ? 'La bàn nổi: Bật' : 'La bàn nổi: Tắt');
+          }
         },
       ),
       if (settings.showCompassHud)
@@ -3713,6 +5246,39 @@ class _CameraScreenState extends State<CameraScreen>
             );
           },
         ),
+      _drawerGridTile(
+        colors: colors,
+        icon: Icons.thermostat_rounded,
+        label: 'Áp suất / Nhiệt độ',
+        active: settings.showSensorData,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !settings.showSensorData;
+          SettingsController.instance.updateSettings(showSensorData: next);
+          if (next) {
+            LocationService.instance.startEnvironmentMonitoring(force: true);
+            _showMicroToast('Áp suất & Nhiệt độ: Bật');
+            unawaited(
+              LocationService.instance
+                  .refreshEnvironmentNow(forceWeather: true)
+                  .then((res) {
+                if (!mounted ||
+                    !SettingsController.instance.settings.showSensorData) {
+                  return;
+                }
+                if (!res.hasData) {
+                  _showMicroToast(
+                    res.unavailableSummary ??
+                        'Máy không có cảm biến áp kế/nhiệt độ — cần mạng để lấy thời tiết',
+                  );
+                }
+              }),
+            );
+          } else {
+            _showMicroToast('Áp suất & Nhiệt độ: Tắt');
+          }
+        },
+      ),
     ];
 
     final noteSubtitle = settings.showCustomNote &&
@@ -3722,10 +5288,8 @@ class _CameraScreenState extends State<CameraScreen>
             ? settings.projectName.trim()
             : 'Thêm tên công trình hoặc ghi chú hiện trường');
     final savedPlaceSubtitle = hasSavedPlaceActive
-        ? (settings.customAddress.trim().isNotEmpty
-            ? settings.customAddress.trim()
-            : 'Đang dùng địa điểm đã ghim')
-        : 'Đang tự động lấy địa chỉ theo GPS';
+        ? 'Đang dùng mốc GPS tham chiếu (địa chỉ vẫn tự động)'
+        : 'Chọn mốc tham chiếu đo khoảng cách';
     final loc = LocationService.instance;
     final anchorDist = loc
         .distanceFromAnchor(_currentPosition ?? loc.currentPosition)
@@ -3958,9 +5522,22 @@ class _CameraScreenState extends State<CameraScreen>
                                 ? 'Đang dùng logo tùy chỉnh · Chạm để đổi'
                                 : 'Đang dùng logo mặc định · Chạm để đổi ảnh',
                             active: settings.customLogoBase64.trim().isNotEmpty,
+                            trailingLabel:
+                                settings.customLogoBase64.trim().isNotEmpty
+                                    ? 'Đặt lại'
+                                    : null,
+                            trailingKey:
+                                const ValueKey('quick_reset_custom_logo'),
                             onTap: () {
                               _closeQuickTools();
                               _openStampStudio(initialTab: 2);
+                            },
+                            onTrailingTap: () {
+                              HapticFeedback.selectionClick();
+                              SettingsController.instance.updateSettings(
+                                customLogoBase64: '',
+                              );
+                              _showMicroToast('Đã đặt lại logo mặc định');
                             },
                           ),
                         ],
@@ -3971,9 +5548,21 @@ class _CameraScreenState extends State<CameraScreen>
                           title: 'Ghi chú / Dự án',
                           subtitle: noteSubtitle,
                           active: hasQuickNote,
+                          trailingLabel: hasQuickNote ? 'Đặt lại' : null,
+                          trailingKey: const ValueKey('quick_reset_note'),
                           onTap: () {
                             _closeQuickTools();
                             _openQuickSurveyNoteSheet();
+                          },
+                          onTrailingTap: () {
+                            HapticFeedback.selectionClick();
+                            SettingsController.instance.updateSettings(
+                              showProject: false,
+                              projectName: '',
+                              showCustomNote: false,
+                              customNote: '',
+                            );
+                            _showMicroToast('Đã đặt lại ghi chú & dự án');
                           },
                         ),
                         const SizedBox(height: 8),
@@ -3982,12 +5571,26 @@ class _CameraScreenState extends State<CameraScreen>
                           icon: hasSavedPlaceActive
                               ? Icons.bookmark_rounded
                               : Icons.bookmark_border_rounded,
-                          title: 'Địa điểm hiển thị',
+                          title: 'Mốc vị trí tham chiếu',
                           subtitle: savedPlaceSubtitle,
                           active: hasSavedPlaceActive,
+                          trailingLabel:
+                              hasSavedPlaceActive ? 'Đặt lại' : null,
+                          trailingKey:
+                              const ValueKey('quick_reset_saved_place'),
                           onTap: () {
                             _closeQuickTools();
                             _openSavedPlacesQuickPicker();
+                          },
+                          onTrailingTap: () async {
+                            HapticFeedback.selectionClick();
+                            await SettingsController.instance.updateSettings(
+                              clearActiveSavedPlaceId: true,
+                            );
+                            await LocationService.instance.clearDistanceAnchor();
+                            if (mounted) {
+                              _showMicroToast('Đã bỏ chọn mốc tham chiếu');
+                            }
                           },
                         ),
                         const SizedBox(height: 8),
@@ -4026,6 +5629,28 @@ class _CameraScreenState extends State<CameraScreen>
                             _closeQuickTools();
                             _openOfflineHub();
                           },
+                        ),
+                        const SizedBox(height: 10),
+                        Center(
+                          child: TextButton.icon(
+                            key: const ValueKey('quick_reset_all_btn'),
+                            onPressed: _confirmResetAllDefaults,
+                            style: TextButton.styleFrom(
+                              foregroundColor: colors.ink2,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                            ),
+                            icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                            label: const Text(
+                              'Đặt lại mặc định',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -4082,121 +5707,77 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
+  Future<void> _confirmResetAllDefaults() async {
+    if (!mounted) return;
+    final c = context.fulook;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: c.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Đặt lại mặc định?',
+          style: TextStyle(
+            color: c.ink,
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Text(
+          'Khôi phục tem ảnh, logo, cỡ chữ, màu sắc và tùy chọn máy ảnh về mặc định ban đầu.',
+          style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text('Hủy', style: TextStyle(color: c.ink2)),
+          ),
+          TextButton(
+            key: const ValueKey('quick_reset_all_confirm'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: c.skyDeep),
+            child: const Text(
+              'Đặt lại',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    HapticFeedback.mediumImpact();
+    await SettingsController.instance.resetToDefaults();
+    await LocationService.instance.clearDistanceAnchor();
+    if (!mounted) return;
+    setState(() {
+      _selfieFillLight = false;
+      _evValue = 0.0;
+      _isAeAfLocked = false;
+    });
+    _showMicroToast('Đã khôi phục cài đặt mặc định');
+  }
+
   Widget _buildQuickScaleControl(
     FulookColors colors,
     SettingsModel settings,
   ) {
     final scaleVal = settings.fontScalePercent.clamp(60.0, 180.0);
-    final scalePct = scaleVal.round();
-
-    void applyScale(double next) {
-      final clamped = next.clamp(60.0, 180.0);
-      HapticFeedback.selectionClick();
-      SettingsController.instance.updateSettings(fontScalePercent: clamped);
-    }
-
-    Widget stepButton({
-      required IconData icon,
-      required bool enabled,
-      required VoidCallback onTap,
-    }) {
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: enabled ? onTap : null,
-        child: Container(
-          width: 26,
-          height: 26,
-          decoration: BoxDecoration(
-            color: colors.bgControl,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(
-            icon,
-            size: 15,
-            color: enabled ? colors.ink : colors.muted,
-          ),
-        ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            Text(
-              'Cỡ tem',
-              style: TextStyle(
-                color: colors.ink2,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: colors.skyTint,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                '$scalePct%',
-                style: TextStyle(
-                  color: colors.skyText,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 2),
-        Row(
-          children: [
-            stepButton(
-              icon: Icons.remove_rounded,
-              enabled: scaleVal > 60.0,
-              onTap: () => applyScale((scaleVal - 5.0).roundToDouble()),
-            ),
-            Expanded(
-              child: SliderTheme(
-                data: SliderThemeData(
-                  activeTrackColor: colors.skyDeep,
-                  inactiveTrackColor: colors.bgControl,
-                  thumbColor: colors.skyDeep,
-                  overlayColor: colors.sky.withValues(alpha: 0.16),
-                  trackHeight: 3,
-                  showValueIndicator: ShowValueIndicator.never,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 7,
-                  ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 13,
-                  ),
-                ),
-                child: Slider(
-                  min: 60,
-                  max: 180,
-                  divisions: 24,
-                  value: scaleVal,
-                  onChanged: (v) {
-                    HapticFeedback.selectionClick();
-                    SettingsController.instance.updateSettings(
-                      fontScalePercent: v,
-                    );
-                  },
-                ),
-              ),
-            ),
-            stepButton(
-              icon: Icons.add_rounded,
-              enabled: scaleVal < 180.0,
-              onTap: () => applyScale((scaleVal + 5.0).roundToDouble()),
-            ),
-          ],
-        ),
-      ],
+    return _buildQuickPercentSliderControl(
+      colors: colors,
+      title: 'Cỡ tem',
+      value: scaleVal,
+      min: 60.0,
+      max: 180.0,
+      divisions: 24,
+      step: 5.0,
+      resetKey: const ValueKey('quick_reset_font_scale'),
+      onChanged: (v) =>
+          SettingsController.instance.updateSettings(fontScalePercent: v),
+      onReset: () {
+        HapticFeedback.selectionClick();
+        SettingsController.instance.updateSettings(fontScalePercent: 100.0);
+        _showMicroToast('Cỡ tem: 100%');
+      },
     );
   }
 
@@ -4205,12 +5786,44 @@ class _CameraScreenState extends State<CameraScreen>
     SettingsModel settings,
   ) {
     final logoVal = settings.logoSizePercent.clamp(40.0, 300.0);
-    final logoPct = logoVal.round();
+    return _buildQuickPercentSliderControl(
+      colors: colors,
+      title: 'Cỡ logo',
+      value: logoVal,
+      min: 40.0,
+      max: 300.0,
+      divisions: 26,
+      step: 10.0,
+      resetKey: const ValueKey('quick_reset_logo_scale'),
+      onChanged: (v) => SettingsController.instance
+          .updateSettings(logoSizePercent: v.roundToDouble()),
+      onReset: () {
+        HapticFeedback.selectionClick();
+        SettingsController.instance.updateSettings(logoSizePercent: 100.0);
+        _showMicroToast('Cỡ logo: 100%');
+      },
+    );
+  }
 
-    void applyLogoScale(double next) {
-      final clamped = next.clamp(40.0, 300.0);
+  /// Shared percentage slider row with step buttons and one-tap 100% reset.
+  Widget _buildQuickPercentSliderControl({
+    required FulookColors colors,
+    required String title,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required double step,
+    required Key resetKey,
+    required ValueChanged<double> onChanged,
+    required VoidCallback onReset,
+  }) {
+    final pct = value.round();
+    final isCustom = (value - 100.0).abs() >= 1.0;
+
+    void applyStep(double next) {
       HapticFeedback.selectionClick();
-      SettingsController.instance.updateSettings(logoSizePercent: clamped);
+      onChanged(next.clamp(min, max).roundToDouble());
     }
 
     Widget stepButton({
@@ -4244,7 +5857,7 @@ class _CameraScreenState extends State<CameraScreen>
         Row(
           children: [
             Text(
-              'Cỡ logo',
+              title,
               style: TextStyle(
                 color: colors.ink2,
                 fontSize: 12,
@@ -4252,6 +5865,31 @@ class _CameraScreenState extends State<CameraScreen>
               ),
             ),
             const Spacer(),
+            if (isCustom) ...[
+              GestureDetector(
+                key: resetKey,
+                behavior: HitTestBehavior.opaque,
+                onTap: onReset,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: colors.bgControl,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: colors.hairline, width: 0.8),
+                  ),
+                  child: Text(
+                    'Đặt lại',
+                    style: TextStyle(
+                      color: colors.ink2,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
@@ -4259,7 +5897,7 @@ class _CameraScreenState extends State<CameraScreen>
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
-                '$logoPct%',
+                '$pct%',
                 style: TextStyle(
                   color: colors.skyText,
                   fontSize: 11,
@@ -4274,8 +5912,8 @@ class _CameraScreenState extends State<CameraScreen>
           children: [
             stepButton(
               icon: Icons.remove_rounded,
-              enabled: logoVal > 40.0,
-              onTap: () => applyLogoScale((logoVal - 10.0).roundToDouble()),
+              enabled: value > min,
+              onTap: () => applyStep(value - step),
             ),
             Expanded(
               child: SliderTheme(
@@ -4294,23 +5932,21 @@ class _CameraScreenState extends State<CameraScreen>
                   ),
                 ),
                 child: Slider(
-                  min: 40,
-                  max: 300,
-                  divisions: 26,
-                  value: logoVal,
+                  min: min,
+                  max: max,
+                  divisions: divisions,
+                  value: value,
                   onChanged: (v) {
                     HapticFeedback.selectionClick();
-                    SettingsController.instance.updateSettings(
-                      logoSizePercent: v.roundToDouble(),
-                    );
+                    onChanged(v);
                   },
                 ),
               ),
             ),
             stepButton(
               icon: Icons.add_rounded,
-              enabled: logoVal < 300.0,
-              onTap: () => applyLogoScale((logoVal + 10.0).roundToDouble()),
+              enabled: value < max,
+              onTap: () => applyStep(value + step),
             ),
           ],
         ),
@@ -4318,37 +5954,29 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  Widget _buildFilterPickerBar(SettingsModel settings) {
+  Widget _buildFilterPickerBar(
+    SettingsModel settings, {
+    required FulookColors colors,
+    bool labelsOverVf = true,
+    bool swatchesOverVf = true,
+  }) {
     return Center(
-      child: Container(
-        key: const ValueKey('filter_picker_bar'),
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 7),
-        decoration: BoxDecoration(
-          color: const Color(0xD90B1120),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.16),
-            width: 0.9,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.42),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               for (int i = 0; i < CameraFilterPreset.values.length; i++) ...[
-                if (i > 0) const SizedBox(width: 8),
+                if (i > 0) const SizedBox(width: 15),
                 _buildFilterSwatchItem(
                   preset: CameraFilterPreset.values[i],
                   selected:
                       settings.colorFilter == CameraFilterPreset.values[i],
+                  colors: colors,
+                  labelOverVf: labelsOverVf,
+                  swatchOverVf: swatchesOverVf,
                 ),
               ],
             ],
@@ -4361,10 +5989,13 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildFilterSwatchItem({
     required CameraFilterPreset preset,
     required bool selected,
+    required FulookColors colors,
+    bool labelOverVf = true,
+    bool swatchOverVf = true,
   }) {
     final matrix = preset.colorMatrix;
     Widget preview = const CustomPaint(
-      painter: _FilterSampleThumbPainter(),
+      painter: FilterSampleThumbPainter(),
     );
     if (matrix != null) {
       preview = ColorFiltered(
@@ -4372,6 +6003,15 @@ class _CameraScreenState extends State<CameraScreen>
         child: preview,
       );
     }
+
+    final borderColor = swatchOverVf
+        ? (selected ? Colors.white : Colors.white.withValues(alpha: 0.48))
+        : (selected
+            ? colors.skyDeep
+            : colors.ink2.withValues(alpha: 0.30));
+    final labelColor = labelOverVf
+        ? (selected ? Colors.white : Colors.white.withValues(alpha: 0.84))
+        : (selected ? colors.ink : colors.ink2);
 
     return Semantics(
       button: true,
@@ -4387,34 +6027,50 @@ class _CameraScreenState extends State<CameraScreen>
             AnimatedContainer(
               duration: _snapDur,
               curve: _snapCurve,
-              width: selected ? 44 : 40,
-              height: selected ? 44 : 40,
-              padding: const EdgeInsets.all(2),
+              width: selected ? 40 : 36,
+              height: selected ? 40 : 36,
+              padding: const EdgeInsets.all(1.5),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(11),
                 border: Border.all(
-                  color: selected
-                      ? Colors.white
-                      : Colors.white.withValues(alpha: 0.22),
+                  color: borderColor,
                   width: selected ? 2.0 : 1.0,
                 ),
+                boxShadow: swatchOverVf
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: selected ? 0.50 : 0.34,
+                          ),
+                          blurRadius: selected ? 8 : 5,
+                          offset: const Offset(0, 1.5),
+                        ),
+                      ]
+                    : [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: selected ? 0.14 : 0.08,
+                          ),
+                          blurRadius: selected ? 6 : 3,
+                          offset: const Offset(0, 1),
+                        ),
+                      ],
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(9.5),
+                borderRadius: BorderRadius.circular(9),
                 child: SizedBox.expand(child: preview),
               ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3.5),
             Text(
               preset.displayName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: selected
-                    ? Colors.white
-                    : Colors.white.withValues(alpha: 0.72),
+                color: labelColor,
                 fontSize: 10.5,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                shadows: labelOverVf ? _compareHudShadows : null,
               ),
             ),
           ],
@@ -4571,6 +6227,7 @@ class _CameraScreenState extends State<CameraScreen>
     required String subtitle,
     required bool active,
     String? trailingLabel,
+    Key? trailingKey,
     required VoidCallback onTap,
     VoidCallback? onTrailingTap,
   }) {
@@ -4627,6 +6284,7 @@ class _CameraScreenState extends State<CameraScreen>
             if (trailingLabel != null && onTrailingTap != null) ...[
               const SizedBox(width: 6),
               GestureDetector(
+                key: trailingKey,
                 behavior: HitTestBehavior.opaque,
                 onTap: onTrailingTap,
                 child: Container(
@@ -4728,9 +6386,35 @@ class _CameraScreenState extends State<CameraScreen>
               math.max(1.0, stageConstraints.maxWidth),
               math.max(1.0, stageConstraints.maxHeight),
             );
+            _lastViewfinderSize = vfSize;
+            _lastViewfinderLandscape = geo.isLandscape;
+            // Compass & Watermark stay strictly fixed in their exact configured
+            // positions — NEVER displaced by filter bar, zoom dial, or banners.
+            final double? compassTopY =
+                settings.showCompassHud ? safeTopInVf : null;
+            final bool compassOnLeft =
+                settings.showWatermark && wmIsTop && !wmIsLeft;
+
             double nextTopY = safeTopInVf;
             final double? compareTopY = showCompareControls ? nextTopY : null;
-            if (showCompareControls) nextTopY += 46.0;
+            if (showCompareControls) nextTopY += 42.0;
+            final double? scanBatchTopY =
+                (_cameraMode == CameraMode.scan && _pendingScanPages.isNotEmpty)
+                    ? nextTopY
+                    : null;
+            if (scanBatchTopY != null) nextTopY += 36.0;
+            final double? scanDetectedTopY = (_cameraMode == CameraMode.scan &&
+                    _liveScanQuad != null &&
+                    _liveScanQuad!.autoDetected)
+                ? nextTopY
+                : null;
+            if (scanDetectedTopY != null) nextTopY += 32.0;
+            final double? scanEnhanceTopY = (_cameraMode == CameraMode.scan &&
+                    !_showScanSavedToast &&
+                    !_isRecordingVideo)
+                ? nextTopY
+                : null;
+            if (scanEnhanceTopY != null) nextTopY += 32.0;
             final double? videoRecTopY = _isRecordingVideo ? nextTopY : null;
             if (_isRecordingVideo) nextTopY += 36.0;
             final double? intervalTopY =
@@ -4742,11 +6426,10 @@ class _CameraScreenState extends State<CameraScreen>
             final double? aeAfTopY =
                 (_isAeAfLocked && !_isRecordingVideo) ? nextTopY : null;
             if (aeAfTopY != null) nextTopY += 36.0;
-            final double centerBannerEndY = nextTopY;
-            final double? compassTopY =
-                settings.showCompassHud ? nextTopY : null;
-            if (compassTopY != null) nextTopY += 34.0;
-            final double toastTopY = nextTopY;
+            final double toastTopY =
+                (compassTopY != null && nextTopY < safeTopInVf + 34.0)
+                    ? safeTopInVf + 34.0
+                    : nextTopY;
 
             return Stack(
               fit: StackFit.expand,
@@ -4756,13 +6439,15 @@ class _CameraScreenState extends State<CameraScreen>
                   _buildSelfieFillLightOverlay(),
                 if (_ghostEnabled || _cameraMode == CameraMode.compare)
                   _buildGhostOverlayImage(colors, vfSize, geo),
+                if (_cameraMode == CameraMode.scan)
+                  _buildScanFramingGuide(geo),
                 if (settings.gridType == GridOverlayType.thirds)
                   const IgnorePointer(
-                    child: CustomPaint(painter: _RuleOfThirdsGridPainter()),
+                    child: CustomPaint(painter: RuleOfThirdsGridPainter()),
                   )
                 else if (settings.gridType == GridOverlayType.crosshair)
                   const IgnorePointer(
-                    child: CustomPaint(painter: _CrosshairGridPainter()),
+                    child: CustomPaint(painter: CrosshairGridPainter()),
                   ),
                 if (settings.showLevel) _buildHorizonSpiritLevel(colors, geo),
                 if (settings.showWatermark && geo.bottomOverT < 0.99)
@@ -4811,9 +6496,6 @@ class _CameraScreenState extends State<CameraScreen>
                     vfSize,
                     quarterTurns,
                     geo,
-                    topBannerEndY: centerBannerEndY > safeTopInVf
-                        ? centerBannerEndY
-                        : null,
                   ),
                 if (_showFocusEvOverlay && _focusPoint != null)
                   _buildFocusAndEvOverlay(colors, vfSize, geo),
@@ -4856,12 +6538,70 @@ class _CameraScreenState extends State<CameraScreen>
                 if (compareTopY != null)
                   Positioned(
                     top: compareTopY,
-                    left: safeSideLeft,
-                    right: safeSideRight,
+                    left: (compassTopY != null && compassOnLeft)
+                        ? safeSideLeft + 92.0
+                        : safeSideLeft,
+                    right: (compassTopY != null && !compassOnLeft)
+                        ? safeSideRight + 92.0
+                        : safeSideRight,
                     child: _buildCompareControlBar(
                       colors,
-                      math.max(120.0, vfSize.width - safeSideLeft - safeSideRight),
+                      math.max(
+                        120.0,
+                        vfSize.width -
+                            safeSideLeft -
+                            safeSideRight -
+                            (compassTopY != null ? 92.0 : 0.0),
+                      ),
                     ),
+                  ),
+                if (scanBatchTopY != null)
+                  Positioned(
+                    top: scanBatchTopY,
+                    left: safeSideLeft,
+                    right: safeSideRight,
+                    child: Center(child: _buildScanBatchPill(colors)),
+                  ),
+                if (scanDetectedTopY != null)
+                  Positioned(
+                    top: scanDetectedTopY,
+                    left: safeSideLeft,
+                    right: safeSideRight,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: FadeTransition(
+                          opacity: _scanDetectFadeAnim,
+                          child: _hudPill(
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.document_scanner_rounded,
+                                  size: 13,
+                                  color: Colors.white,
+                                ),
+                                SizedBox(width: 6),
+                                Text(
+                                  'Đã nhận diện tài liệu',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (scanEnhanceTopY != null)
+                  Positioned(
+                    top: scanEnhanceTopY,
+                    left: safeSideLeft,
+                    right: safeSideRight,
+                    child: Center(child: _buildScanEnhanceToggleChip(colors)),
                   ),
                 if (videoRecTopY != null)
                   Positioned(
@@ -4932,6 +6672,13 @@ class _CameraScreenState extends State<CameraScreen>
                       ),
                     ),
                   ),
+                if (_showScanSavedToast)
+                  Positioned(
+                    top: toastTopY,
+                    left: safeSideLeft + 6,
+                    right: safeSideRight + 6,
+                    child: Center(child: _buildScanSavedToastPill(colors)),
+                  ),
                 if (_microToastMessage != null)
                   Positioned(
                     top: toastTopY,
@@ -4959,15 +6706,19 @@ class _CameraScreenState extends State<CameraScreen>
                   ),
                 if (_canZoom)
                   Positioned(
-                    top: toastTopY + (_microToastMessage != null ? 38.0 : 0.0),
+                    top: toastTopY +
+                        ((_microToastMessage != null || _showScanSavedToast)
+                            ? 38.0
+                            : 0.0),
                     left: safeSideLeft + 10,
                     right: safeSideRight + 10,
                     child: IgnorePointer(
                       child: Center(
                         child: AnimatedOpacity(
-                          opacity: (_isPinchZooming ||
-                                  _isDraggingZoomDial ||
-                                  _zoomGlideAnim.isAnimating)
+                          opacity: (!_isZoomDialExpanded &&
+                                  (_isPinchZooming ||
+                                      _isDraggingZoomDial ||
+                                      _zoomGlideAnim.isAnimating))
                               ? 1.0
                               : 0.0,
                           duration: const Duration(milliseconds: 150),
@@ -5062,8 +6813,7 @@ class _CameraScreenState extends State<CameraScreen>
         final c = sheetCtx.fulook;
         final settings = SettingsController.instance.settings;
         final places = LocationService.instance.savedPlaces;
-        final usingGps =
-            !settings.useCustomAddress && settings.activeSavedPlaceId == null;
+        final usingGps = settings.activeSavedPlaceId == null;
         final maxSheetH = MediaQuery.sizeOf(sheetCtx).height * 0.72;
 
         return SafeArea(
@@ -5087,7 +6837,7 @@ class _CameraScreenState extends State<CameraScreen>
                     children: [
                       Expanded(
                         child: Text(
-                          'Địa điểm đã lưu',
+                          'Mốc vị trí tham chiếu',
                           style: TextStyle(
                             color: c.ink,
                             fontSize: 16,
@@ -5108,12 +6858,12 @@ class _CameraScreenState extends State<CameraScreen>
                     onTap: () async {
                       HapticFeedback.selectionClick();
                       await SettingsController.instance.updateSettings(
-                        useCustomAddress: false,
                         clearActiveSavedPlaceId: true,
                       );
+                      await LocationService.instance.clearDistanceAnchor();
                       if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
                       if (mounted) {
-                        _showMicroToast('Đã chuyển về GPS trực tiếp');
+                        _showMicroToast('Đã tắt mốc tham chiếu');
                       }
                     },
                     child: Container(
@@ -5136,7 +6886,7 @@ class _CameraScreenState extends State<CameraScreen>
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Dùng GPS trực tiếp',
+                              'Không chọn mốc (chỉ GPS tự động)',
                               style: TextStyle(
                                 color: usingGps ? c.onAccent : c.ink,
                                 fontSize: 13,
@@ -5229,23 +6979,23 @@ class _CameraScreenState extends State<CameraScreen>
     required SettingsModel settings,
     required SavedPlace place,
   }) {
-    final active = settings.activeSavedPlaceId == place.id ||
-        (settings.useCustomAddress &&
-            settings.customAddress.trim() == place.address.trim() &&
-            place.address.trim().isNotEmpty);
+    final active = settings.activeSavedPlaceId == place.id;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () async {
         HapticFeedback.selectionClick();
+        await LocationService.instance.setDistanceAnchor(
+          label: place.name,
+          latitude: place.latitude,
+          longitude: place.longitude,
+        );
         await SettingsController.instance.updateSettings(
-          showAddress: true,
-          useCustomAddress: true,
-          customAddress: place.address,
+          showAnchorDistance: true,
           activeSavedPlaceId: place.id,
         );
         if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
         if (mounted) {
-          _showMicroToast('Địa điểm: ${place.name}');
+          _showMicroToast('Mốc tham chiếu: ${place.name}');
         }
       },
       child: Container(
@@ -5324,6 +7074,183 @@ class _CameraScreenState extends State<CameraScreen>
           ),
         ),
       );
+
+  Widget _buildScanFramingGuide(_CameraGeometry geo) {
+    final inset = EdgeInsets.fromLTRB(
+      geo.vfInsetLeft + 18.0,
+      geo.vfInsetTop + 22.0,
+      geo.vfInsetRight + 18.0,
+      geo.vfInsetBottom + 22.0,
+    );
+    return Positioned.fill(
+      key: const ValueKey('scan_framing_guide'),
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: Listenable.merge([_scanQuadAnim, _scanDetectFadeAnim]),
+          builder: (_, _) {
+            final detectAlpha =
+                Curves.easeOutCubic.transform(_scanDetectFadeAnim.value);
+            final animQuad = _currentAnimatedScanQuad();
+            return CustomPaint(
+              painter: ScanGuidePainter(
+                bracketInset: inset,
+                detectedQuad: (animQuad != null && detectAlpha > 0.01)
+                    ? animQuad
+                    : null,
+                detectAlpha: detectAlpha,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScanBatchPill(FulookColors colors) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (_lastScanRawBytes != null || _lastScanProcessedBytes != null) {
+          unawaited(_openLastScanInReview());
+        }
+      },
+      child: _hudPill(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.document_scanner_outlined,
+              size: 14,
+              color: Colors.white,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              'Đang quét: ${_pendingScanPages.length} trang',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            const SizedBox(width: 8),
+            GestureDetector(
+              key: const ValueKey('scan_batch_clear_btn'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _pendingScanPages.clear());
+                _showMicroToast('Đã xóa trang quét tạm');
+              },
+              child: const Icon(
+                Icons.close_rounded,
+                size: 15,
+                color: Colors.white70,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScanEnhanceToggleChip(FulookColors colors) {
+    final isBw = _scanEnhanceMode == ScanEnhanceMode.bwDocument;
+    return GestureDetector(
+      key: const ValueKey('scan_enhance_toggle'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        setState(() {
+          _scanEnhanceMode = isBw
+              ? ScanEnhanceMode.colorEnhanced
+              : ScanEnhanceMode.bwDocument;
+        });
+      },
+      child: _hudPill(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isBw ? Icons.contrast_rounded : Icons.auto_fix_high_rounded,
+              size: 13,
+              color: isBw ? Colors.white : colors.sky,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              isBw ? 'Đen trắng' : 'Rõ nét',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScanSavedToastPill(FulookColors colors) {
+    return Padding(
+      key: const ValueKey('scan_saved_toast'),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: _hudPill(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.check_circle_rounded,
+              size: 14,
+              color: colors.sky,
+            ),
+            const SizedBox(width: 6),
+            const Flexible(
+              child: Text(
+                'Đã lưu ảnh scan',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            GestureDetector(
+              key: const ValueKey('scan_edit_pdf_btn'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                unawaited(_openLastScanInReview());
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: colors.sky.withValues(alpha: 0.24),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: colors.sky.withValues(alpha: 0.72),
+                    width: 1,
+                  ),
+                ),
+                child: const Text(
+                  'Chỉnh / PDF',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _buildCompassHudPill(
     FulookColors colors, {
@@ -5417,13 +7344,15 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       );
 
-  Widget _hudPill({required Widget child}) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
-        decoration: BoxDecoration(
-          color: const Color(0xCC0F172A),
-          borderRadius: BorderRadius.circular(18),
+  Widget _hudPill({required Widget child}) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: DefaultTextStyle.merge(
+          style: const TextStyle(shadows: _compareHudShadows),
+          child: IconTheme.merge(
+            data: const IconThemeData(shadows: _compareHudShadows),
+            child: child,
+          ),
         ),
-        child: child,
       );
 
   Widget _buildLiveCameraFeed(
@@ -5493,16 +7422,18 @@ class _CameraScreenState extends State<CameraScreen>
     if (!_isCameraInitialized || _controller == null) {
       return ColoredBox(
         color: const Color(0xFF0E141B),
-        child: Center(
-          child: SizedBox(
-            width: 26,
-            height: 26,
-            child: CircularProgressIndicator(
-              strokeWidth: 2.2,
-              valueColor: AlwaysStoppedAnimation(colors.sky),
-            ),
-          ),
-        ),
+        child: (_isSwitchingLens || _isSoftReinitializing || !_isInitialColdBoot)
+            ? const SizedBox.shrink()
+            : Center(
+                child: SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    valueColor: AlwaysStoppedAnimation(colors.sky),
+                  ),
+                ),
+              ),
       );
     }
     final dim = _resolvedPreviewSize(vfSize, isLandscape);
@@ -5577,7 +7508,7 @@ class _CameraScreenState extends State<CameraScreen>
               fit: StackFit.expand,
               children: [
                 ClipRect(
-                  clipper: _SplitLeftClipper(_compareSplitFraction),
+                  clipper: SplitLeftClipper(_compareSplitFraction),
                   child: refImage,
                 ),
                 Positioned(
@@ -5643,9 +7574,9 @@ class _CameraScreenState extends State<CameraScreen>
             width: 32,
             height: 32,
             decoration: BoxDecoration(
-              color: const Color(0xCC0F172A),
+              color: Colors.black.withValues(alpha: 0.24),
               shape: BoxShape.circle,
-              border: Border.all(color: colors.sky, width: 1.8),
+              border: Border.all(color: Colors.white, width: 1.6),
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: 0.35),
@@ -5653,10 +7584,11 @@ class _CameraScreenState extends State<CameraScreen>
                 ),
               ],
             ),
-            child: Icon(
+            child: const Icon(
               Icons.compare_arrows_rounded,
               size: 18,
-              color: colors.sky,
+              color: Colors.white,
+              shadows: _compareHudShadows,
             ),
           ),
         ),
@@ -5701,62 +7633,77 @@ class _CameraScreenState extends State<CameraScreen>
         ),
       );
 
+  static const List<Shadow> _compareHudShadows = [
+    Shadow(
+      color: Color(0xCC000000),
+      blurRadius: 6,
+      offset: Offset(0, 1),
+    ),
+  ];
+
   Widget _buildCompareControlBar(FulookColors colors, double vfWidth) {
     final compact = vfWidth < 260;
     final sliderVal = _compareSplitMode
         ? _compareSplitFraction.clamp(0.08, 0.92)
         : _ghostOpacity.clamp(0.15, 0.75);
-    return Container(
-      height: 40,
-      padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8),
-      decoration: BoxDecoration(
-        color: const Color(0xCC0F172A),
-        borderRadius: BorderRadius.circular(14),
-      ),
+    return SizedBox(
+      height: 36,
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.all(2),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _compareModeChip(
-                  colors: colors,
-                  label: 'Mờ',
-                  active: !_compareSplitMode,
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    setState(() => _compareSplitMode = false);
-                  },
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _compareModeChip(
+                label: 'Mờ',
+                active: !_compareSplitMode,
+                compact: compact,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _compareSplitMode = false);
+                },
+              ),
+              Container(
+                width: 1,
+                height: 11,
+                margin: EdgeInsets.symmetric(horizontal: compact ? 2 : 3),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.42),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x99000000),
+                      blurRadius: 4,
+                    ),
+                  ],
                 ),
-                _compareModeChip(
-                  colors: colors,
-                  label: compact ? 'Đôi' : 'Chia đôi',
-                  active: _compareSplitMode,
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    setState(() => _compareSplitMode = true);
-                  },
-                ),
-              ],
-            ),
+              ),
+              _compareModeChip(
+                label: compact ? 'Đôi' : 'Chia đôi',
+                active: _compareSplitMode,
+                compact: compact,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _compareSplitMode = true);
+                },
+              ),
+            ],
           ),
           const SizedBox(width: 4),
           Expanded(
             child: SliderTheme(
               data: SliderThemeData(
-                trackHeight: 3,
-                activeTrackColor: colors.sky,
-                inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
+                trackHeight: 2.5,
+                trackShape: const ShadowedSliderTrackShape(),
+                activeTrackColor: Colors.white,
+                inactiveTrackColor: Colors.white.withValues(alpha: 0.36),
                 thumbColor: Colors.white,
+                overlayColor: Colors.white.withValues(alpha: 0.16),
                 showValueIndicator: ShowValueIndicator.never,
-                thumbShape:
-                    const RoundSliderThumbShape(enabledThumbRadius: 6.5),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                thumbShape: const RoundSliderThumbShape(
+                  enabledThumbRadius: 6.0,
+                  elevation: 2.5,
+                  pressedElevation: 4.5,
+                ),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
               ),
               child: Slider(
                 min: _compareSplitMode ? 0.08 : 0.15,
@@ -5778,22 +7725,30 @@ class _CameraScreenState extends State<CameraScreen>
               child: Text(
                 '${(sliderVal * 100).round()}%',
                 textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: colors.sky,
+                style: const TextStyle(
+                  color: Colors.white,
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  shadows: _compareHudShadows,
                 ),
               ),
             ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 2),
           GestureDetector(
             onTap: _exitCompareMode,
             behavior: HitTestBehavior.opaque,
-            child: const SizedBox(
-              width: 26,
-              height: 26,
-              child: Icon(Icons.close_rounded, size: 17, color: Colors.white70),
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: Center(
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 18,
+                  color: Colors.white.withValues(alpha: 0.90),
+                  shadows: _compareHudShadows,
+                ),
+              ),
             ),
           ),
         ],
@@ -5802,28 +7757,55 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Widget _compareModeChip({
-    required FulookColors colors,
     required String label,
     required bool active,
+    required bool compact,
     required VoidCallback onTap,
   }) {
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: _snapDur,
-        curve: _snapCurve,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: active ? colors.skyDeep : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 4 : 6,
+          vertical: 4,
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: active ? Colors.white : Colors.white70,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                color: active
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.68),
+                fontSize: 12,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                shadows: _compareHudShadows,
+              ),
+            ),
+            const SizedBox(height: 2),
+            AnimatedContainer(
+              duration: _snapDur,
+              curve: _snapCurve,
+              width: active ? 14 : 0,
+              height: 2,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(1),
+                boxShadow: active
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x99000000),
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ]
+                    : null,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -5833,19 +7815,6 @@ class _CameraScreenState extends State<CameraScreen>
     FulookColors colors,
     _CameraGeometry geo,
   ) {
-    final rawRoll = _levelReading.rollDegrees.clamp(-45.0, 45.0);
-    final isLevel = _levelReading.isLevel;
-    final snappedRoll = (isLevel && rawRoll.abs() < 0.35) ? 0.0 : rawRoll;
-    final isNearLevel = snappedRoll.abs() <= 8.0;
-    final barColor = isLevel
-        ? Colors.white
-        : (isNearLevel
-            ? Colors.white.withValues(alpha: 0.90)
-            : Colors.white.withValues(alpha: 0.50));
-    final refColor = isLevel
-        ? Colors.white.withValues(alpha: 0.72)
-        : Colors.white.withValues(alpha: 0.30);
-
     return Positioned(
       top: geo.vfInsetTop,
       bottom: geo.vfInsetBottom,
@@ -5853,69 +7822,81 @@ class _CameraScreenState extends State<CameraScreen>
       right: geo.vfInsetRight,
       child: IgnorePointer(
         child: Center(
-          child: AnimatedScale(
-            scale: isLevel ? 1.04 : 1.0,
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: snappedRoll),
-              duration: const Duration(milliseconds: 85),
-              curve: Curves.easeOut,
-              builder: (_, roll, _) {
-                final near = roll.abs() <= 8.0;
-                final displayZero = isLevel || roll.abs() < 0.15;
-                final degText = displayZero
-                    ? '0.0°'
-                    : '${roll >= 0 ? '+' : ''}${roll.toStringAsFixed(1)}°';
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 112,
-                      height: 20,
-                      child: CustomPaint(
-                        painter: _HorizonSpiritLevelPainter(
-                          rollRadians: roll * math.pi / 180.0,
-                          isLevel: isLevel,
-                          barColor: barColor,
-                          referenceColor: refColor,
+          child: ValueListenableBuilder<LevelReading>(
+            valueListenable: _levelReadingNotifier,
+            builder: (_, levelReading, _) {
+              final rawRoll = levelReading.rollDegrees.clamp(-45.0, 45.0);
+              final isLevel = levelReading.isLevel;
+              final snappedRoll =
+                  (isLevel && rawRoll.abs() < 0.35) ? 0.0 : rawRoll;
+              final isNearLevel = snappedRoll.abs() <= 8.0;
+              final barColor = isLevel
+                  ? Colors.white
+                  : (isNearLevel
+                      ? Colors.white.withValues(alpha: 0.90)
+                      : Colors.white.withValues(alpha: 0.50));
+              final refColor = isLevel
+                  ? Colors.white.withValues(alpha: 0.72)
+                  : Colors.white.withValues(alpha: 0.30);
+
+              return AnimatedScale(
+                scale: isLevel ? 1.04 : 1.0,
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(end: snappedRoll),
+                  duration: const Duration(milliseconds: 85),
+                  curve: Curves.easeOut,
+                  builder: (_, roll, _) {
+                    final near = roll.abs() <= 8.0;
+                    final displayZero = isLevel || roll.abs() < 0.15;
+                    final degText = displayZero
+                        ? '0.0°'
+                        : '${roll >= 0 ? '+' : ''}${roll.toStringAsFixed(1)}°';
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 112,
+                          height: 20,
+                          child: CustomPaint(
+                            painter: HorizonSpiritLevelPainter(
+                              rollRadians: roll * math.pi / 180.0,
+                              isLevel: isLevel,
+                              barColor: barColor,
+                              referenceColor: refColor,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    AnimatedOpacity(
-                      opacity: near ? 1.0 : 0.0,
-                      duration: _snapDur,
-                      child: near
-                          ? Container(
-                              margin: const EdgeInsets.only(top: 2),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0x660F172A),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                degText,
-                                style: TextStyle(
-                                  color: isLevel
-                                      ? Colors.white
-                                      : Colors.white.withValues(alpha: 0.88),
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w600,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                            )
-                          : const SizedBox(height: 17),
-                    ),
-                  ],
-                );
-              },
-            ),
+                        AnimatedOpacity(
+                          opacity: near ? 1.0 : 0.0,
+                          duration: _snapDur,
+                          child: near
+                              ? Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    degText,
+                                    style: TextStyle(
+                                      color: isLevel
+                                          ? Colors.white
+                                          : Colors.white.withValues(alpha: 0.90),
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w700,
+                                      shadows: _compareHudShadows,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox(height: 15),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -5942,9 +7923,8 @@ class _CameraScreenState extends State<CameraScreen>
     SettingsModel settings,
     Size vfSize,
     int quarterTurns,
-    _CameraGeometry geo, {
-    double? topBannerEndY,
-  }) {
+    _CameraGeometry geo,
+  ) {
     final pos = settings.watermarkPosition;
     final (isLeft, isTop) = _watermarkCorner(pos, quarterTurns);
     final shortEdge = math.min(vfSize.width, vfSize.height);
@@ -5963,17 +7943,12 @@ class _CameraScreenState extends State<CameraScreen>
     final insetLeft = overlapLeft + margin;
     final insetRight = overlapRight + margin;
 
-    final topClearance =
-        topBannerEndY != null ? math.max(insetTop, topBannerEndY) : insetTop;
-    final top = isTop ? topClearance : null;
+    final top = isTop ? insetTop : null;
     final bottom = isTop ? null : insetBottom;
     final left = isLeft ? insetLeft : null;
     final right = isLeft ? null : insetRight;
     final availW = math.max(80.0, vfSize.width - insetLeft - insetRight);
-    final availH = math.max(
-      40.0,
-      vfSize.height - (top ?? insetTop) - (bottom ?? insetBottom),
-    );
+    final availH = math.max(40.0, vfSize.height - insetTop - insetBottom);
     final isRot = quarterTurns == 1 || quarterTurns == 3;
     final availSpan = math.max(
       100.0,
@@ -6003,31 +7978,39 @@ class _CameraScreenState extends State<CameraScreen>
             child: RepaintBoundary(
               child: RotatedBox(
                 quarterTurns: quarterTurns,
-                child: ValueListenableBuilder<DateTime>(
-                  valueListenable: _timestampNotifier,
-                  builder: (context, now, _) =>
-                      ValueListenableBuilder<double?>(
-                    valueListenable: _compassHeadingNotifier,
-                    builder: (context, heading, _) => FulookWatermarkWidget(
-                      settings: settings,
-                      timestamp: now,
-                      position: _currentPosition,
-                      address: _currentAddress ??
-                          LocationService.instance.currentAddress,
-                      compassHeading: heading ??
-                          LocationService.instance
-                              .effectiveHeading(_currentPosition),
-                      gnss: _currentGnss,
-                      env: _currentEnv,
-                      shortHash: settings.showHash
-                          ? _computePreviewShortHash(
-                              settings, _currentPosition, now)
-                          : null,
-                      photoNumber: settings.photoCounter,
-                      previewScale: previewScale,
-                      rightAligned: pos == WatermarkPosition.bottomRight ||
-                          pos == WatermarkPosition.topRight,
-                      maxWidth: maxWidth,
+                child: Hero(
+                  tag: FulookHeroTags.cameraToStudioCard,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: ValueListenableBuilder<DateTime>(
+                      valueListenable: _timestampNotifier,
+                      builder: (context, now, _) =>
+                          ValueListenableBuilder<double?>(
+                        valueListenable: _compassHeadingNotifier,
+                        builder: (context, heading, _) => FulookWatermarkWidget(
+                          settings: settings,
+                          timestamp: now,
+                          position: _currentPosition,
+                          address: _currentAddress ??
+                              LocationService.instance.currentAddress,
+                          compassHeading: heading ??
+                              LocationService.instance
+                                  .effectiveHeading(_currentPosition),
+                          gnss: _currentGnss,
+                          env: _currentEnv.hasData
+                              ? _currentEnv
+                              : LocationService.instance.currentEnvironment,
+                          shortHash: settings.showHash
+                              ? _computePreviewShortHash(
+                                  settings, _currentPosition, now)
+                              : null,
+                          photoNumber: settings.photoCounter,
+                          previewScale: previewScale,
+                          rightAligned: pos == WatermarkPosition.bottomRight ||
+                              pos == WatermarkPosition.topRight,
+                          maxWidth: maxWidth,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -6101,7 +8084,7 @@ class _CameraScreenState extends State<CameraScreen>
                   width: reticleSize,
                   height: reticleSize,
                   child: CustomPaint(
-                    painter: _FocusReticlePainter(
+                    painter: FocusReticlePainter(
                       reticleColor,
                       isLocked: _isAeAfLocked,
                     ),
@@ -6137,23 +8120,9 @@ class _CameraScreenState extends State<CameraScreen>
                     AnimatedOpacity(
                       opacity: railOpacity,
                       duration: const Duration(milliseconds: 140),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        curve: Curves.easeOutCubic,
+                      child: SizedBox(
                         width: 26,
                         height: sliderH,
-                        decoration: BoxDecoration(
-                          color: (evAdjusted || _isDraggingEv)
-                              ? Colors.black.withValues(alpha: 0.34)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(13),
-                          border: (evAdjusted || _isDraggingEv)
-                              ? Border.all(
-                                  color: Colors.white.withValues(alpha: 0.16),
-                                  width: 0.8,
-                                )
-                              : null,
-                        ),
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
@@ -6245,26 +8214,15 @@ class _CameraScreenState extends State<CameraScreen>
                         scale: evAdjusted ? 1.0 : 0.86,
                         duration: const Duration(milliseconds: 140),
                         curve: Curves.easeOutCubic,
-                        child: Container(
-                          margin: const EdgeInsets.only(top: 4),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.56),
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(
-                              color: reticleColor.withValues(alpha: 0.28),
-                              width: 0.8,
-                            ),
-                          ),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 4),
                           child: Text(
                             '${_evValue >= 0 ? '+' : ''}${_evValue.toStringAsFixed(1)} EV',
                             style: TextStyle(
                               color: reticleColor,
                               fontSize: 9.5,
                               fontWeight: FontWeight.w700,
+                              shadows: _compareHudShadows,
                               fontFeatures: const [
                                 FontFeature.tabularFigures(),
                               ],
@@ -6545,7 +8503,12 @@ class _CameraScreenState extends State<CameraScreen>
           ),
         ),
         child: hideCompact
-            ? const SizedBox.shrink(key: ValueKey('compact_zoom_stops_empty'))
+            ? _buildExpandedArcZoomDial(
+                colors,
+                geo: geo,
+                height: height,
+                overlayT: overlayT,
+              )
             : AnimatedBuilder(
                 key: const ValueKey('compact_zoom_stops'),
                 animation: _bottomQuickMenuCurve,
@@ -6918,41 +8881,22 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Widget _buildExpandedArcZoomDial(
-    FulookColors colors,
-    _CameraGeometry geo,
-  ) {
-    final focalMm = (_baseFocalMm * _currentZoomLevel).round();
-    final overlayT = geo.anyOverT.clamp(0.0, 1.0);
-    final readoutInk = Color.lerp(
-      colors.isDark ? Colors.white : colors.ink,
-      Colors.white,
-      overlayT,
-    )!;
-    final subColor = readoutInk.withValues(alpha: 0.65);
-    final availW = geo.isLandscape
-        ? math.max(220.0, geo.rightChromeStart - geo.leftChromeEnd - 16.0)
-        : math.max(220.0, geo.screenW - 20.0);
+    FulookColors colors, {
+    _CameraGeometry? geo,
+    required double height,
+    double overlayT = 0.0,
+  }) {
+    final t = overlayT.clamp(0.0, 1.0);
+    final availW = geo != null
+        ? (geo.isLandscape
+            ? math.max(200.0, geo.rightChromeStart - geo.leftChromeEnd - 16.0)
+            : math.max(220.0, geo.screenW - 24.0))
+        : 300.0;
     final dialW = math.min(332.0, availW);
-    final dialH =
-        geo.isLandscape ? 74.0 : (geo.screenH < 620 ? 82.0 : 90.0);
-    final bandThickness = geo.isLandscape ? 42.0 : 48.0;
-    final wheelTopY = geo.isLandscape
-        ? (geo.screenH - geo.safeBottom - 4.0 - dialH)
-        : (geo.bottomChromeStart - (dialH - geo.zoomRowH));
-    final wheelOverVf = geo.vfRect.bottom > (wheelTopY + 24.0);
-    final wheelInk = (wheelOverVf || overlayT > 0.5 || colors.isDark)
-        ? Colors.white
-        : colors.ink;
+    final wheelInk = (t > 0.35 || colors.isDark) ? Colors.white : colors.ink;
+    final wheelShadows = t > 0.35 ? _compareHudShadows : null;
     final stops = _getQuickZoomStops();
-    final List<Shadow>? textShadows = overlayT > 0.25
-        ? const [
-            Shadow(
-              color: Color(0x99000000),
-              blurRadius: 8,
-              offset: Offset(0, 1),
-            ),
-          ]
-        : null;
+    final wheelH = math.max(24.0, height - 13.0);
 
     return Center(
       key: const ValueKey('expanded_vernier'),
@@ -6964,11 +8908,53 @@ class _CameraScreenState extends State<CameraScreen>
         onHorizontalDragCancel: _handleZoomDialDragCancel,
         child: SizedBox(
           width: dialW,
-          height: dialH,
-          child: Stack(
-            alignment: Alignment.bottomCenter,
+          height: height,
+          child: Column(
+            mainAxisSize: MainAxisSize.max,
             children: [
-              Positioned.fill(
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _zoomCollapseTimer?.cancel();
+                  _zoomFlingAnim.stop();
+                  setState(() => _isZoomDialExpanded = false);
+                },
+                child: SizedBox(
+                  height: 13.0,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        '${_currentZoomLevel.toStringAsFixed(1)}×',
+                        style: TextStyle(
+                          color: wheelInk,
+                          fontSize: 11.0,
+                          height: 1.0,
+                          fontWeight: FontWeight.w800,
+                          shadows: wheelShadows,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Text(
+                        ' · ${(_baseFocalMm * _currentZoomLevel).round()}mm',
+                        style: TextStyle(
+                          color: wheelInk.withValues(alpha: 0.70),
+                          fontSize: 10.0,
+                          height: 1.0,
+                          fontWeight: FontWeight.w600,
+                          shadows: wheelShadows,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: dialW,
+                height: wheelH,
                 child: ShaderMask(
                   shaderCallback: (bounds) => const LinearGradient(
                     begin: Alignment.centerLeft,
@@ -6983,59 +8969,17 @@ class _CameraScreenState extends State<CameraScreen>
                   ).createShader(bounds),
                   blendMode: BlendMode.dstIn,
                   child: CustomPaint(
-                    painter: _ArcZoomWheelPainter(
+                    painter: ArcZoomWheelPainter(
                       currentZoom: _currentZoomLevel,
                       minZoom: _dialMinZoom,
                       maxZoom: _dialMaxZoom,
-                      bandThickness: bandThickness,
+                      bandThickness: math.max(20.0, wheelH - 4.0),
                       anchorStops: stops,
                       domeColor: Colors.transparent,
                       rimColor: Colors.transparent,
-                      majorTickColor: wheelInk.withValues(alpha: 0.90),
-                      minorTickColor: wheelInk.withValues(alpha: 0.38),
+                      majorTickColor: wheelInk.withValues(alpha: 0.94),
+                      minorTickColor: wheelInk.withValues(alpha: 0.45),
                       needleColor: wheelInk,
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                bottom: 2.0,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    _zoomCollapseTimer?.cancel();
-                    setState(() => _isZoomDialExpanded = false);
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 3,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '${_currentZoomLevel.toStringAsFixed(1)}×',
-                          style: TextStyle(
-                            color: readoutInk,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
-                            shadows: textShadows,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                        Text(
-                          ' · ${focalMm}mm',
-                          style: TextStyle(
-                            color: subColor,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            shadows: textShadows,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ],
                     ),
                   ),
                 ),
@@ -7053,14 +8997,6 @@ class _CameraScreenState extends State<CameraScreen>
     double overlayT = 0.0,
   }) {
     final t = overlayT.clamp(0.0, 1.0);
-    const tabs = <(CameraMode, String)>[
-      (CameraMode.photo, 'ẢNH'),
-      (CameraMode.video, 'VIDEO'),
-      (CameraMode.compare, 'TRƯỚC-SAU'),
-    ];
-    final activeIndex = tabs.indexWhere((tab) => tab.$1 == _cameraMode);
-    const double trackW = 276.0;
-    const double itemW = trackW / 3.0;
     final activeInk = Color.lerp(
       colors.isDark ? Colors.white : colors.ink,
       Colors.white,
@@ -7081,6 +9017,41 @@ class _CameraScreenState extends State<CameraScreen>
           ]
         : null;
 
+    Widget buildModeTab(CameraMode mode, String label, double width, double fontSize) {
+      final selected = _cameraMode == mode;
+      return SizedBox(
+        width: width,
+        child: GestureDetector(
+          key: ValueKey('mode_tab_${mode.name}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _isRecordingVideo ? null : () => _switchCameraMode(mode),
+          child: _TactilePressScale(
+            enabled: !_isRecordingVideo,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 4.0, left: 3.0, right: 3.0),
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      color: selected ? activeInk : inactiveInk,
+                      fontSize: fontSize,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      letterSpacing: 0.55,
+                      shadows: textShadows,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return SizedBox(
       height: height,
       child: GestureDetector(
@@ -7098,21 +9069,36 @@ class _CameraScreenState extends State<CameraScreen>
           _modeBarDragDx = 0.0;
         },
         onHorizontalDragCancel: () => _modeBarDragDx = 0.0,
-        child: Center(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: AnimatedOpacity(
+        child: LayoutBuilder(
+          builder: (_, c) {
+            final rowW = c.maxWidth;
+            final compact = rowW < 350.0;
+            final double centerTabW = compact ? 54.0 : 62.0;
+            final double pairW = centerTabW * 2.0;
+            final double flankW = math.max(0.0, (rowW - pairW) / 2.0);
+            final double wCompare = math.min(compact ? 94.0 : 106.0, flankW);
+            final double wScan = math.min(compact ? 64.0 : 72.0, flankW);
+            final double fontSize = compact ? 10.6 : 11.2;
+
+            final double activeCenter = switch (_cameraMode) {
+              CameraMode.compare => math.max(0.0, flankW - wCompare) + wCompare / 2.0,
+              CameraMode.photo => flankW + centerTabW / 2.0,
+              CameraMode.video => flankW + centerTabW * 1.5,
+              CameraMode.scan => flankW + pairW + wScan / 2.0,
+            };
+
+            return AnimatedOpacity(
               opacity: _isRecordingVideo ? 0.45 : 1.0,
               duration: _snapDur,
               child: SizedBox(
-                width: trackW,
+                width: rowW,
                 height: math.max(24.0, height - 2.0),
                 child: Stack(
                   children: [
                     AnimatedPositioned(
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      left: activeIndex * itemW + (itemW - 18.0) / 2.0,
+                      duration: _snapDur,
+                      curve: _snapCurve,
+                      left: (activeCenter - 9.0).clamp(0.0, math.max(0.0, rowW - 18.0)),
                       bottom: 1.5,
                       width: 18.0,
                       height: 2.2,
@@ -7132,45 +9118,38 @@ class _CameraScreenState extends State<CameraScreen>
                       ),
                     ),
                     Row(
-                      children: List.generate(tabs.length, (i) {
-                        final (mode, label) = tabs[i];
-                        final selected = i == activeIndex;
-                        return Expanded(
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: _isRecordingVideo
-                                ? null
-                                : () => _switchCameraMode(mode),
-                            child: _TactilePressScale(
-                              enabled: !_isRecordingVideo,
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 4.0),
-                                child: Center(
-                                  child: Text(
-                                    label,
-                                    maxLines: 1,
-                                    style: TextStyle(
-                                      color: selected ? activeInk : inactiveInk,
-                                      fontSize: 11.5,
-                                      fontWeight: selected
-                                          ? FontWeight.w700
-                                          : FontWeight.w600,
-                                      letterSpacing: 0.9,
-                                      shadows: textShadows,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: buildModeTab(
+                              CameraMode.compare,
+                              'TRƯỚC-SAU',
+                              wCompare,
+                              fontSize,
                             ),
                           ),
-                        );
-                      }),
+                        ),
+                        buildModeTab(CameraMode.photo, 'ẢNH', centerTabW, fontSize),
+                        buildModeTab(CameraMode.video, 'VIDEO', centerTabW, fontSize),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: buildModeTab(
+                              CameraMode.scan,
+                              'SCAN',
+                              wScan,
+                              fontSize,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
@@ -7289,7 +9268,76 @@ class _CameraScreenState extends State<CameraScreen>
         : null;
     final boxSide = size + 6.0;
     final placeholderIconColor = Color.lerp(colors.muted, Colors.white70, t);
+    final Widget thumbCore = _hasValidThumbnail && _latestThumbnailPath != null
+        ? (isVideoThumb
+            ? ColoredBox(
+                color: const Color(0xFF1B2633),
+                child: Center(
+                  child: Icon(
+                    Icons.play_arrow_rounded,
+                    color: colors.sky,
+                    size: 24,
+                  ),
+                ),
+              )
+            : (kIsWeb
+                ? (webThumbBytes != null
+                    ? Image.memory(
+                        webThumbBytes,
+                        fit: BoxFit.cover,
+                        cacheWidth: 144,
+                        errorBuilder: (_, _, _) => Icon(
+                          Icons.photo_outlined,
+                          color: placeholderIconColor,
+                          size: 22,
+                        ),
+                      )
+                    : Icon(
+                        Icons.photo_library_outlined,
+                        color: placeholderIconColor,
+                        size: 22,
+                      ))
+                : Image.file(
+                    File(_latestThumbnailPath!),
+                    fit: BoxFit.cover,
+                    cacheWidth: 144,
+                    errorBuilder: (_, _, _) => Icon(
+                      Icons.photo_outlined,
+                      color: placeholderIconColor,
+                      size: 22,
+                    ),
+                  )))
+        : (_hasValidThumbnail && _lastScanProcessedBytes != null)
+            ? Image.memory(
+                _lastScanProcessedBytes!,
+                fit: BoxFit.cover,
+                cacheWidth: 144,
+                errorBuilder: (_, _, _) => Icon(
+                  Icons.photo_outlined,
+                  color: placeholderIconColor,
+                  size: 22,
+                ),
+              )
+            : Icon(
+                Icons.photo_library_outlined,
+                color: placeholderIconColor,
+                size: 22,
+              );
+    final Widget heroThumbCore = (_hasValidThumbnail &&
+            _latestThumbnailPath != null &&
+            !isVideoThumb &&
+            _latestThumbnailPath!.isNotEmpty)
+        ? Hero(
+            tag: FulookHeroTags.photoHeroTag(_latestThumbnailPath!),
+            child: Material(
+              type: MaterialType.transparency,
+              child: thumbCore,
+            ),
+          )
+        : thumbCore;
+
     return GestureDetector(
+      key: _galleryThumbKey,
       onTap: _isRecordingVideo ? null : _openGallery,
       behavior: HitTestBehavior.opaque,
       child: AnimatedOpacity(
@@ -7324,54 +9372,12 @@ class _CameraScreenState extends State<CameraScreen>
                               _latestThumbnailPath != null
                           ? Clip.antiAlias
                           : Clip.none,
-                      child: _hasValidThumbnail && _latestThumbnailPath != null
-                          ? (isVideoThumb
-                              ? ColoredBox(
-                                  color: const Color(0xFF1B2633),
-                                  child: Center(
-                                    child: Icon(
-                                      Icons.play_arrow_rounded,
-                                      color: colors.sky,
-                                      size: 24,
-                                    ),
-                                  ),
-                                )
-                              : (kIsWeb
-                                  ? (webThumbBytes != null
-                                      ? Image.memory(
-                                          webThumbBytes,
-                                          fit: BoxFit.cover,
-                                          cacheWidth: 144,
-                                          errorBuilder: (_, _, _) => Icon(
-                                            Icons.photo_outlined,
-                                            color: placeholderIconColor,
-                                            size: 22,
-                                          ),
-                                        )
-                                      : Icon(
-                                          Icons.photo_library_outlined,
-                                          color: placeholderIconColor,
-                                          size: 22,
-                                        ))
-                                  : Image.file(
-                                      File(_latestThumbnailPath!),
-                                      fit: BoxFit.cover,
-                                      cacheWidth: 144,
-                                      errorBuilder: (_, _, _) => Icon(
-                                        Icons.photo_outlined,
-                                        color: placeholderIconColor,
-                                        size: 22,
-                                      ),
-                                    )))
-                          : Icon(
-                              Icons.photo_library_outlined,
-                              color: placeholderIconColor,
-                              size: 22,
-                            ),
+                      child: heroThumbCore,
                     ),
                   ),
-                  if (_mediaCount > 0)
+                  if (_sessionUnseenCaptures > 0)
                     Positioned(
+                      key: const ValueKey('gallery_unseen_badge'),
                       top: -2,
                       right: -2,
                       child: Container(
@@ -7392,7 +9398,9 @@ class _CameraScreenState extends State<CameraScreen>
                         ),
                         child: Center(
                           child: Text(
-                            _mediaCount > 99 ? '99+' : '$_mediaCount',
+                            _sessionUnseenCaptures > 99
+                                ? '99+'
+                                : '$_sessionUnseenCaptures',
                             style: TextStyle(
                               color: (t > 0.5 || colors.isDark)
                                   ? const Color(0xFF0E141B)
@@ -7415,6 +9423,109 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
+  Widget _buildFlyingThumbnailsOverlay() {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            for (final flight in _flyingThumbs)
+              AnimatedBuilder(
+                key: ValueKey('flying_thumb_${flight.id}'),
+                animation: flight.controller,
+                builder: (context, child) {
+                  final rawT = flight.controller.value.clamp(0.0, 1.0);
+                  final t = Curves.easeInOutCubic.transform(rawT);
+                  final startC = flight.startRect.center;
+                  final endC = flight.endRect.center;
+                  final ctrlPt = Offset(
+                    math.min(startC.dx, endC.dx) - 22.0,
+                    (startC.dy + endC.dy) * 0.5 - 32.0,
+                  );
+                  final inv = 1.0 - t;
+                  final center = Offset(
+                    inv * inv * startC.dx +
+                        2 * inv * t * ctrlPt.dx +
+                        t * t * endC.dx,
+                    inv * inv * startC.dy +
+                        2 * inv * t * ctrlPt.dy +
+                        t * t * endC.dy,
+                  );
+                  final w = ui.lerpDouble(
+                      flight.startRect.width, flight.endRect.width, t)!;
+                  final h = ui.lerpDouble(
+                      flight.startRect.height, flight.endRect.height, t)!;
+                  final radius = ui.lerpDouble(16.0, 13.0, t)!;
+                  final opacity =
+                      rawT <= 0.80 ? 1.0 : (1.0 - (rawT - 0.80) / 0.20);
+                  return Positioned(
+                    left: center.dx - w / 2.0,
+                    top: center.dy - h / 2.0,
+                    width: w,
+                    height: h,
+                    child: Opacity(
+                      opacity: opacity.clamp(0.0, 1.0),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(radius),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.92),
+                            width: 1.5,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.36),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            math.max(2.0, radius - 1.0),
+                          ),
+                          child: child,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: flight.memoryBytes != null
+                    ? Image.memory(
+                        flight.memoryBytes!,
+                        fit: BoxFit.cover,
+                        cacheWidth: 180,
+                      )
+                    : (flight.imagePath != null && !flight.isDemo
+                        ? Image.file(
+                            File(flight.imagePath!),
+                            fit: BoxFit.cover,
+                            cacheWidth: 180,
+                            errorBuilder: (_, _, _) => const ColoredBox(
+                              color: Color(0xFF1E293B),
+                              child: Icon(
+                                Icons.photo_outlined,
+                                color: Colors.white70,
+                              ),
+                            ),
+                          )
+                        : const ColoredBox(
+                            color: Color(0xFF1E293B),
+                            child: Center(
+                              child: Icon(
+                                Icons.photo_camera_outlined,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                            ),
+                          )),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildShutterButton(
     FulookColors colors, {
     double size = 72.0,
@@ -7427,6 +9538,7 @@ class _CameraScreenState extends State<CameraScreen>
         ? (size * 0.34).roundToDouble()
         : (size - 13.0);
     return GestureDetector(
+      key: const ValueKey('camera_shutter_btn'),
       onTap: _onShutterPressed,
       child: _TactilePressScale(
         child: Container(
@@ -7626,9 +9738,10 @@ class _CameraScreenState extends State<CameraScreen>
     _CameraGeometry geo,
   ) {
     const compactModes = <(CameraMode, String)>[
+      (CameraMode.compare, 'SO'),
       (CameraMode.photo, 'ẢNH'),
       (CameraMode.video, 'VID'),
-      (CameraMode.compare, 'SO'),
+      (CameraMode.scan, 'SCAN'),
     ];
     final overlayT = geo.anyOverT.clamp(0.0, 1.0);
     final thumbSide = (geo.shutterSize * 0.68).clamp(42.0, 48.0);
@@ -8296,531 +10409,6 @@ class _CameraGeometry {
   }
 }
 
-// =============================================================================
-// CustomClipper & CustomPainters
-// =============================================================================
-
-class _SplitLeftClipper extends CustomClipper<Rect> {
-  final double fraction;
-  const _SplitLeftClipper(this.fraction);
-
-  @override
-  Rect getClip(Size size) => Rect.fromLTWH(
-        0,
-        0,
-        (size.width * fraction).clamp(0.0, size.width),
-        size.height,
-      );
-
-  @override
-  bool shouldReclip(covariant _SplitLeftClipper old) =>
-      old.fraction != fraction;
-}
-
-class _FlashIconPainter extends CustomPainter {
-  final FlashMode mode;
-  final Color color;
-  final Color badgeColor;
-  const _FlashIconPainter({
-    required this.mode,
-    required this.color,
-    required this.badgeColor,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.7
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final cx = size.width * 0.44;
-    final h = size.height;
-    final bolt = Path()
-      ..moveTo(cx + 1.5, h * 0.12)
-      ..lineTo(cx - 5.0, h * 0.54)
-      ..lineTo(cx + 0.4, h * 0.54)
-      ..lineTo(cx - 1.5, h * 0.90)
-      ..lineTo(cx + 5.2, h * 0.44)
-      ..lineTo(cx - 0.2, h * 0.44)
-      ..close();
-
-    if (mode == FlashMode.always || mode == FlashMode.torch) {
-      canvas.drawPath(bolt, Paint()..color = color.withValues(alpha: 0.22));
-    }
-    canvas.drawPath(bolt, stroke);
-
-    if (mode == FlashMode.off) {
-      canvas.drawLine(
-        Offset(cx - 7.5, h * 0.16),
-        Offset(cx + 7.5, h * 0.86),
-        stroke,
-      );
-    } else if (mode == FlashMode.auto) {
-      final tp = TextPainter(
-        text: TextSpan(
-          text: 'A',
-          style: TextStyle(
-            color: badgeColor,
-            fontSize: 8.5,
-            fontWeight: FontWeight.w800,
-            height: 1.0,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-      )..layout();
-      tp.paint(canvas, Offset(size.width - tp.width - 1, h * 0.56));
-      tp.dispose();
-    } else {
-      canvas.drawCircle(
-        Offset(size.width - 4.5, h * 0.24),
-        2.4,
-        Paint()..color = badgeColor,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _FlashIconPainter old) =>
-      old.mode != mode || old.color != color || old.badgeColor != badgeColor;
-}
-
-class _RuleOfThirdsGridPainter extends CustomPainter {
-  const _RuleOfThirdsGridPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = Colors.white.withValues(alpha: 0.38)
-      ..strokeWidth = 0.5;
-    canvas.drawLine(
-      Offset(size.width / 3, 0),
-      Offset(size.width / 3, size.height),
-      p,
-    );
-    canvas.drawLine(
-      Offset(size.width * 2 / 3, 0),
-      Offset(size.width * 2 / 3, size.height),
-      p,
-    );
-    canvas.drawLine(
-      Offset(0, size.height / 3),
-      Offset(size.width, size.height / 3),
-      p,
-    );
-    canvas.drawLine(
-      Offset(0, size.height * 2 / 3),
-      Offset(size.width, size.height * 2 / 3),
-      p,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _RuleOfThirdsGridPainter old) => false;
-}
-
-class _CrosshairGridPainter extends CustomPainter {
-  const _CrosshairGridPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cx = size.width / 2.0;
-    final cy = size.height / 2.0;
-
-    final diagPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.16)
-      ..strokeWidth = 0.5;
-    canvas.drawLine(Offset.zero, Offset(size.width, size.height), diagPaint);
-    canvas.drawLine(Offset(size.width, 0), Offset(0, size.height), diagPaint);
-
-    final axisPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.28)
-      ..strokeWidth = 0.6;
-    canvas.drawLine(Offset(cx, 0), Offset(cx, size.height), axisPaint);
-    canvas.drawLine(Offset(0, cy), Offset(size.width, cy), axisPaint);
-
-    final reticlePaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.62)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0
-      ..strokeCap = StrokeCap.round;
-    canvas.drawCircle(Offset(cx, cy), 16.0, reticlePaint);
-    canvas.drawLine(Offset(cx - 22.0, cy), Offset(cx - 8.0, cy), reticlePaint);
-    canvas.drawLine(Offset(cx + 8.0, cy), Offset(cx + 22.0, cy), reticlePaint);
-    canvas.drawLine(Offset(cx, cy - 22.0), Offset(cx, cy - 8.0), reticlePaint);
-    canvas.drawLine(Offset(cx, cy + 8.0), Offset(cx, cy + 22.0), reticlePaint);
-    canvas.drawCircle(
-      Offset(cx, cy),
-      1.8,
-      Paint()..color = Colors.white.withValues(alpha: 0.78),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _CrosshairGridPainter old) => false;
-}
-
-class _HorizonSpiritLevelPainter extends CustomPainter {
-  final double rollRadians;
-  final bool isLevel;
-  final Color barColor;
-  final Color referenceColor;
-  const _HorizonSpiritLevelPainter({
-    required this.rollRadians,
-    required this.isLevel,
-    required this.barColor,
-    required this.referenceColor,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cy = size.height / 2.0;
-    final ref = Paint()
-      ..color = referenceColor
-      ..strokeWidth = 1.0
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(6, cy), Offset(21, cy), ref);
-    canvas.drawLine(
-      Offset(size.width - 21, cy),
-      Offset(size.width - 6, cy),
-      ref,
-    );
-    canvas.save();
-    canvas.translate(size.width / 2.0, cy);
-    canvas.rotate(rollRadians);
-    if (isLevel) {
-      canvas.drawLine(
-        const Offset(-23, 0),
-        const Offset(23, 0),
-        Paint()
-          ..color = barColor.withValues(alpha: 0.28)
-          ..strokeWidth = 5.0
-          ..strokeCap = StrokeCap.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.2),
-      );
-    }
-    canvas.drawLine(
-      const Offset(-21, 0),
-      const Offset(21, 0),
-      Paint()
-        ..color = barColor
-        ..strokeWidth = isLevel ? 2.0 : 1.4
-        ..strokeCap = StrokeCap.round,
-    );
-    canvas.drawCircle(
-      Offset.zero,
-      isLevel ? 2.2 : 1.5,
-      Paint()..color = barColor,
-    );
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _HorizonSpiritLevelPainter old) =>
-      old.rollRadians != rollRadians ||
-      old.isLevel != isLevel ||
-      old.barColor != barColor ||
-      old.referenceColor != referenceColor;
-}
-
-class _FocusReticlePainter extends CustomPainter {
-  final Color color;
-  final bool isLocked;
-  const _FocusReticlePainter(this.color, {this.isLocked = false});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const leg = 12.0;
-    const r = 6.0;
-    const pad = 2.5;
-    final w = size.width;
-    final h = size.height;
-
-    final path = Path()
-      // Top-left rounded bracket
-      ..moveTo(pad, pad + r + leg)
-      ..lineTo(pad, pad + r)
-      ..quadraticBezierTo(pad, pad, pad + r, pad)
-      ..lineTo(pad + r + leg, pad)
-      // Top-right rounded bracket
-      ..moveTo(w - pad - r - leg, pad)
-      ..lineTo(w - pad - r, pad)
-      ..quadraticBezierTo(w - pad, pad, w - pad, pad + r)
-      ..lineTo(w - pad, pad + r + leg)
-      // Bottom-right rounded bracket
-      ..moveTo(w - pad, h - pad - r - leg)
-      ..lineTo(w - pad, h - pad - r)
-      ..quadraticBezierTo(w - pad, h - pad, w - pad - r, h - pad)
-      ..lineTo(w - pad - r - leg, h - pad)
-      // Bottom-left rounded bracket
-      ..moveTo(pad + r + leg, h - pad)
-      ..lineTo(pad + r, h - pad)
-      ..quadraticBezierTo(pad, h - pad, pad, h - pad - r)
-      ..lineTo(pad, h - pad - r - leg);
-
-    // Subtle rangefinder center cross-ticks (top/bottom/left/right)
-    final cx = w / 2.0;
-    final cy = h / 2.0;
-    path
-      ..moveTo(cx, cy - 8.5)
-      ..lineTo(cx, cy - 4.5)
-      ..moveTo(cx, cy + 4.5)
-      ..lineTo(cx, cy + 8.5)
-      ..moveTo(cx - 8.5, cy)
-      ..lineTo(cx - 4.5, cy)
-      ..moveTo(cx + 4.5, cy)
-      ..lineTo(cx + 8.5, cy);
-
-    // Soft ambient shadow instead of heavy black outline
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = Colors.black.withValues(alpha: 0.42)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2
-        ..strokeCap = StrokeCap.round
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.8),
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color.withValues(alpha: 0.96)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = isLocked ? 2.0 : 1.65
-        ..strokeCap = StrokeCap.round,
-    );
-
-    if (isLocked) {
-      canvas.drawCircle(
-        Offset(cx, cy),
-        12.0,
-        Paint()
-          ..color = color.withValues(alpha: 0.28)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2,
-      );
-    }
-
-    canvas.drawCircle(
-      Offset(cx, cy),
-      isLocked ? 2.2 : 1.6,
-      Paint()..color = color.withValues(alpha: 0.95),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _FocusReticlePainter old) =>
-      old.color != color || old.isLocked != isLocked;
-}
-
-class _ArcZoomWheelPainter extends CustomPainter {
-  final double currentZoom;
-  final double minZoom;
-  final double maxZoom;
-  final double bandThickness;
-  final List<double> anchorStops;
-  final Color domeColor;
-  final Color rimColor;
-  final Color majorTickColor;
-  final Color minorTickColor;
-  final Color needleColor;
-
-  const _ArcZoomWheelPainter({
-    required this.currentZoom,
-    required this.minZoom,
-    required this.maxZoom,
-    required this.bandThickness,
-    required this.anchorStops,
-    required this.domeColor,
-    required this.rimColor,
-    required this.majorTickColor,
-    required this.minorTickColor,
-    required this.needleColor,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (maxZoom <= minZoom + 0.01 || size.width <= 20 || size.height <= 20) {
-      return;
-    }
-
-    const double topPad = 12.0;
-    final double halfChord = size.width * 0.47;
-    final double rise = math.min(bandThickness * 0.68, size.height * 0.42);
-    final double radius =
-        (halfChord * halfChord + rise * rise) / math.max(1.0, 2.0 * rise);
-    final double innerRadius = math.max(30.0, radius - bandThickness);
-    final Offset pivot = Offset(size.width / 2.0, topPad + radius);
-    final double halfSpanAngle =
-        math.asin((halfChord / radius).clamp(0.05, 0.96));
-
-    final Rect outerRect = Rect.fromCircle(center: pivot, radius: radius);
-    final Rect innerRect = Rect.fromCircle(center: pivot, radius: innerRadius);
-    const double northAngle = -math.pi / 2.0;
-
-    if (domeColor.a > 0.005) {
-      // Optional dome backdrop if explicitly provided
-      final Path bandPath = Path()
-        ..arcTo(
-          outerRect,
-          northAngle - halfSpanAngle,
-          halfSpanAngle * 2.0,
-          true,
-        )
-        ..arcTo(
-          innerRect,
-          northAngle + halfSpanAngle,
-          -halfSpanAngle * 2.0,
-          false,
-        )
-        ..close();
-      canvas.drawPath(bandPath, Paint()..color = domeColor);
-    }
-    if (rimColor.a > 0.005) {
-      canvas.drawArc(
-        outerRect,
-        northAngle - halfSpanAngle,
-        halfSpanAngle * 2.0,
-        false,
-        Paint()
-          ..color = rimColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.8,
-      );
-    }
-
-    final double octaves =
-        math.max(1.0, math.log(maxZoom / minZoom) / math.ln2);
-    final double totalArcSpan = octaves * 0.28;
-    final int totalTicks = math.max(24, (octaves * 24).round());
-    final double denom = math.log(maxZoom / minZoom);
-    final double currentU =
-        (math.log(currentZoom.clamp(minZoom, maxZoom) / minZoom) / denom)
-            .clamp(0.0, 1.0);
-
-    final double rTickOuter = radius - 4.0;
-    for (int i = 0; i <= totalTicks; i++) {
-      final double u = i / totalTicks;
-      final double theta = (u - currentU) * totalArcSpan;
-      if (theta.abs() > halfSpanAngle * 0.94) continue;
-
-      final double edgeFade =
-          (1.0 - (theta.abs() / halfSpanAngle).clamp(0.0, 1.0));
-      final double alphaScale = math.pow(edgeFade, 0.55).toDouble();
-      final bool isMajor = i % 6 == 0;
-      final double tickLen = isMajor ? 11.0 : 5.5;
-
-      final double sinT = math.sin(theta);
-      final double cosT = math.cos(theta);
-      final Offset pOuter = Offset(
-        pivot.dx + rTickOuter * sinT,
-        pivot.dy - rTickOuter * cosT,
-      );
-      final Offset pInner = Offset(
-        pivot.dx + (rTickOuter - tickLen) * sinT,
-        pivot.dy - (rTickOuter - tickLen) * cosT,
-      );
-      canvas.drawLine(
-        pOuter,
-        pInner,
-        Paint()
-          ..color = (isMajor ? majorTickColor : minorTickColor)
-              .withValues(alpha: (isMajor ? 0.9 : 0.48) * alphaScale)
-          ..strokeWidth = isMajor ? 1.5 : 1.0
-          ..strokeCap = StrokeCap.round,
-      );
-    }
-
-    // Tangentially rotated zoom stops along the curved bezel
-    final double labelRadius = radius - 26.5;
-    for (final stop in anchorStops) {
-      if (stop < minZoom - 0.01 || stop > maxZoom + 0.01) continue;
-      final double u =
-          (math.log(stop.clamp(minZoom, maxZoom) / minZoom) / denom)
-              .clamp(0.0, 1.0);
-      final double theta = (u - currentU) * totalArcSpan;
-      if (theta.abs() > halfSpanAngle * 0.90) continue;
-
-      final double edgeFade =
-          (1.0 - (theta.abs() / halfSpanAngle).clamp(0.0, 1.0));
-      final double alphaScale = math.pow(edgeFade, 0.55).toDouble();
-      final double sinT = math.sin(theta);
-      final double cosT = math.cos(theta);
-
-      canvas.drawLine(
-        Offset(pivot.dx + rTickOuter * sinT, pivot.dy - rTickOuter * cosT),
-        Offset(
-          pivot.dx + (rTickOuter - 14.0) * sinT,
-          pivot.dy - (rTickOuter - 14.0) * cosT,
-        ),
-        Paint()
-          ..color = majorTickColor.withValues(alpha: alphaScale)
-          ..strokeWidth = 2.0
-          ..strokeCap = StrokeCap.round,
-      );
-
-      final bool isWhole = (stop - stop.roundToDouble()).abs() < 0.05;
-      final String text =
-          isWhole ? '${stop.round()}×' : '${stop.toStringAsFixed(1)}×';
-      final bool isAligned = (stop - currentZoom).abs() < 0.08;
-      final TextPainter tp = TextPainter(
-        text: TextSpan(
-          text: text,
-          style: TextStyle(
-            color: (isAligned ? needleColor : majorTickColor)
-                .withValues(alpha: (isAligned ? 1.0 : 0.80) * alphaScale),
-            fontSize: 9.5,
-            fontWeight: isAligned ? FontWeight.w800 : FontWeight.w700,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-
-      final Offset labelPos = Offset(
-        pivot.dx + labelRadius * sinT,
-        pivot.dy - labelRadius * cosT,
-      );
-      canvas.save();
-      canvas.translate(labelPos.dx, labelPos.dy);
-      canvas.rotate(theta);
-      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
-      canvas.restore();
-      tp.dispose();
-    }
-
-    // Center 12-o'clock indicator caret & needle
-    final double cx = size.width / 2.0;
-    final Path caret = Path()
-      ..moveTo(cx, topPad - 2.0)
-      ..lineTo(cx - 4.0, topPad - 7.5)
-      ..lineTo(cx + 4.0, topPad - 7.5)
-      ..close();
-    canvas.drawPath(caret, Paint()..color = needleColor);
-    canvas.drawLine(
-      Offset(cx, topPad + 2.0),
-      Offset(cx, topPad + 18.0),
-      Paint()
-        ..color = needleColor
-        ..strokeWidth = 2.5
-        ..strokeCap = StrokeCap.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _ArcZoomWheelPainter old) =>
-      old.currentZoom != currentZoom ||
-      old.minZoom != minZoom ||
-      old.maxZoom != maxZoom ||
-      old.bandThickness != bandThickness ||
-      !listEquals(old.anchorStops, anchorStops) ||
-      old.domeColor != domeColor ||
-      old.rimColor != rimColor ||
-      old.majorTickColor != majorTickColor ||
-      old.minorTickColor != minorTickColor ||
-      old.needleColor != needleColor;
-}
-
 class _QuickSurveyNoteSheet extends StatefulWidget {
   final VoidCallback onSaved;
 
@@ -9253,7 +10841,7 @@ class _LiveCompassHudState extends State<_LiveCompassHud>
                         width: 24,
                         height: 24,
                         child: CustomPaint(
-                          painter: _CompassDialPainter(
+                          painter: CompassDialPainter(
                             unwrappedHeadingDeg: animDeg,
                             hasHeading: hasValue,
                             compact: true,
@@ -9339,7 +10927,7 @@ class _LiveCompassHudState extends State<_LiveCompassHud>
                       width: dialSize,
                       height: dialSize,
                       child: CustomPaint(
-                        painter: _CompassDialPainter(
+                        painter: CompassDialPainter(
                           unwrappedHeadingDeg: animDeg,
                           hasHeading: hasValue,
                           compact: false,
@@ -9415,372 +11003,6 @@ class _LiveCompassHudState extends State<_LiveCompassHud>
       ),
     );
   }
-}
-
-class _CompassDialPainter extends CustomPainter {
-  final double unwrappedHeadingDeg;
-  final bool hasHeading;
-  final bool compact;
-  final bool showWellBg;
-
-  const _CompassDialPainter({
-    required this.unwrappedHeadingDeg,
-    required this.hasHeading,
-    required this.compact,
-    this.showWellBg = false,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double side = math.min(size.width, size.height);
-    if (side <= 6) return;
-    final Offset center = Offset(size.width / 2.0, size.height / 2.0);
-    final double r = side / 2.0;
-    final double dialRad = -unwrappedHeadingDeg * math.pi / 180.0;
-
-    // 1. Matte dark compass well (subtle when frameless, rich when pill bg active)
-    canvas.drawCircle(
-      center,
-      r - 0.5,
-      Paint()
-        ..color = showWellBg
-            ? const Color(0xFF0A0F1A)
-            : Color(compact ? 0x4D0A0F1A : 0x800A0F1A),
-    );
-    canvas.drawCircle(
-      center,
-      r - 0.75,
-      Paint()
-        ..color = Colors.white.withValues(alpha: compact ? 0.28 : 0.24)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = compact ? 1.0 : 1.2,
-    );
-
-    if (compact) {
-      // Stationary 12-o'clock camera lubber notch
-      canvas.drawLine(
-        Offset(center.dx, center.dy - r + 1.0),
-        Offset(center.dx, center.dy - r + 3.6),
-        Paint()
-          ..color = Colors.white
-          ..strokeWidth = 1.5
-          ..strokeCap = StrokeCap.round,
-      );
-
-      // Rotating ring + precision crimson/white magnetic needle
-      canvas.save();
-      canvas.translate(center.dx, center.dy);
-      canvas.rotate(dialRad);
-
-      final double rTick = r - 2.2;
-      for (int i = 0; i < 12; i++) {
-        final double a = i * (math.pi / 6.0);
-        final bool isCard = i % 3 == 0;
-        final bool isNorthTick = i == 0;
-        final double len = isCard ? 2.4 : 1.3;
-        final double sinA = math.sin(a);
-        final double cosA = math.cos(a);
-        canvas.drawLine(
-          Offset(rTick * sinA, -rTick * cosA),
-          Offset((rTick - len) * sinA, -(rTick - len) * cosA),
-          Paint()
-            ..color = isNorthTick
-                ? const Color(0xFFEF4444)
-                : Colors.white.withValues(alpha: isCard ? 0.85 : 0.35)
-            ..strokeWidth = isCard ? 1.2 : 0.8
-            ..strokeCap = StrokeCap.round,
-        );
-      }
-
-      _drawDiamondNeedle(
-        canvas,
-        northLen: r * 0.62,
-        southLen: r * 0.56,
-        halfWidth: math.max(1.8, r * 0.21),
-        muted: !hasHeading,
-      );
-      canvas.restore();
-      return;
-    }
-
-    // Expanded liquid-card precision compass bezel
-    canvas.drawCircle(
-      center,
-      r - 12.5,
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.1)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8,
-    );
-
-    // Subtle stationary optical crosshair inside bezel
-    final Paint crossPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.14)
-      ..strokeWidth = 0.8;
-    canvas.drawLine(
-      Offset(center.dx - r * 0.26, center.dy),
-      Offset(center.dx + r * 0.26, center.dy),
-      crossPaint,
-    );
-    canvas.drawLine(
-      Offset(center.dx, center.dy - r * 0.26),
-      Offset(center.dx, center.dy + r * 0.26),
-      crossPaint,
-    );
-
-    // Rotating 360-degree rose, ticks & cardinal letters
-    canvas.save();
-    canvas.translate(center.dx, center.dy);
-    canvas.rotate(dialRad);
-
-    final double outerTickR = r - 3.0;
-    for (int deg = 0; deg < 360; deg += 5) {
-      final bool isMajor30 = deg % 30 == 0;
-      final bool isMed15 = deg % 15 == 0;
-      final bool isNorth = deg == 0;
-      final double len = isMajor30 ? 7.5 : (isMed15 ? 4.8 : 2.6);
-      final double a = deg * math.pi / 180.0;
-      final double sinA = math.sin(a);
-      final double cosA = math.cos(a);
-      canvas.drawLine(
-        Offset(outerTickR * sinA, -outerTickR * cosA),
-        Offset((outerTickR - len) * sinA, -(outerTickR - len) * cosA),
-        Paint()
-          ..color = isNorth
-              ? const Color(0xFFEF4444)
-              : Colors.white.withValues(
-                  alpha: isMajor30 ? 0.9 : (isMed15 ? 0.55 : 0.24),
-                )
-          ..strokeWidth = isMajor30 ? 1.4 : (isMed15 ? 1.0 : 0.75)
-          ..strokeCap = StrokeCap.round,
-      );
-    }
-
-    // Cardinal + intercardinal letters along rotating compass rose
-    const cardinals = <(int, String, bool, bool)>[
-      (0, 'N', true, true),
-      (45, 'NE', false, false),
-      (90, 'E', true, false),
-      (135, 'SE', false, false),
-      (180, 'S', true, false),
-      (225, 'SW', false, false),
-      (270, 'W', true, false),
-      (315, 'NW', false, false),
-    ];
-    final double labelR = r - (r >= 48 ? 19.5 : 14.5);
-    for (final (deg, glyph, isMain, isNorth) in cardinals) {
-      final double a = deg * math.pi / 180.0;
-      final Offset pos = Offset(labelR * math.sin(a), -labelR * math.cos(a));
-      final TextPainter tp = TextPainter(
-        text: TextSpan(
-          text: glyph,
-          style: TextStyle(
-            color: isNorth
-                ? const Color(0xFFEF4444)
-                : Colors.white.withValues(alpha: isMain ? 0.94 : 0.48),
-            fontSize: isMain ? (r >= 48 ? 10.5 : 8.5) : (r >= 48 ? 7.2 : 6.0),
-            fontWeight: isMain ? FontWeight.w800 : FontWeight.w600,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-
-      canvas.save();
-      canvas.translate(pos.dx, pos.dy);
-      canvas.rotate(a);
-      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
-      canvas.restore();
-      tp.dispose();
-    }
-
-    _drawDiamondNeedle(
-      canvas,
-      northLen: r * 0.37,
-      southLen: r * 0.34,
-      halfWidth: math.max(3.0, r * 0.085),
-      muted: !hasHeading,
-    );
-    canvas.restore();
-
-    // Stationary 12-o'clock lubber triangle & forward bearing index line
-    final Path lubber = Path()
-      ..moveTo(center.dx, center.dy - r + 7.2)
-      ..lineTo(center.dx - 4.0, center.dy - r + 0.8)
-      ..lineTo(center.dx + 4.0, center.dy - r + 0.8)
-      ..close();
-    canvas.drawPath(
-      lubber,
-      Paint()..color = const Color(0xFFEF4444),
-    );
-    canvas.drawLine(
-      Offset(center.dx, center.dy - r + 7.2),
-      Offset(center.dx, center.dy - r + 13.0),
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.9)
-        ..strokeWidth = 1.4
-        ..strokeCap = StrokeCap.round,
-    );
-  }
-
-  void _drawDiamondNeedle(
-    Canvas canvas, {
-    required double northLen,
-    required double southLen,
-    required double halfWidth,
-    required bool muted,
-  }) {
-    final double alpha = muted ? 0.5 : 1.0;
-
-    // North spearhead (left light bevel + right deep crimson bevel)
-    final Path nLeft = Path()
-      ..moveTo(0, -northLen)
-      ..lineTo(-halfWidth, 0)
-      ..lineTo(0, 0)
-      ..close();
-    final Path nRight = Path()
-      ..moveTo(0, -northLen)
-      ..lineTo(halfWidth, 0)
-      ..lineTo(0, 0)
-      ..close();
-    canvas.drawPath(
-      nLeft,
-      Paint()..color = const Color(0xFFF87171).withValues(alpha: alpha),
-    );
-    canvas.drawPath(
-      nRight,
-      Paint()..color = const Color(0xFFDC2626).withValues(alpha: alpha),
-    );
-
-    // South counter-spearhead (left crisp silver + right slate bevel)
-    final Path sLeft = Path()
-      ..moveTo(0, southLen)
-      ..lineTo(-halfWidth, 0)
-      ..lineTo(0, 0)
-      ..close();
-    final Path sRight = Path()
-      ..moveTo(0, southLen)
-      ..lineTo(halfWidth, 0)
-      ..lineTo(0, 0)
-      ..close();
-    canvas.drawPath(
-      sLeft,
-      Paint()..color = const Color(0xFFF8FAFC).withValues(alpha: alpha * 0.95),
-    );
-    canvas.drawPath(
-      sRight,
-      Paint()..color = const Color(0xFF94A3B8).withValues(alpha: alpha * 0.92),
-    );
-
-    // Machined center pivot cap
-    canvas.drawCircle(
-      Offset.zero,
-      math.max(1.8, halfWidth * 0.62),
-      Paint()..color = const Color(0xFFF8FAFC).withValues(alpha: 0.95),
-    );
-    canvas.drawCircle(
-      Offset.zero,
-      math.max(0.8, halfWidth * 0.26),
-      Paint()..color = const Color(0xFF0F172A),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _CompassDialPainter old) =>
-      old.unwrappedHeadingDeg != unwrappedHeadingDeg ||
-      old.hasHeading != hasHeading ||
-      old.compact != compact ||
-      old.showWellBg != showWellBg;
-}
-
-class _FilterTriadIconPainter extends CustomPainter {
-  final Color color;
-  final bool active;
-
-  const _FilterTriadIconPainter({
-    required this.color,
-    required this.active,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cx = size.width / 2.0;
-    final cy = size.height / 2.0;
-    final r = math.min(size.width, size.height) * 0.27;
-    final dx = r * 0.78;
-    final top = Offset(cx, cy - r * 0.56);
-    final left = Offset(cx - dx, cy + r * 0.52);
-    final right = Offset(cx + dx, cy + r * 0.52);
-
-    if (active) {
-      final fillPaint = Paint()..color = color.withValues(alpha: 0.24);
-      canvas.drawCircle(top, r, fillPaint);
-      canvas.drawCircle(left, r, fillPaint);
-      canvas.drawCircle(right, r, fillPaint);
-    }
-
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.55;
-    canvas.drawCircle(top, r, stroke);
-    canvas.drawCircle(left, r, stroke);
-    canvas.drawCircle(right, r, stroke);
-  }
-
-  @override
-  bool shouldRepaint(covariant _FilterTriadIconPainter old) =>
-      old.color != color || old.active != active;
-}
-
-class _FilterSampleThumbPainter extends CustomPainter {
-  const _FilterSampleThumbPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    // Rich multi-tone outdoor architectural scene so color matrices differentiate cleanly
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color(0xFF1D4ED8),
-            Color(0xFF38BDF8),
-            Color(0xFFFBBF24),
-          ],
-          stops: [0.0, 0.55, 1.0],
-        ).createShader(rect),
-    );
-
-    // Warm sun orb
-    canvas.drawCircle(
-      Offset(size.width * 0.72, size.height * 0.28),
-      size.width * 0.16,
-      Paint()..color = const Color(0xFFFDE047),
-    );
-
-    // Emerald foliage ridge
-    final ridge = Path()
-      ..moveTo(0, size.height * 0.72)
-      ..lineTo(size.width * 0.34, size.height * 0.44)
-      ..lineTo(size.width * 0.68, size.height * 0.62)
-      ..lineTo(size.width, size.height * 0.42)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(ridge, Paint()..color = const Color(0xFF15803D));
-
-    // Terracotta foreground slab
-    canvas.drawRect(
-      Rect.fromLTWH(0, size.height * 0.76, size.width, size.height * 0.24),
-      Paint()..color = const Color(0xFFB45309),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _FilterSampleThumbPainter old) => false;
 }
 
 class _DrawerSegItem {

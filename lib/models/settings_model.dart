@@ -353,8 +353,8 @@ class SettingsModel {
     this.volumeKeyShutter = true,
     this.mirrorFrontCamera = true,
     this.videoQuality = VideoQualityPreset.fhd1080,
-    this.useCustomAddress = false,
-    this.customAddress = '',
+    bool useCustomAddress = false,
+    String customAddress = '',
     this.colorFilter = CameraFilterPreset.none,
     this.showCounter = false,
     this.photoCounter = 1,
@@ -362,7 +362,8 @@ class SettingsModel {
     this.customLogoBase64 = '',
     this.logoSizePercent = 100.0,
     this.compassHudBackground = false,
-  });
+  })  : useCustomAddress = false,
+        customAddress = '';
 
   /// Backward-compatible boolean view of [gridType].
   bool get showGrid => gridType != GridOverlayType.none;
@@ -370,12 +371,8 @@ class SettingsModel {
   String get watermarkStyleDisplayName =>
       watermarkStyleNames[watermarkStyle.clamp(0, watermarkStyleNames.length - 1)];
 
-  /// Returns user-specified custom address when enabled and non-empty,
-  /// otherwise falls back to [gpsAddress].
-  String effectiveAddress(String? gpsAddress) =>
-      (useCustomAddress && customAddress.trim().isNotEmpty)
-          ? customAddress.trim()
-          : (gpsAddress ?? '');
+  /// Address is strictly automatic GPS-only (manual override is disabled).
+  String effectiveAddress(String? gpsAddress) => gpsAddress ?? '';
 
   static const String _legacyDemoProjectTag = 'NT-CG26 • Nghiệm thu Cầu Giấy';
   static const String _keyCleanStampV2Migrated = 'fulook_clean_stamp_v2_migrated';
@@ -562,8 +559,8 @@ class SettingsModel {
       volumeKeyShutter: volumeKeyShutter ?? this.volumeKeyShutter,
       mirrorFrontCamera: mirrorFrontCamera ?? this.mirrorFrontCamera,
       videoQuality: videoQuality ?? this.videoQuality,
-      useCustomAddress: useCustomAddress ?? this.useCustomAddress,
-      customAddress: customAddress ?? this.customAddress,
+      useCustomAddress: false,
+      customAddress: '',
       colorFilter: colorFilter ?? this.colorFilter,
       showCounter: showCounter ?? this.showCounter,
       photoCounter: (photoCounter ?? this.photoCounter).clamp(1, 999999),
@@ -625,8 +622,8 @@ class SettingsModel {
       'volumeKeyShutter': volumeKeyShutter,
       'mirrorFrontCamera': mirrorFrontCamera,
       'videoQuality': videoQuality.name,
-      'useCustomAddress': useCustomAddress,
-      'customAddress': customAddress,
+      'useCustomAddress': false,
+      'customAddress': '',
       'colorFilter': colorFilter.name,
       'showCounter': showCounter,
       'photoCounter': photoCounter,
@@ -748,8 +745,8 @@ class SettingsModel {
         (e) => e.name == map['videoQuality'],
         orElse: () => VideoQualityPreset.fhd1080,
       ),
-      useCustomAddress: readBool('useCustomAddress', false),
-      customAddress: readString('customAddress', ''),
+      useCustomAddress: false,
+      customAddress: '',
       colorFilter: CameraFilterPreset.values.firstWhere(
         (e) => e.name == map['colorFilter'],
         orElse: () => CameraFilterPreset.none,
@@ -954,6 +951,16 @@ class SettingsModel {
       final loadedSavedPlaceId =
           rawSavedPlaceId.isNotEmpty ? rawSavedPlaceId : null;
 
+      if (prefs.containsKey(_keyUseCustomAddress) ||
+          prefs.containsKey(_keyCustomAddress)) {
+        try {
+          await Future.wait([
+            prefs.remove(_keyUseCustomAddress),
+            prefs.remove(_keyCustomAddress),
+          ]);
+        } catch (_) {}
+      }
+
       return SettingsModel(
         showWatermark: readBool(_keyShowWatermark, true),
         showAppName: readBool(_keyShowAppName, true),
@@ -1023,8 +1030,8 @@ class SettingsModel {
           VideoQualityPreset.values,
           VideoQualityPreset.fhd1080,
         ),
-        useCustomAddress: readBool(_keyUseCustomAddress, false),
-        customAddress: readString(_keyCustomAddress, ''),
+        useCustomAddress: false,
+        customAddress: '',
         colorFilter: readEnum(
           _keyColorFilter,
           CameraFilterPreset.values,
@@ -1102,8 +1109,8 @@ class SettingsModel {
         prefs.setBool(_keyVolumeKeyShutter, volumeKeyShutter),
         prefs.setBool(_keyMirrorFrontCamera, mirrorFrontCamera),
         prefs.setString(_keyVideoQuality, videoQuality.name),
-        prefs.setBool(_keyUseCustomAddress, useCustomAddress),
-        prefs.setString(_keyCustomAddress, customAddress),
+        prefs.remove(_keyUseCustomAddress),
+        prefs.remove(_keyCustomAddress),
         prefs.setString(_keyColorFilter, colorFilter.name),
         prefs.setBool(_keyShowCounter, showCounter),
         prefs.setInt(_keyPhotoCounter, photoCounter.clamp(1, 999999)),
@@ -1263,6 +1270,29 @@ class SettingsController extends ChangeNotifier {
   SettingsModel get settings => _settings;
   bool get isLoaded => _isLoaded;
   bool get hasVideoCapabilityProbe => _hasVideoCapabilityProbe;
+
+  static bool get isVolumeShutterSupportedPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  static bool get isShutterSoundSupportedPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  Future<Map<String, bool>> getHardwareFlashCapabilities() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return const {};
+    }
+    try {
+      final raw = await _cameraLensChannel
+          .invokeMapMethod<String, dynamic>('getFlashCapabilities')
+          .timeout(const Duration(milliseconds: 500));
+      if (raw == null) return const {};
+      return {
+        for (final entry in raw.entries)
+          entry.key: entry.value == true,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
 
   Set<VideoQualityPreset> get supportedVideoQualities {
     if (!_hasVideoCapabilityProbe) {
@@ -1616,8 +1646,8 @@ class SettingsController extends ChangeNotifier {
       volumeKeyShutter: volumeKeyShutter,
       mirrorFrontCamera: mirrorFrontCamera,
       videoQuality: videoQuality,
-      useCustomAddress: useCustomAddress,
-      customAddress: customAddress,
+      useCustomAddress: false,
+      customAddress: '',
       colorFilter: colorFilter,
       showCounter: showCounter,
       photoCounter: photoCounter,
