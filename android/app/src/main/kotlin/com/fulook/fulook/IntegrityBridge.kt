@@ -9,6 +9,8 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
@@ -20,10 +22,11 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
-import kotlin.math.abs
 
 /**
  * Hardware-backed Android Keystore HMAC-SHA256 signing, anti-tamper device
@@ -33,6 +36,34 @@ import kotlin.math.abs
 class IntegrityBridge(context: Context) {
 
     private val appContext: Context = context.applicationContext
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun dispose() {
+        executor.shutdownNow()
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun <T> runAsync(result: MethodChannel.Result, fallback: T, block: () -> T) {
+        try {
+            executor.execute {
+                val out = try {
+                    block()
+                } catch (_: Exception) {
+                    fallback
+                }
+                mainHandler.post {
+                    try {
+                        result.success(out)
+                    } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {
+            try {
+                result.success(fallback)
+            } catch (_: Exception) {}
+        }
+    }
 
     companion object {
         const val CHANNEL = "com.fulook.fulook/integrity"
@@ -67,6 +98,10 @@ class IntegrityBridge(context: Context) {
                     val lng = call.argument<Double>("lng")
                     val label = call.argument<String>("label") ?: ""
                     result.success(openExternalMap(lat, lng, label))
+                }
+                "openExternalUrl" -> {
+                    val url = call.argument<String>("url")
+                    result.success(openExternalUrl(url))
                 }
                 else -> result.notImplemented()
             }
@@ -143,11 +178,21 @@ class IntegrityBridge(context: Context) {
         return String(out)
     }
 
-    private fun hexToBytes(hex: String): ByteArray? {
+    private fun hexToBytes(
+        hex: String,
+        minBytes: Int = 32,
+        maxBytes: Int = 32
+    ): ByteArray? {
         val clean = hex.trim()
-        if (clean.length != 64 || clean.length % 2 != 0) return null
+        if (clean.length % 2 != 0) return null
+        val byteLen = clean.length / 2
+        if (byteLen < minBytes || byteLen > maxBytes) return null
+        for (ch in clean) {
+            val valid = (ch in '0'..'9') || (ch in 'a'..'f') || (ch in 'A'..'F')
+            if (!valid) return null
+        }
         return try {
-            ByteArray(clean.length / 2) { i ->
+            ByteArray(byteLen) { i ->
                 clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
             }
         } catch (_: Exception) {
@@ -161,39 +206,71 @@ class IntegrityBridge(context: Context) {
             result.success(null)
             return
         }
-        val macBytes = computeKeystoreHmacBytes(message)
-        result.success(macBytes?.let { bytesToUpperHex(it) })
+        runAsync(result, null) {
+            computeKeystoreHmacBytes(message)?.let { bytesToUpperHex(it) }
+        }
     }
 
     private fun handleVerifyHmacSha256(call: MethodCall, result: MethodChannel.Result) {
         val message = call.argument<String>("message")
         val hmacHex = call.argument<String>("hmacHex")
+        val allowCompactPrefix = call.argument<Boolean>("allowCompactPrefix") ?: false
         if (message == null || hmacHex == null) {
             result.success(null)
             return
         }
-        val expectedBytes = computeKeystoreHmacBytes(message)
-        val actualBytes = hexToBytes(hmacHex)
-        if (expectedBytes == null || actualBytes == null) {
-            result.success(null)
-            return
+        runAsync<Boolean?>(result, null) {
+            val expectedBytes = computeKeystoreHmacBytes(message)
+            val minBytes = if (allowCompactPrefix) 10 else 32
+            val actualBytes = hexToBytes(hmacHex, minBytes = minBytes, maxBytes = 32)
+            if (expectedBytes == null || actualBytes == null || actualBytes.size > expectedBytes.size) {
+                return@runAsync null
+            }
+            val expectedSlice = if (actualBytes.size == expectedBytes.size) {
+                expectedBytes
+            } else {
+                expectedBytes.copyOf(actualBytes.size)
+            }
+            MessageDigest.isEqual(expectedSlice, actualBytes)
         }
-        result.success(MessageDigest.isEqual(expectedBytes, actualBytes))
     }
 
     private fun handleGetIntegrityCapabilities(result: MethodChannel.Result) {
-        val available = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            getOrCreateIntegrityHmacKey() != null
-        } else {
-            false
-        }
-        result.success(
+        runAsync(
+            result,
+            hashMapOf<String, Any>(
+                "keystoreAvailable" to false,
+                "algorithm" to "HmacSHA256",
+                "keyAlias" to KEY_ALIAS
+            )
+        ) {
+            val available = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                getOrCreateIntegrityHmacKey() != null
+            } else {
+                false
+            }
             hashMapOf<String, Any>(
                 "keystoreAvailable" to available,
                 "algorithm" to "HmacSHA256",
                 "keyAlias" to KEY_ALIAS
             )
-        )
+        }
+    }
+
+    private fun openExternalUrl(rawUrl: String?): Boolean {
+        val url = rawUrl?.trim().orEmpty()
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            return false
+        }
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun openSystemSettings(action: String): Boolean {
@@ -214,106 +291,126 @@ class IntegrityBridge(context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun handleCheckDeviceTimeAndGpsIntegrity(result: MethodChannel.Result) {
-        val resolver = appContext.contentResolver
-        val isAutoTimeEnabled = try {
-            Settings.Global.getInt(resolver, Settings.Global.AUTO_TIME, 0) == 1
-        } catch (_: Exception) {
-            false
-        }
-        val isAutoTimeZoneEnabled = try {
-            Settings.Global.getInt(resolver, Settings.Global.AUTO_TIME_ZONE, 0) == 1
-        } catch (_: Exception) {
-            false
-        }
-
-        val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-
-        val isLocationEnabled = try {
-            if (lm == null) {
+        runAsync<Map<String, Any?>>(
+            result,
+            hashMapOf(
+                "isAutoTimeEnabled" to true,
+                "isAutoTimeZoneEnabled" to true,
+                "isLocationEnabled" to true,
+                "isMockLocationDetected" to false,
+                "isTimeDriftDetected" to false,
+                "gpsTimeDriftSeconds" to null,
+                "gpsFixTimeMs" to null
+            )
+        ) {
+            val resolver = appContext.contentResolver
+            val isAutoTimeEnabled = try {
+                Settings.Global.getInt(resolver, Settings.Global.AUTO_TIME, 0) == 1
+            } catch (_: Exception) {
                 false
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                lm.isLocationEnabled
-            } else {
-                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
-                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
             }
-        } catch (_: Exception) {
-            false
-        }
+            val isAutoTimeZoneEnabled = try {
+                Settings.Global.getInt(resolver, Settings.Global.AUTO_TIME_ZONE, 0) == 1
+            } catch (_: Exception) {
+                false
+            }
 
-        var isMockLocationDetected = false
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            try {
-                @Suppress("DEPRECATION")
-                val mockSetting = Settings.Secure.getString(resolver, Settings.Secure.ALLOW_MOCK_LOCATION)
-                if (mockSetting != null && mockSetting != "0") {
-                    isMockLocationDetected = true
+            val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+
+            val isLocationEnabled = try {
+                if (lm == null) {
+                    false
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    lm.isLocationEnabled
+                } else {
+                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                        lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
                 }
             } catch (_: Exception) {
+                false
             }
-        }
 
-        var isTimeDriftDetected = false
-        var gpsTimeDriftSeconds: Int? = null
-
-        val hasLocationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            appContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED ||
-                appContext.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-
-        if (lm != null && hasLocationPermission) {
-            val providers = arrayOf(
-                LocationManager.GPS_PROVIDER,
-                LocationManager.NETWORK_PROVIDER,
-                LocationManager.PASSIVE_PROVIDER
-            )
-            var latestGpsFix: Location? = null
-            for (provider in providers) {
-                val loc = try {
-                    lm.getLastKnownLocation(provider)
+            var isMockLocationDetected = false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val mockSetting = Settings.Secure.getString(resolver, Settings.Secure.ALLOW_MOCK_LOCATION)
+                    if (mockSetting != null && mockSetting != "0") {
+                        isMockLocationDetected = true
+                    }
                 } catch (_: Exception) {
-                    null
-                } ?: continue
-                if (isLocationMocked(loc)) {
-                    isMockLocationDetected = true
-                }
-                if (provider == LocationManager.GPS_PROVIDER && !isLocationMocked(loc) && loc.time > 0L) {
-                    if (latestGpsFix == null || loc.time > latestGpsFix.time) {
-                        latestGpsFix = loc
-                    }
                 }
             }
 
-            // Compare fresh GPS UTC time against device wall-clock to catch manual clock drift
-            val gpsFix = latestGpsFix
-            if (gpsFix != null) {
-                val nowElapsedMs = SystemClock.elapsedRealtime()
-                val fixElapsedMs = LocationCompat.getElapsedRealtimeMillis(gpsFix)
-                val fixAgeMs = nowElapsedMs - fixElapsedMs
-                if (fixAgeMs in 0L..600_000L) {
-                    val estimatedTrueUtcMs = gpsFix.time + fixAgeMs
-                    val driftSec = ((System.currentTimeMillis() - estimatedTrueUtcMs) / 1000L).toInt()
-                    gpsTimeDriftSeconds = driftSec
-                    if (abs(driftSec) > 120) {
-                        isTimeDriftDetected = true
+            var isTimeDriftDetected = false
+            var gpsTimeDriftSeconds: Long? = null
+            var gpsFixTimeMs: Long? = null
+
+            val hasLocationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                appContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    appContext.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+
+            if (lm != null && hasLocationPermission) {
+                val providers = buildList {
+                    add(LocationManager.GPS_PROVIDER)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        add(LocationManager.FUSED_PROVIDER)
+                    }
+                }
+                var latestGpsFix: Location? = null
+                val nowElapsed = SystemClock.elapsedRealtime()
+                for (provider in providers) {
+                    val loc = try {
+                        lm.getLastKnownLocation(provider)
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    val ageMs = nowElapsed - LocationCompat.getElapsedRealtimeMillis(loc)
+                    // Only inspect fresh (<= 15s) GPS/Fused fixes; ignore stale or passive cached fixes.
+                    if (ageMs < 0L || ageMs > 15_000L) continue
+                    if (isLocationMocked(loc)) {
+                        isMockLocationDetected = true
+                        continue
+                    }
+                    if (provider == LocationManager.GPS_PROVIDER && loc.time > 0L &&
+                        loc.hasAccuracy() && loc.accuracy <= 25f
+                    ) {
+                        if (latestGpsFix == null || loc.time > latestGpsFix.time) {
+                            latestGpsFix = loc
+                        }
+                    }
+                }
+
+                // Compare fresh GPS UTC time against device wall-clock. Only flag when
+                // drift exceeds 15 minutes (900s) and Auto Time/Zone isn't trusted.
+                val gpsFix = latestGpsFix
+                if (gpsFix != null) {
+                    val fixAgeMs = nowElapsed - LocationCompat.getElapsedRealtimeMillis(gpsFix)
+                    if (fixAgeMs in 0L..15_000L) {
+                        val estimatedTrueUtcMs = gpsFix.time + fixAgeMs
+                        val driftSec = (System.currentTimeMillis() - estimatedTrueUtcMs) / 1000L
+                        gpsTimeDriftSeconds = driftSec
+                        gpsFixTimeMs = gpsFix.time
+                        isTimeDriftDetected =
+                            (!isAutoTimeEnabled || !isAutoTimeZoneEnabled) &&
+                            (driftSec > 900L || driftSec < -900L)
                     }
                 }
             }
-        }
-
-        result.success(
             hashMapOf<String, Any?>(
                 "isAutoTimeEnabled" to isAutoTimeEnabled,
                 "isAutoTimeZoneEnabled" to isAutoTimeZoneEnabled,
                 "isLocationEnabled" to isLocationEnabled,
                 "isMockLocationDetected" to isMockLocationDetected,
                 "isTimeDriftDetected" to isTimeDriftDetected,
-                "gpsTimeDriftSeconds" to gpsTimeDriftSeconds
+                "gpsTimeDriftSeconds" to gpsTimeDriftSeconds,
+                "gpsFixTimeMs" to gpsFixTimeMs
             )
-        )
+        }
     }
 }

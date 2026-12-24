@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/scan_review_screen.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/scan_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
@@ -17,6 +20,28 @@ void _setViewport(WidgetTester tester, Size size) {
     tester.view.resetPhysicalSize();
     tester.view.resetDevicePixelRatio();
   });
+}
+
+Future<void> _pumpUntilAsyncDone(
+  WidgetTester tester, {
+  Finder? waitUntilFound,
+  bool waitForNoSpinner = true,
+  int maxSteps = 120,
+}) async {
+  for (int i = 0; i < maxSteps; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    final spinnerGone = !waitForNoSpinner ||
+        find.byType(CircularProgressIndicator).evaluate().isEmpty;
+    final foundOk =
+        waitUntilFound == null || waitUntilFound.evaluate().isNotEmpty;
+    if (spinnerGone && foundOk) {
+      await tester.pump(const Duration(milliseconds: 50));
+      return;
+    }
+  }
 }
 
 Uint8List _makeSyntheticDocumentJpeg() {
@@ -59,15 +84,24 @@ Uint8List _makeBlankJpeg() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  const MethodChannel pathChannel =
+      MethodChannel('plugins.flutter.io/path_provider');
+
   late Uint8List docBytes;
+  late Directory tempDir;
 
   setUpAll(() {
     docBytes = _makeSyntheticDocumentJpeg();
   });
 
   setUp(() async {
+    tempDir = Directory.systemTemp.createTempSync('fulook_scan_ui_test_');
     SharedPreferences.setMockInitialValues({});
     await SharedPreferences.getInstance();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathChannel, (MethodCall call) async {
+      return tempDir.path;
+    });
     for (final ch in [
       'com.fulook.fulook/compass',
       'com.fulook.fulook/gnss',
@@ -85,10 +119,14 @@ void main() {
     StorageService.instance.clearMemoryCacheForTest();
     SettingsController.instance.debugResetForTest();
     await SettingsController.instance.resetToDefaults();
+    await ProService.instance.setProStatus(false);
   });
 
-  tearDown(() {
+  tearDown(() async {
+    await ProService.instance.setProStatus(false);
     StorageService.instance.clearMemoryCacheForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathChannel, null);
     for (final ch in [
       'com.fulook.fulook/compass',
       'com.fulook.fulook/gnss',
@@ -100,6 +138,9 @@ void main() {
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(ch), null);
+    }
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
     }
   });
 
@@ -125,11 +166,20 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
 
+      // Opens directly in instant preview/PDF mode without forced 4-corner crop
+      expect(find.byKey(const ValueKey('scan_export_pdf_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('scan_edit_crop_btn')), findsOneWidget);
+
+      // Entering crop mode explicitly uses initialQuad & shows auto-detected badge
+      await tester.tap(find.byKey(const ValueKey('scan_edit_crop_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(find.byKey(const ValueKey('scan_detection_badge')), findsOneWidget);
-      expect(find.text('Tự nhận diện'), findsOneWidget);
+      expect(find.text('Đã nhận diện'), findsOneWidget);
+      expect(find.text('Quét lại góc'), findsOneWidget);
       expect(find.text('Đã tự nhận diện 4 góc'), findsOneWidget);
 
-      // Without auto-detected initialQuad on uniform blank image -> falls back to Thủ công
+      // Without auto-detected initialQuad -> opens directly ready to export PDF
       await tester.pumpWidget(
         MaterialApp(
           theme: buildFulookTheme(FulookThemeMode.soft),
@@ -139,14 +189,14 @@ void main() {
           ),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.byKey(const ValueKey('scan_detection_badge')), findsOneWidget);
-      expect(find.text('Thủ công'), findsOneWidget);
-      expect(find.text('Kéo 4 góc để căn tài liệu'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byKey(const ValueKey('scan_export_pdf_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('scan_edit_crop_btn')), findsOneWidget);
     });
 
     testWidgets('opens directly in processed preview with WYSIWYG Scan Footer when preProcessedBytes is passed', (tester) async {
+      await ProService.instance.setProStatus(true);
+      addTearDown(() => ProService.instance.setProStatus(false));
       _setViewport(tester, const Size(396, 858));
       await tester.pumpWidget(
         MaterialApp(
@@ -164,7 +214,8 @@ void main() {
       // Should open straight in processed preview with B&W mode + WYSIWYG Scan Footer strip
       expect(find.text('Chế độ: Đen trắng'), findsOneWidget);
       expect(find.byKey(const ValueKey('scan_footer_preview')), findsOneWidget);
-      expect(find.text('FULOOK SCAN'), findsOneWidget);
+      expect(find.byKey(const ValueKey('scan_footer_logo')), findsOneWidget);
+      expect(find.text('FULOOK SCAN'), findsNothing);
       expect(find.textContaining('124 Nguyễn Trãi, Hà Nội'), findsOneWidget);
       expect(find.byKey(const ValueKey('scan_edit_crop_btn')), findsOneWidget);
 
@@ -182,16 +233,24 @@ void main() {
           home: ScanReviewScreen(initialImageBytes: docBytes),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 250));
 
       expect(find.text('Quét tài liệu • Trang 1/1'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('scan_edit_crop_btn')));
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.byKey(const ValueKey('scan_apply_crop_btn')),
+      );
       for (int i = 0; i < 4; i++) {
         expect(find.byKey(ValueKey('scan_handle_$i')), findsOneWidget);
       }
       expect(find.byKey(const ValueKey('scan_apply_crop_btn')), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('scan_apply_crop_btn')));
-      await tester.pump(const Duration(milliseconds: 300));
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.byKey(const ValueKey('scan_mode_color_btn')),
+      );
 
       expect(find.byKey(const ValueKey('scan_mode_color_btn')), findsOneWidget);
       expect(find.byKey(const ValueKey('scan_mode_bw_btn')), findsOneWidget);
@@ -200,15 +259,20 @@ void main() {
       expect(find.byKey(const ValueKey('scan_edit_crop_btn')), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('scan_mode_bw_btn')));
-      await tester.pump(const Duration(milliseconds: 250));
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.text('Chế độ: Đen trắng'),
+      );
       expect(find.text('Chế độ: Đen trắng'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('scan_rotate_btn')));
-      await tester.pump(const Duration(milliseconds: 250));
+      await _pumpUntilAsyncDone(tester);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets('renders multi-page tray, allows page switching/removal and returns addMorePages result', (tester) async {
+      await ProService.instance.setProStatus(true);
+      addTearDown(() => ProService.instance.setProStatus(false));
       _setViewport(tester, const Size(320, 568));
       ScanReviewResult? capturedResult;
 
@@ -239,7 +303,13 @@ void main() {
       );
 
       await tester.tap(find.text('Open'));
-      await tester.pumpAndSettle();
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.text('Quét tài liệu • Trang 2/2'),
+      );
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
 
       expect(find.text('Quét tài liệu • Trang 2/2'), findsOneWidget);
       expect(find.byKey(const ValueKey('scan_page_thumb_0')), findsOneWidget);
@@ -252,7 +322,13 @@ void main() {
 
       // Tap "+ Thêm trang" -> returns addMorePages with 2 processed pages
       await tester.tap(find.byKey(const ValueKey('scan_add_page_btn')));
-      await tester.pumpAndSettle();
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.text('Open'),
+      );
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
 
       expect(capturedResult, isNotNull);
       expect(capturedResult!.outcome, ScanReviewOutcome.addMorePages);
@@ -262,6 +338,7 @@ void main() {
 
     testWidgets('exports multi-page PDF with real SHA-256 verification sheet', (tester) async {
       _setViewport(tester, const Size(396, 858));
+      await ProService.instance.setProStatus(true);
       ScanReviewResult? capturedResult;
       await tester.pumpWidget(
         MaterialApp(
@@ -289,20 +366,42 @@ void main() {
       );
 
       await tester.tap(find.text('Open'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('scan_apply_crop_btn')));
-      await tester.pumpAndSettle();
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.byKey(const ValueKey('scan_export_pdf_btn')),
+      );
 
       await tester.tap(find.byKey(const ValueKey('scan_export_pdf_btn')));
       await tester.pumpAndSettle();
+      if (find.byKey(const ValueKey('scan_pdf_name_field')).evaluate().isNotEmpty) {
+        await tester.enterText(
+          find.byKey(const ValueKey('scan_pdf_name_field')),
+          'Ho_so_hien_truong_test',
+        );
+        await tester.tap(find.byKey(const ValueKey('scan_pdf_name_confirm_btn')));
+      }
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.byKey(const ValueKey('scan_pdf_success_sheet')),
+      );
+      for (int i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
 
       expect(find.byKey(const ValueKey('scan_pdf_success_sheet')), findsOneWidget);
       expect(find.byKey(const ValueKey('scan_pdf_sha256_text')), findsOneWidget);
       expect(find.byKey(const ValueKey('scan_pdf_share_btn')), findsOneWidget);
 
+      await tester.ensureVisible(find.byKey(const ValueKey('scan_pdf_done_btn')));
+      await tester.pump(const Duration(milliseconds: 50));
       await tester.tap(find.byKey(const ValueKey('scan_pdf_done_btn')));
-      await tester.pumpAndSettle();
+      await _pumpUntilAsyncDone(
+        tester,
+        waitUntilFound: find.text('Open'),
+      );
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
 
       expect(capturedResult, isNotNull);
       expect(capturedResult!.outcome, ScanReviewOutcome.exportedPdf);

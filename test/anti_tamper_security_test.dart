@@ -48,59 +48,56 @@ void main() {
     SettingsController.instance.debugResetForTest();
   });
 
-  group('SettingsModel manual address lockdown', () {
-    test('always forces customAddress empty and effectiveAddress GPS-only',
+  group('SettingsModel Pro custom address & date/time', () {
+    test('supports customAddress when useCustomAddress is enabled and falls back to GPS',
         () async {
-      const constructed = SettingsModel(
-        useCustomAddress: true,
-        customAddress: 'Địa chỉ giả mạo',
-      );
-      expect(constructed.useCustomAddress, isFalse);
-      expect(constructed.customAddress, '');
-      expect(
-        constructed.effectiveAddress('Hoàn Kiếm, Hà Nội'),
-        'Hoàn Kiếm, Hà Nội',
-      );
-      expect(constructed.effectiveAddress(null), '');
+      const def = SettingsModel();
+      expect(def.useCustomAddress, isFalse);
+      expect(def.hasCustomAddress, isFalse);
+      expect(def.effectiveAddress('Hoàn Kiếm, Hà Nội'), 'Hoàn Kiếm, Hà Nội');
+      expect(def.effectiveAddress(null), '');
 
-      final copied = constructed.copyWith(
+      const custom = SettingsModel(
         useCustomAddress: true,
-        customAddress: 'Địa chỉ tự nhập',
+        customAddress: 'Địa chỉ tùy chỉnh',
       );
+      expect(custom.useCustomAddress, isTrue);
+      expect(custom.hasCustomAddress, isTrue);
+      expect(
+        custom.effectiveAddress('Hoàn Kiếm, Hà Nội'),
+        'Địa chỉ tùy chỉnh',
+      );
+
+      final copied = custom.copyWith(useCustomAddress: false, customAddress: '');
       expect(copied.useCustomAddress, isFalse);
-      expect(copied.customAddress, '');
+      expect(copied.hasCustomAddress, isFalse);
 
       final fromMap = SettingsModel.fromMap({
         'useCustomAddress': true,
-        'customAddress': 'Fake street 123',
+        'customAddress': 'Custom street 123',
       });
-      expect(fromMap.useCustomAddress, isFalse);
-      expect(fromMap.customAddress, '');
-      expect(fromMap.toMap()['useCustomAddress'], isFalse);
-      expect(fromMap.toMap()['customAddress'], '');
+      expect(fromMap.useCustomAddress, isTrue);
+      expect(fromMap.customAddress, 'Custom street 123');
+      expect(fromMap.toMap()['useCustomAddress'], isTrue);
+      expect(fromMap.toMap()['customAddress'], 'Custom street 123');
     });
 
-    test('load and updateSettings clear legacy manual address prefs', () async {
+    test('load and updateSettings persist custom address and date/time', () async {
       SharedPreferences.setMockInitialValues({
         'fulook_use_custom_address': true,
-        'fulook_custom_address': 'Legacy Manual Address',
+        'fulook_custom_address': 'Saved Custom Address',
       });
 
       final loaded = await SettingsModel.load();
-      expect(loaded.useCustomAddress, isFalse);
-      expect(loaded.customAddress, '');
-
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.containsKey('fulook_use_custom_address'), isFalse);
-      expect(prefs.containsKey('fulook_custom_address'), isFalse);
+      expect(loaded.useCustomAddress, isTrue);
+      expect(loaded.customAddress, 'Saved Custom Address');
 
       await SettingsController.instance.updateSettings(
-        useCustomAddress: true,
-        customAddress: 'Should Be Ignored',
+        useCustomAddress: false,
+        customAddress: '',
       );
       expect(SettingsController.instance.settings.useCustomAddress, isFalse);
       expect(SettingsController.instance.settings.customAddress, '');
-      expect(prefs.containsKey('fulook_custom_address'), isFalse);
     });
   });
 
@@ -137,6 +134,49 @@ void main() {
       expect(allViolated.needsLocationSettings, isTrue);
       expect(allViolated.needsDeveloperSettings, isTrue);
       expect(allViolated.violationReasons.length, 5);
+
+      // Manual clock/timezone or Location off alone do not brick capture.
+      final manualOnly = DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isAutoTimeEnabled: false,
+        isAutoTimeZoneEnabled: false,
+        isLocationEnabled: false,
+        isMockLocationDetected: false,
+        isTimeDriftDetected: false,
+        checkedAt: now,
+      );
+      expect(manualOnly.isCompliant, isTrue);
+      expect(manualOnly.needsDateSettings, isTrue);
+      expect(manualOnly.needsLocationSettings, isTrue);
+      expect(manualOnly.needsDeveloperSettings, isFalse);
+
+      // Unconfirmed time drift (with auto time & timezone enabled) stays compliant.
+      final unconfirmedDrift = DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isAutoTimeEnabled: true,
+        isAutoTimeZoneEnabled: true,
+        isTimeDriftDetected: true,
+        gpsTimeDriftSeconds: 1200,
+        checkedAt: now,
+      );
+      expect(unconfirmedDrift.isCompliant, isTrue);
+
+      // Confirmed time drift (manual clock + drift) or mock location is non-compliant.
+      final confirmedDrift = DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isAutoTimeEnabled: false,
+        isTimeDriftDetected: true,
+        gpsTimeDriftSeconds: 1200,
+        checkedAt: now,
+      );
+      expect(confirmedDrift.isCompliant, isFalse);
+
+      final mockOnly = DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isMockLocationDetected: true,
+        checkedAt: now,
+      );
+      expect(mockOnly.isCompliant, isFalse);
     });
   });
 
@@ -207,7 +247,59 @@ void main() {
       );
     });
 
-    test('rejects mocked Position and detects GPS clock drift tampering',
+    test(
+        'getLastKnownPosition mocked/stale fixes never latch mock flag and 1 clean live fix clears it',
+        () async {
+      final loc = LocationService.instance;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(integrityChannel, (MethodCall call) async {
+        if (call.method == 'checkDeviceTimeAndGpsIntegrity') {
+          return <String, dynamic>{
+            'isAutoTimeEnabled': true,
+            'isAutoTimeZoneEnabled': true,
+            'isLocationEnabled': true,
+            'isMockLocationDetected': false,
+          };
+        }
+        return null;
+      });
+
+      // Stale mocked last-known fix (isLive: false) must be dropped without
+      // latching _mockLocationObservedInStream = true.
+      loc.debugApplyPositionForTest(
+        _pos(
+          isMocked: true,
+          timestamp: DateTime.now().subtract(const Duration(minutes: 10)),
+        ),
+        isLive: false,
+        checkClockDrift: true,
+      );
+      await pumpEventQueue();
+      expect(loc.currentPosition, isNull);
+      expect(loc.currentDeviceSecurity.isMockLocationDetected, isFalse);
+      expect(loc.currentDeviceSecurity.isCompliant, isTrue);
+
+      // Live mocked fix latches mock detection.
+      loc.debugApplyPositionForTest(_pos(isMocked: true), isLive: true);
+      await pumpEventQueue();
+      expect(loc.currentPosition, isNull);
+      expect(loc.currentDeviceSecurity.isMockLocationDetected, isTrue);
+      expect(loc.currentDeviceSecurity.isCompliant, isFalse);
+
+      // 1 clean live non-mocked fix immediately clears the mock latch.
+      final cleanFix = _pos(isMocked: false);
+      loc.debugApplyPositionForTest(cleanFix, isLive: true);
+      await pumpEventQueue();
+      expect(loc.currentPosition, equals(cleanFix));
+      expect(loc.currentDeviceSecurity.isMockLocationDetected, isFalse);
+      expect(loc.currentDeviceSecurity.isCompliant, isTrue);
+
+      final rechecked = await loc.checkDeviceSecurityNow();
+      expect(rechecked.isMockLocationDetected, isFalse);
+      expect(rechecked.isCompliant, isTrue);
+    });
+
+    test('rejects mocked Position and detects 3-sample GPS clock drift tampering',
         () async {
       final loc = LocationService.instance;
       final emittedPositions = <Position>[];
@@ -215,7 +307,7 @@ void main() {
       final pSub = loc.positionStream.listen(emittedPositions.add);
       final sSub = loc.deviceSecurityStream.listen(securityEvents.add);
 
-      // 1. Mocked position must be dropped and flagged immediately.
+      // 1. Live mocked position must be dropped and flagged immediately.
       loc.debugApplyPositionForTest(_pos(isMocked: true));
       await pumpEventQueue();
       expect(loc.currentPosition, isNull);
@@ -224,7 +316,8 @@ void main() {
       expect(loc.currentDeviceSecurity.isCompliant, isFalse);
       expect(securityEvents, isNotEmpty);
 
-      // 2. Reset and test live GPS clock drift > 120s.
+      // 2. Stale 15-minute-old fix is rejected by _applyPosition (>15s age) and
+      // does not falsely trigger drift detection.
       loc.debugResetEnvironmentForTest();
       loc.debugApplyPositionForTest(
         _pos(
@@ -234,8 +327,55 @@ void main() {
         checkClockDrift: true,
       );
       await pumpEventQueue();
-      expect(loc.currentDeviceSecurity.isTimeDriftDetected, isTrue);
-      expect(loc.currentDeviceSecurity.isCompliant, isFalse);
+      expect(loc.currentDeviceSecurity.isTimeDriftDetected, isFalse);
+      expect(loc.currentDeviceSecurity.isCompliant, isTrue);
+
+      // 3. 3-sample drift logic via native integrity check: requires 3 distinct
+      // consecutive samples > 900s AND manual clock/timezone to mark non-compliant.
+      var driftSeconds = 1200;
+      var fixTimeMs = 1000;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(integrityChannel, (MethodCall call) async {
+        if (call.method == 'checkDeviceTimeAndGpsIntegrity') {
+          return <String, dynamic>{
+            'isAutoTimeEnabled': false,
+            'isAutoTimeZoneEnabled': true,
+            'isLocationEnabled': true,
+            'isMockLocationDetected': false,
+            'gpsTimeDriftSeconds': driftSeconds,
+            'gpsFixTimeMs': fixTimeMs,
+          };
+        }
+        return null;
+      });
+
+      // Sample 1 + duplicate fixTimeMs should not reach streak 3.
+      var check = await loc.checkDeviceSecurityNow();
+      expect(check.isTimeDriftDetected, isFalse);
+      expect(check.isCompliant, isTrue);
+
+      check = await loc.checkDeviceSecurityNow();
+      expect(check.isTimeDriftDetected, isFalse);
+      expect(check.isCompliant, isTrue);
+
+      // Sample 2 (distinct fixTimeMs).
+      fixTimeMs = 2000;
+      check = await loc.checkDeviceSecurityNow();
+      expect(check.isTimeDriftDetected, isFalse);
+      expect(check.isCompliant, isTrue);
+
+      // Sample 3 (distinct fixTimeMs) confirms time drift -> non-compliant.
+      fixTimeMs = 3000;
+      check = await loc.checkDeviceSecurityNow();
+      expect(check.isTimeDriftDetected, isTrue);
+      expect(check.isCompliant, isFalse);
+
+      // A subsequent in-bounds sample resets the drift streak.
+      driftSeconds = 0;
+      fixTimeMs = 4000;
+      check = await loc.checkDeviceSecurityNow();
+      expect(check.isTimeDriftDetected, isFalse);
+      expect(check.isCompliant, isTrue);
 
       await pSub.cancel();
       await sSub.cancel();
@@ -244,13 +384,32 @@ void main() {
     test('debugSecurityCheckOverride controls currentDeviceSecurity cleanly',
         () async {
       final loc = LocationService.instance;
-      final forced = DeviceSecurityCheckResult(
+      final manualClockOnly = DeviceSecurityCheckResult(
         isSupportedPlatform: true,
         isAutoTimeEnabled: false,
         checkedAt: DateTime(2026, 12, 8),
       );
-      loc.debugSecurityCheckOverride = forced;
-      expect(loc.currentDeviceSecurity, forced);
+      loc.debugSecurityCheckOverride = manualClockOnly;
+      expect(loc.currentDeviceSecurity, manualClockOnly);
+      expect((await loc.checkDeviceSecurityNow()).isCompliant, isTrue);
+      expect(manualClockOnly.needsDateSettings, isTrue);
+
+      final mocked = DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isMockLocationDetected: true,
+        checkedAt: DateTime(2026, 12, 8),
+      );
+      loc.debugSecurityCheckOverride = mocked;
+      expect((await loc.checkDeviceSecurityNow()).isCompliant, isFalse);
+
+      final confirmedDrift = DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isAutoTimeEnabled: false,
+        isTimeDriftDetected: true,
+        gpsTimeDriftSeconds: 1200,
+        checkedAt: DateTime(2026, 12, 8),
+      );
+      loc.debugSecurityCheckOverride = confirmedDrift;
       expect((await loc.checkDeviceSecurityNow()).isCompliant, isFalse);
     });
   });

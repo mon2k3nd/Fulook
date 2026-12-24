@@ -6,24 +6,37 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/map_tile_cache_service.dart';
+import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/fulook_coach_marks.dart';
+import 'package:fulook/widgets/fulook_feedback.dart';
+
+enum OfflineHubSection { all, gnss, field, storage, integrity }
 
 /// Screen 5: Trung tâm Offline & Vệ tinh GNSS.
 /// Displays live static GNSS skyplot (updating only when satellite snapshots
 /// arrive), real GPS accuracy/coordinates, offline DB summary, and local storage stats.
 class OfflineHubScreen extends StatefulWidget {
-  const OfflineHubScreen({super.key});
+  final OfflineHubSection initialSection;
+
+  const OfflineHubScreen({
+    super.key,
+    this.initialSection = OfflineHubSection.all,
+  });
 
   @override
   State<OfflineHubScreen> createState() => _OfflineHubScreenState();
 }
 
-class _OfflineHubScreenState extends State<OfflineHubScreen> {
+class _OfflineHubScreenState extends State<OfflineHubScreen>
+    with WidgetsBindingObserver {
+  late OfflineHubSection _activeSection = widget.initialSection;
   final LocationService _locationService = LocationService.instance;
   final SettingsController _settingsController = SettingsController.instance;
 
@@ -56,6 +69,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   StorageStats? _storageStats;
   int _mapTileCacheBytes = 0;
   bool _clearingMapCache = false;
+  bool _isNetworkOffline = false;
+  bool _isPrecachingTiles = false;
+  int _precacheDone = 0;
+  int _precacheTotal = 0;
   List<SavedPlace> _savedPlaces = const [];
   bool _loadingStorage = true;
   bool _storageLoadFailed = false;
@@ -63,6 +80,13 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   BatchIntegritySummary? _integritySummary;
   bool _isAuditingIntegrity = false;
   bool _isSealingIntegrity = false;
+  bool _integrityDetailsExpanded = false;
+
+  final GlobalKey _coachTabsKey = GlobalKey();
+  final GlobalKey _coachGnssKey = GlobalKey();
+  final GlobalKey _coachIntegrityKey = GlobalKey();
+  Timer? _coachTimer;
+  OverlayEntry? _coachOverlayEntry;
 
   @override
   void initState() {
@@ -78,6 +102,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
       _loadingStorage = false;
     }
 
+    WidgetsBinding.instance.addObserver(this);
     _locationService.startGnssMonitoring(force: true, ownerId: _gnssOwnerId);
     _locationService.loadSavedPlaces();
     _settingsController.addListener(_onSettingsChanged);
@@ -99,10 +124,75 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     });
 
     _loadStorageStats();
+    _coachTimer = Timer(
+      const Duration(milliseconds: 450),
+      _maybeShowOfflineHubCoachMarks,
+    );
+  }
+
+  void _removeCoachOverlay() {
+    _coachOverlayEntry?.remove();
+    _coachOverlayEntry = null;
+  }
+
+  Future<void> _maybeShowOfflineHubCoachMarks() async {
+    if (!mounted ||
+        _coachOverlayEntry != null ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
+    if (!await FulookCoachMarksOverlay.shouldShowForScreen('offline_hub')) {
+      return;
+    }
+    if (!mounted ||
+        _coachOverlayEntry != null ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
+    final steps = <CoachMarkStep>[
+      if (_coachTabsKey.currentContext != null)
+        CoachMarkStep(
+          targetKey: _coachTabsKey,
+          title: AppStrings.t('Bộ lọc khu vực', 'Section Filter'),
+          description: AppStrings.t('Chuyển nhanh giữa Vệ tinh, Mốc & Điểm, Lưu trữ và SHA-256', 'Quickly switch between Satellites, Anchors & Places, Storage, and SHA-256'),
+        ),
+      if (_coachGnssKey.currentContext != null)
+        CoachMarkStep(
+          targetKey: _coachGnssKey,
+          title: AppStrings.t('Vệ tinh GNSS & Tọa độ', 'GNSS Satellites & Coordinates'),
+          description: AppStrings.t('Theo dõi tín hiệu vệ tinh, sai số GPS và làm mới định vị', 'Monitor satellite signals, GPS accuracy, and refresh location'),
+        ),
+      if (_coachIntegrityKey.currentContext != null)
+        CoachMarkStep(
+          targetKey: _coachIntegrityKey,
+          title: AppStrings.t('Toàn vẹn SHA-256', 'SHA-256 Integrity'),
+          description: AppStrings.t('Quét và niêm phong dấu vân tay số để xác thực ảnh/video', 'Scan and seal digital fingerprints to verify photos and videos'),
+        ),
+    ];
+    if (steps.isEmpty) return;
+    await FulookCoachMarksOverlay.markScreenSeen('offline_hub');
+    if (!mounted ||
+        _coachOverlayEntry != null ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    _coachOverlayEntry = OverlayEntry(
+      builder: (_) => FulookCoachMarksOverlay(
+        steps: steps,
+        onFinish: _removeCoachOverlay,
+      ),
+    );
+    overlay.insert(_coachOverlayEntry!);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _coachTimer?.cancel();
+    _removeCoachOverlay();
     _locationService.stopGnssMonitoring(ownerId: _gnssOwnerId);
     _settingsController.removeListener(_onSettingsChanged);
     _gnssSub?.cancel();
@@ -116,8 +206,29 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(_locationService.startPositionStreamIfPermitted());
+      unawaited(_locationService.refreshLocationNow());
+      unawaited(_refreshNetworkStatus());
+    }
+  }
+
   void _onSettingsChanged() {
     if (mounted) setState(() {});
+  }
+
+  bool get _isOfflineNow =>
+      _isNetworkOffline || MapTileCacheService.instance.isKnownOffline;
+
+  Future<void> _refreshNetworkStatus() async {
+    final online = await MapTileCacheService.instance.isOnline();
+    if (!mounted) return;
+    final offline = !online;
+    if (offline != _isNetworkOffline) {
+      setState(() => _isNetworkOffline = offline);
+    }
   }
 
   Future<void> _loadStorageStats({bool userInitiated = false}) async {
@@ -146,15 +257,32 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     }
   }
 
-  void _showHubSnack(String message, {SnackBarAction? action}) {
+  void _showHubSnack(
+    String message, {
+    SnackBarAction? action,
+    FulookFeedbackTone tone = FulookFeedbackTone.info,
+  }) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
+    if (action == null) {
+      FulookFeedback.show(
+        context,
+        message,
+        tone: tone,
+        duration: const Duration(seconds: 2),
+      );
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)
+      ?..clearSnackBars()
       ..showSnackBar(
         SnackBar(
           content: Text(message),
           action: action,
-          duration: Duration(seconds: action != null ? 4 : 2),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          duration: const Duration(seconds: 4),
         ),
       );
   }
@@ -169,19 +297,32 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   /// stored as a 0m anchor / saved place, or `null` when it is acceptable.
   String? _untrustedFixReason(Position? p) {
     if (!_isUsablePosition(p)) {
-      return 'Chưa có tọa độ GPS thực — ra nơi thoáng rồi bấm "Làm mới định vị".';
+      return AppStrings.t('Chưa có tọa độ GPS thực — ra nơi thoáng rồi bấm "Làm mới định vị".', 'No real GPS fix yet — move to open sky and tap "Refresh location".');
     }
     if (p!.isMocked ||
         _locationService.currentDeviceSecurity.isMockLocationDetected) {
-      return 'Phát hiện vị trí giả lập (Fake GPS) — không thể dùng tọa độ này.';
+      return AppStrings.t('Phát hiện vị trí giả lập (Fake GPS) — không thể dùng tọa độ này.', 'Mock location (Fake GPS) detected — cannot use these coordinates.');
     }
     if (!p.accuracy.isFinite || p.accuracy <= 0) {
-      return 'Thiết bị không báo sai số GPS — chưa đủ tin cậy để lưu tọa độ.';
+      return AppStrings.t('Thiết bị không báo sai số GPS — chưa đủ tin cậy để lưu tọa độ.', 'Device did not report GPS accuracy — not reliable enough to save.');
     }
     if (p.accuracy > _maxTrustedFixAccuracyM) {
-      return 'Sai số GPS hiện tại ±${p.accuracy.round()}m quá lớn (> ${_maxTrustedFixAccuracyM.round()}m) — ra nơi thoáng để khóa vệ tinh.';
+      return AppStrings.t('Sai số GPS hiện tại ±${p.accuracy.round()}m quá lớn (> ${_maxTrustedFixAccuracyM.round()}m) — ra nơi thoáng để khóa vệ tinh.', 'Current GPS accuracy ±${p.accuracy.round()}m is too high (> ${_maxTrustedFixAccuracyM.round()}m) — move to open sky.');
     }
     return null;
+  }
+
+  Future<void> _openAppSettingsSafely() async {
+    try {
+      final opened = await Geolocator.openAppSettings();
+      if (!opened && mounted) {
+        _showHubSnack(AppStrings.t('Không thể mở Cài đặt ứng dụng trên thiết bị này.', 'Unable to open App Settings on this device.'));
+      }
+    } catch (_) {
+      if (mounted) {
+        _showHubSnack(AppStrings.t('Không thể mở Cài đặt ứng dụng trên thiết bị này.', 'Unable to open App Settings on this device.'));
+      }
+    }
   }
 
   Future<void> _refreshLocation() async {
@@ -192,7 +333,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     Object? refreshError;
     try {
       _locationService.startGnssMonitoring(force: true, ownerId: _gnssOwnerId);
-      await _locationService.refreshGnssNow();
+      await Future.wait([
+        _locationService.refreshGnssNow(),
+        _refreshNetworkStatus(),
+      ]);
     } catch (e) {
       refreshError = e;
     } finally {
@@ -210,9 +354,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     final gnss = _locationService.currentGnss;
     if (status == GpsStatus.disabled) {
       _showHubSnack(
-        'Dịch vụ vị trí (GPS) đang tắt — bật GPS để định vị.',
+        AppStrings.t('Dịch vụ vị trí (GPS) đang tắt — bật GPS để định vị.', 'Location services (GPS) are off — enable GPS to locate.'),
         action: SnackBarAction(
-          label: 'Mở cài đặt',
+          label: AppStrings.t('Mở cài đặt', 'Open Settings'),
           onPressed: () =>
               unawaited(_locationService.openSystemLocationSettings()),
         ),
@@ -221,22 +365,26 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     }
     if (status == GpsStatus.denied) {
       _showHubSnack(
-        'Ứng dụng chưa được cấp quyền Vị trí.',
+        AppStrings.t('Ứng dụng chưa được cấp quyền Vị trí.', 'Location permission has not been granted.'),
         action: SnackBarAction(
-          label: 'Cấp quyền',
-          onPressed: () => unawaited(Geolocator.openAppSettings()),
+          label: AppStrings.t('Cấp quyền', 'Grant'),
+          onPressed: () => unawaited(_openAppSettingsSafely()),
         ),
       );
       return;
     }
     if (refreshError != null) {
-      _showHubSnack('Không làm mới được định vị: $refreshError');
+      FulookFeedback.showError(
+        context,
+        refreshError,
+        fallback: AppStrings.t('Không làm mới được định vị lúc này. Vui lòng thử lại.', 'Unable to refresh location right now. Please try again.'),
+      );
       return;
     }
     if (!_isUsablePosition(pos)) {
       _showHubSnack(
         gnss.unavailableReason ??
-            'Chưa lấy được vị trí — ra nơi thoáng và thử lại.',
+            AppStrings.t('Chưa lấy được vị trí — ra nơi thoáng và thử lại.', 'Could not get location — move to open sky and try again.'),
       );
       return;
     }
@@ -246,12 +394,12 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         ? ' ±${pos.accuracy.round()}m'
         : '';
     final satPart = gnss.usedCount > 0
-        ? ' • ${gnss.usedCount}/${gnss.totalCount} vệ tinh dùng định vị'
-        : ' • chưa có vệ tinh tham gia định vị';
+        ? AppStrings.t(' • ${gnss.usedCount}/${gnss.totalCount} vệ tinh dùng định vị', ' • ${gnss.usedCount}/${gnss.totalCount} satellites in fix')
+        : AppStrings.t(' • chưa có vệ tinh tham gia định vị', ' • no satellites in fix yet');
     _showHubSnack(
       isFresh
-          ? 'Đã cập nhật vị trí$accPart$satPart'
-          : 'Chưa có bản định vị mới — vẫn dùng vị trí trước đó$accPart$satPart',
+          ? AppStrings.t('Đã cập nhật vị trí$accPart$satPart', 'Location updated$accPart$satPart')
+          : AppStrings.t('Chưa có bản định vị mới — vẫn dùng vị trí trước đó$accPart$satPart', 'No newer fix — keeping previous location$accPart$satPart'),
     );
   }
 
@@ -266,9 +414,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
 
   static String _formatAge(Duration d) {
     final s = d.inSeconds;
-    if (s < 60) return '$s giây trước';
-    if (s < 3600) return '${d.inMinutes} phút trước';
-    return '${d.inHours} giờ trước';
+    if (s < 60) return AppStrings.t('$s giây trước', '${s}s ago');
+    if (s < 3600) return AppStrings.t('${d.inMinutes} phút trước', '${d.inMinutes}m ago');
+    return AppStrings.t('${d.inHours} giờ trước', '${d.inHours}h ago');
   }
 
   @override
@@ -286,80 +434,132 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         child: Column(
           children: [
             _buildHeader(c, compact: isCompactBar),
+            if (widget.initialSection == OfflineHubSection.all)
+              KeyedSubtree(key: _coachTabsKey, child: _buildSectionTabs(c)),
             Expanded(
               child: Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 680),
                   child: ListView(
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(2500),
                     padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad),
                     children: [
-                      RepaintBoundary(
-                        child: ListenableBuilder(
-                          listenable: Listenable.merge([
-                            _gnssNotifier,
-                            _positionNotifier,
-                            _gpsStatusNotifier,
-                          ]),
-                          builder: (context, _) => _buildGnssSection(c),
+                      if (_activeSection == OfflineHubSection.gnss) ...[
+                        _buildDedicatedSectionHero(
+                          c,
+                          icon: Icons.satellite_alt_rounded,
+                          title: AppStrings.t(
+                            'Vệ tinh GNSS & Tín hiệu',
+                            'GNSS Satellites & Signal',
+                          ),
+                          subtitle: AppStrings.t(
+                            'Theo dõi trạng thái khóa vệ tinh, sai số ngang (m), độ cao và chất lượng tín hiệu GPS/GLONASS/Galileo theo thời gian thực.',
+                            'Monitor satellite fix status, horizontal accuracy (m), altitude, and real-time GPS/GLONASS/Galileo signal quality.',
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 18),
-                      Divider(
-                        height: 1,
-                        thickness: 0.8,
-                        color: c.hairline,
-                        indent: 14,
-                        endIndent: 14,
-                      ),
-                      const SizedBox(height: 16),
-                      _buildSectionLabel(c, 'THƯỚC ĐO KHOẢNG CÁCH GPS (0M)'),
-                      const SizedBox(height: 8),
-                      ValueListenableBuilder<Position?>(
-                        valueListenable: _positionNotifier,
-                        builder: (context, _, _) =>
-                            _buildDistanceAnchorSection(c),
-                      ),
-                      const SizedBox(height: 18),
-                      Divider(
-                        height: 1,
-                        thickness: 0.8,
-                        color: c.hairline,
-                        indent: 14,
-                        endIndent: 14,
-                      ),
-                      const SizedBox(height: 16),
-                      _buildSavedPlacesHeader(c),
-                      const SizedBox(height: 8),
-                      _buildSavedPlacesSection(c),
-                      const SizedBox(height: 18),
-                      Divider(
-                        height: 1,
-                        thickness: 0.8,
-                        color: c.hairline,
-                        indent: 14,
-                        endIndent: 14,
-                      ),
-                      const SizedBox(height: 16),
-                      _buildSectionLabel(c, 'LƯU TRỮ'),
-                      const SizedBox(height: 8),
-                      _buildLocalStorageSection(c),
-                      const SizedBox(height: 18),
-                      Divider(
-                        height: 1,
-                        thickness: 0.8,
-                        color: c.hairline,
-                        indent: 14,
-                        endIndent: 14,
-                      ),
-                      const SizedBox(height: 16),
-                      _buildSectionLabel(c, 'BẢO MẬT & TOÀN VẸN SHA-256'),
-                      const SizedBox(height: 8),
-                      _buildIntegrityAuditSection(c),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_activeSection == OfflineHubSection.all ||
+                          _activeSection == OfflineHubSection.gnss) ...[
+                        KeyedSubtree(
+                          key: _coachGnssKey,
+                          child: RepaintBoundary(
+                            child: ListenableBuilder(
+                              listenable: Listenable.merge([
+                                _gnssNotifier,
+                                _positionNotifier,
+                                _gpsStatusNotifier,
+                              ]),
+                              builder: (context, _) => _buildGnssSection(c),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_activeSection == OfflineHubSection.all) ...[
+                        const SizedBox(height: 18),
+                        _insetDivider(c),
+                        const SizedBox(height: 16),
+                      ],
+                      if (_activeSection == OfflineHubSection.field) ...[
+                        _buildDedicatedSectionHero(
+                          c,
+                          icon: Icons.place_rounded,
+                          title: AppStrings.t(
+                            'Địa điểm & Mốc đo 0m',
+                            'Places & 0m Anchor',
+                          ),
+                          subtitle: AppStrings.t(
+                            'Đặt mốc 0m để đo khoảng cách thực địa và lưu nhanh tọa độ công trình, điểm khảo sát dùng lại khi ngoại tuyến.',
+                            'Set a 0m anchor for field distance measurements and save worksite or survey coordinates for offline reuse.',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_activeSection == OfflineHubSection.all ||
+                          _activeSection == OfflineHubSection.field) ...[
+                        _buildSectionLabel(c, AppStrings.t('THƯỚC ĐO KHOẢNG CÁCH GPS (0M)', 'GPS DISTANCE ANCHOR (0M)')),
+                        const SizedBox(height: 8),
+                        RepaintBoundary(
+                          child: ValueListenableBuilder<Position?>(
+                            valueListenable: _positionNotifier,
+                            builder: (context, _, _) =>
+                                _buildDistanceAnchorSection(c),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        _insetDivider(c),
+                        const SizedBox(height: 16),
+                        _buildSavedPlacesHeader(c),
+                        const SizedBox(height: 8),
+                        RepaintBoundary(child: _buildSavedPlacesSection(c)),
+                      ],
+                      if (_activeSection == OfflineHubSection.all) ...[
+                        const SizedBox(height: 18),
+                        _insetDivider(c),
+                        const SizedBox(height: 16),
+                      ],
+                      if (_activeSection == OfflineHubSection.all ||
+                          _activeSection == OfflineHubSection.storage) ...[
+                        _buildSectionLabel(c, AppStrings.t('LƯU TRỮ', 'STORAGE')),
+                        const SizedBox(height: 8),
+                        RepaintBoundary(child: _buildLocalStorageSection(c)),
+                      ],
+                      if (_activeSection == OfflineHubSection.all) ...[
+                        const SizedBox(height: 18),
+                        _insetDivider(c),
+                        const SizedBox(height: 16),
+                      ],
+                      if (_activeSection == OfflineHubSection.integrity) ...[
+                        _buildDedicatedSectionHero(
+                          c,
+                          icon: Icons.verified_user_rounded,
+                          title: AppStrings.t(
+                            'Bảo mật & Kiểm tra toàn vẹn',
+                            'Security & Integrity Audit',
+                          ),
+                          subtitle: AppStrings.t(
+                            'Xác minh tệp ảnh/video còn nguyên bản so với lúc chụp bằng chữ ký cục bộ và nhật ký kiểm chứng.',
+                            'Verify whether captured photos and videos remain unaltered using local cryptographic seals and audit records.',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_activeSection == OfflineHubSection.all ||
+                          _activeSection == OfflineHubSection.integrity) ...[
+                        _buildSectionLabel(c, AppStrings.t('BẢO MẬT & TOÀN VẸN SHA-256', 'SECURITY & SHA-256 INTEGRITY')),
+                        const SizedBox(height: 8),
+                        KeyedSubtree(
+                          key: _coachIntegrityKey,
+                          child: RepaintBoundary(
+                            child: _buildIntegrityAuditSection(c),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 18),
                       Center(
                         child: Text(
-                          'Ảnh, địa điểm & mốc đo được lưu cục bộ trên thiết bị',
+                          AppStrings.t('Ảnh, địa điểm & mốc đo được lưu cục bộ trên thiết bị', 'Photos, places & anchors are stored locally on this device'),
                           textAlign: TextAlign.center,
                           style: TextStyle(color: c.muted, fontSize: 11),
                         ),
@@ -372,6 +572,71 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildDedicatedSectionHero(
+    FulookColors c, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.bgCard,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.hairline),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: c.skyDeep.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(icon, color: c.skyDeep, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    color: c.ink2,
+                    fontSize: 12,
+                    height: 1.38,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _insetDivider(FulookColors c) {
+    return Divider(
+      height: 1,
+      thickness: 0.8,
+      color: c.hairline,
+      indent: 14,
+      endIndent: 14,
     );
   }
 
@@ -388,14 +653,14 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
       child: Row(
         children: [
           SizedBox(
-            width: 40,
-            height: 40,
+            width: 44,
+            height: 44,
             child: IconButton(
               onPressed: () {
                 HapticFeedback.lightImpact();
                 Navigator.of(context).pop();
               },
-              tooltip: 'Quay lại',
+              tooltip: AppStrings.t('Quay lại', 'Back'),
               padding: EdgeInsets.zero,
               icon: Icon(
                 Icons.arrow_back_ios_new_rounded,
@@ -406,7 +671,13 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           ),
           Expanded(
             child: Text(
-              'Trung tâm Offline & Vệ tinh GNSS',
+              switch (_activeSection) {
+                OfflineHubSection.gnss => AppStrings.t('Vệ tinh GNSS & Tọa độ', 'GNSS Satellites & Coordinates'),
+                OfflineHubSection.field => AppStrings.t('Mốc 0m & Địa điểm Offline', '0m Anchor & Offline Places'),
+                OfflineHubSection.storage => AppStrings.t('Dung lượng & Bản đồ Offline', 'Storage & Offline Maps'),
+                OfflineHubSection.integrity => AppStrings.t('Bảo mật & Toàn vẹn SHA-256', 'Security & SHA-256 Integrity'),
+                OfflineHubSection.all => AppStrings.t('Trung tâm Offline & Vệ tinh GNSS', 'Offline Hub & GNSS Satellites'),
+              },
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -418,8 +689,113 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 40),
+          const SizedBox(width: 44),
         ],
+      ),
+    );
+  }
+
+  Widget _buildSectionTabs(FulookColors c) {
+    final items = <(OfflineHubSection, String, IconData)>[
+      (OfflineHubSection.all, AppStrings.t('Tất cả', 'All'), Icons.dashboard_outlined),
+      (OfflineHubSection.gnss, AppStrings.t('Vệ tinh', 'Satellites'), Icons.satellite_alt_rounded),
+      (OfflineHubSection.field, AppStrings.t('Mốc & Điểm', 'Anchors'), Icons.place_outlined),
+      (OfflineHubSection.storage, AppStrings.t('Lưu trữ', 'Storage'), Icons.sd_storage_outlined),
+      (OfflineHubSection.integrity, 'SHA-256', Icons.verified_user_outlined),
+    ];
+
+    Widget buildTab(int i, {double horizontalPad = 6, bool useFitted = false}) {
+      final active = _activeSection == items[i].$1;
+      final labelRow = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            items[i].$3,
+            size: 13.5,
+            color: active ? c.onAccent : c.ink2,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            items[i].$2,
+            maxLines: 1,
+            style: TextStyle(
+              color: active ? c.onAccent : c.ink2,
+              fontSize: 11.5,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+            ),
+          ),
+        ],
+      );
+
+      return GestureDetector(
+        key: ValueKey('hub_tab_${items[i].$1.name}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          final sec = items[i].$1;
+          if (_activeSection == sec) return;
+          HapticFeedback.selectionClick();
+          setState(() => _activeSection = sec);
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPad,
+            vertical: useFitted ? 0 : 6,
+          ),
+          alignment: useFitted ? Alignment.center : null,
+          decoration: BoxDecoration(
+            color: active ? c.skyDeep : c.bgControl,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: active ? c.skyDeep : c.hairline,
+              width: 1,
+            ),
+          ),
+          child: useFitted
+              ? FittedBox(fit: BoxFit.scaleDown, child: labelRow)
+              : labelRow,
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: c.bgChrome,
+        border: Border(bottom: BorderSide(color: c.hairline, width: 0.8)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 400) {
+            return SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.center,
+                children: [
+                  for (int i = 0; i < items.length; i++)
+                    SizedBox(
+                      height: 30,
+                      child: buildTab(i, horizontalPad: 10),
+                    ),
+                ],
+              ),
+            );
+          }
+          return SizedBox(
+            height: 32,
+            child: Row(
+              children: [
+                for (int i = 0; i < items.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  Expanded(child: buildTab(i, horizontalPad: 6, useFitted: true)),
+                ],
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -473,33 +849,38 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     final String statusText;
     final Color statusColor;
     if (_gpsStatus == GpsStatus.disabled) {
-      statusText = 'GPS đang tắt';
+      statusText = AppStrings.t('GPS đang tắt', 'GPS is off');
       statusColor = c.danger;
     } else if (_gpsStatus == GpsStatus.denied) {
-      statusText = 'Chưa cấp quyền';
+      statusText = AppStrings.t('Chưa cấp quyền', 'Permission needed');
       statusColor = c.danger;
     } else if (hasSatFix) {
-      statusText = 'Khóa ${gnss.usedCount}/${gnss.totalCount} vệ tinh$accPart';
+      statusText = AppStrings.t('Khóa ${gnss.usedCount}/${gnss.totalCount} vệ tinh$accPart', 'Locked ${gnss.usedCount}/${gnss.totalCount} satellites$accPart');
       statusColor = c.emerald;
     } else if (hasPos) {
-      statusText = 'Chưa khóa vệ tinh$accPart';
+      statusText = AppStrings.t('Chưa khóa vệ tinh$accPart', 'No satellite lock$accPart');
       statusColor = c.skyText;
     } else {
       statusText = hasRawSatellites
-          ? 'Đang bắt ${gnss.totalCount} vệ tinh'
-          : 'Đang tìm vệ tinh';
+          ? AppStrings.t('Đang bắt ${gnss.totalCount} vệ tinh', 'Tracking ${gnss.totalCount} satellites')
+          : AppStrings.t('Đang tìm vệ tinh', 'Searching satellites');
       statusColor = c.skyText;
     }
 
     String? fixSourceText;
     if (hasPos) {
+      final isOffline = _isOfflineNow;
       final source = hasSatFix
-          ? 'Nguồn: GNSS vệ tinh (${gnss.usedCount} vệ tinh dùng định vị)'
-          : (hasRawSatellites
-              ? 'Nguồn: Wi-Fi/mạng di động — đang bắt ${gnss.totalCount} vệ tinh nhưng chưa dùng để định vị'
-              : 'Nguồn: Wi-Fi/mạng di động hoặc vị trí gần nhất — chưa nhận dữ liệu vệ tinh');
+          ? AppStrings.t('Nguồn: GNSS vệ tinh (${gnss.usedCount} vệ tinh dùng định vị)', 'Source: GNSS satellites (${gnss.usedCount} in fix)')
+          : isOffline
+              ? (hasRawSatellites
+                  ? AppStrings.t('Nguồn: Vị trí gần nhất / bộ nhớ đệm — đang bắt ${gnss.totalCount} vệ tinh nhưng chưa khóa vệ tinh', 'Source: Last known / cached — tracking ${gnss.totalCount} satellites without lock')
+                  : AppStrings.t('Nguồn: Vị trí gần nhất / bộ nhớ đệm — chưa khóa vệ tinh', 'Source: Last known / cached — no satellite lock'))
+              : (hasRawSatellites
+                  ? AppStrings.t('Nguồn: Wi-Fi/mạng di động — đang bắt ${gnss.totalCount} vệ tinh nhưng chưa dùng để định vị', 'Source: Wi-Fi/cellular — tracking ${gnss.totalCount} satellites not yet in fix')
+                  : AppStrings.t('Nguồn: Wi-Fi/mạng di động hoặc vị trí gần nhất — chưa nhận dữ liệu vệ tinh', 'Source: Wi-Fi/cellular or last known — no satellite data yet'));
       fixSourceText = isStaleFix
-          ? '$source • cập nhật ${_formatAge(fixAge)}'
+          ? AppStrings.t('$source • cập nhật ${_formatAge(fixAge)}', '$source • updated ${_formatAge(fixAge)}')
           : source;
     }
 
@@ -520,23 +901,23 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         altReading.meters!.isFinite;
     final String altLabel;
     if (altValid && altReading.datum == AltitudeDatum.msl) {
-      altLabel = 'Cao độ MSL';
+      altLabel = AppStrings.t('Cao độ MSL', 'MSL Altitude');
     } else if (altValid && altReading.datum == AltitudeDatum.wgs84) {
-      altLabel = 'Cao độ WGS-84';
+      altLabel = AppStrings.t('Cao độ WGS-84', 'WGS-84 Altitude');
     } else {
-      altLabel = 'Cao độ';
+      altLabel = AppStrings.t('Cao độ', 'Altitude');
     }
     final altText = altValid ? '${altReading.meters!.round()}m' : '--';
     final String altHint = altValid
         ? (altReading.datum == AltitudeDatum.wgs84
-            ? 'Cao độ WGS-84 (ellipsoid, chưa quy đổi về mực nước biển)${altReading.accuracyMeters != null && altReading.accuracyMeters! > 0 ? ' • ±${altReading.accuracyMeters!.round()}m' : ''}'
+            ? AppStrings.t('Cao độ WGS-84 (ellipsoid, chưa quy đổi về mực nước biển)${altReading.accuracyMeters != null && altReading.accuracyMeters! > 0 ? ' • ±${altReading.accuracyMeters!.round()}m' : ''}', 'WGS-84 altitude (ellipsoid, not converted to sea level)${altReading.accuracyMeters != null && altReading.accuracyMeters! > 0 ? ' • ±${altReading.accuracyMeters!.round()}m' : ''}')
             : (altReading.accuracyMeters != null &&
                     altReading.accuracyMeters! > 0)
-                ? 'Sai số cao độ ±${altReading.accuracyMeters!.round()}m'
+                ? AppStrings.t('Sai số cao độ ±${altReading.accuracyMeters!.round()}m', 'Altitude accuracy ±${altReading.accuracyMeters!.round()}m')
                 : '')
         : (hasPos
             ? (altReading.unavailableReason ??
-                'Chưa có cao độ GPS đạt chuẩn (cần khóa vệ tinh ngoài trời)')
+                AppStrings.t('Chưa có cao độ GPS đạt chuẩn (cần khóa vệ tinh ngoài trời)', 'No valid GPS altitude yet (outdoor satellite lock needed)'))
             : '');
 
     final double? avgCn0 = gnss.avgCn0DbHz ?? gnss.computedAvgCn0DbHz;
@@ -546,12 +927,12 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
 
     final String noSatHint;
     if (_gpsStatus == GpsStatus.disabled) {
-      noSatHint = 'Bật Dịch vụ vị trí (GPS) để thu tín hiệu vệ tinh.';
+      noSatHint = AppStrings.t('Bật Dịch vụ vị trí (GPS) để thu tín hiệu vệ tinh.', 'Enable Location Services (GPS) to receive satellite signals.');
     } else if (_gpsStatus == GpsStatus.denied) {
-      noSatHint = 'Cấp quyền Vị trí chính xác để hiển thị vệ tinh thực.';
+      noSatHint = AppStrings.t('Cấp quyền Vị trí chính xác để hiển thị vệ tinh thực.', 'Grant precise Location permission to display live satellites.');
     } else {
       noSatHint = gnss.unavailableReason ??
-          'Chưa nhận dữ liệu vệ tinh thô từ chip GNSS. Ra nơi thoáng (ngoài trời) rồi bấm "Làm mới định vị".';
+          AppStrings.t('Chưa nhận dữ liệu vệ tinh thô từ chip GNSS. Ra nơi thoáng (ngoài trời) rồi bấm "Làm mới định vị".', 'No raw satellite data from GNSS chip yet. Move outdoors and tap "Refresh location".');
     }
 
     return Padding(
@@ -571,7 +952,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   child: Material(
                     type: MaterialType.transparency,
                     child: Text(
-                      'Bầu trời vệ tinh GNSS',
+                      AppStrings.t('Bầu trời vệ tinh GNSS', 'GNSS Satellite Skyplot'),
                       style: TextStyle(
                         color: c.ink,
                         fontSize: 14,
@@ -631,7 +1012,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           Row(
             children: [
               Expanded(
-                child: _telemetryTile(c, label: 'Sai số', value: accText),
+                child: _telemetryTile(c, label: AppStrings.t('Sai số', 'Accuracy'), value: accText),
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -639,7 +1020,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _telemetryTile(c, label: 'Tín hiệu TB', value: snrText),
+                child: _telemetryTile(c, label: AppStrings.t('Tín hiệu TB', 'Avg Signal'), value: snrText),
               ),
             ],
           ),
@@ -657,83 +1038,215 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             ),
           ],
           const SizedBox(height: 16),
-          Center(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final skySize = math.min(
-                  188.0,
-                  math.max(120.0, constraints.maxWidth),
-                );
-                return RepaintBoundary(
-                  child: SizedBox(
-                    width: skySize,
-                    height: skySize,
-                    child: CustomPaint(
-                      size: Size(skySize, skySize),
-                      painter: _GnssSkyplotPainter(
-                        satellites: gnss.satellites,
-                        colors: c,
+          ListenableBuilder(
+            listenable: ProService.instance,
+            builder: (context, _) {
+              final isPro = ProService.instance.isPro;
+              if (!isPro) {
+                return Material(
+                  color: c.bgControl,
+                  borderRadius: BorderRadius.circular(14),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const ValueKey('hub_gnss_skyplot_pro_lock'),
+                    onTap: () => ProService.showPaywall(
+                      context,
+                      featureTitle: AppStrings.t(
+                        'Bầu trời vệ tinh GNSS Skyplot trực tiếp',
+                        'Live GNSS Satellite Skyplot',
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 16,
+                      ),
+                      child: Column(
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: c.skyTint,
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                            child: Icon(
+                              Icons.satellite_alt_rounded,
+                              size: 22,
+                              color: c.skyDeep,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                AppStrings.t(
+                                  'Bầu trời vệ tinh GNSS Skyplot',
+                                  'Live GNSS Satellite Skyplot',
+                                ),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: c.ink,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.skyDeep,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'PRO',
+                                  style: TextStyle(
+                                    color: c.onAccent,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            AppStrings.t(
+                              'Xem radar vệ tinh trực tiếp GPS, GLONASS, Galileo, BeiDou và cường độ tín hiệu SNR.',
+                              'Inspect live GPS, GLONASS, Galileo, BeiDou skyplot radar & SNR signal strength.',
+                            ),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: c.ink2,
+                              fontSize: 11.5,
+                              height: 1.35,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.skyDeep,
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                            child: Text(
+                              AppStrings.t(
+                                'Mở khóa với Fulook Pro',
+                                'Unlock with Fulook Pro',
+                              ),
+                              style: TextStyle(
+                                color: c.onAccent,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 );
-              },
-            ),
+              }
+              return Column(
+                children: [
+                  Center(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final skySize = math.min(
+                          188.0,
+                          math.max(120.0, constraints.maxWidth),
+                        );
+                        return RepaintBoundary(
+                          child: SizedBox(
+                            width: skySize,
+                            height: skySize,
+                            child: CustomPaint(
+                              size: Size(skySize, skySize),
+                              painter: _GnssSkyplotPainter(
+                                satellites: gnss.satellites,
+                                colors: c,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (!hasRawSatellites) ...[
+                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        noSatHint,
+                        key: const ValueKey('hub_no_satellite_hint'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: c.ink2,
+                          fontSize: 11.5,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 14,
+                    runSpacing: 6,
+                    children: [
+                      _legendChip(
+                        c,
+                        const Color(0xFF0EA5E9),
+                        legendLabel('GPS', 'gps'),
+                      ),
+                      _legendChip(
+                        c,
+                        const Color(0xFF10B981),
+                        legendLabel('GLONASS', 'glonass'),
+                      ),
+                      _legendChip(
+                        c,
+                        const Color(0xFFF59E0B),
+                        legendLabel('Galileo', 'galileo'),
+                      ),
+                      _legendChip(
+                        c,
+                        const Color(0xFF8B5CF6),
+                        legendLabel('BeiDou', 'beidou'),
+                      ),
+                      if ((constellationTotals['other'] ?? 0) > 0)
+                        _legendChip(
+                          c,
+                          const Color(0xFF64748B),
+                          legendLabel(AppStrings.t('Khác', 'Other'), 'other'),
+                        ),
+                    ],
+                  ),
+                  if (hasRawSatellites) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      AppStrings.t(
+                        'Chấm đặc = vệ tinh dùng định vị • vòng rỗng = chỉ đang theo dõi',
+                        'Solid dot = satellite in fix • hollow ring = tracking only',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: c.muted, fontSize: 10.5),
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
-          if (!hasRawSatellites) ...[
-            const SizedBox(height: 12),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: Text(
-                noSatHint,
-                key: const ValueKey('hub_no_satellite_hint'),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: c.ink2, fontSize: 11.5, height: 1.35),
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 14,
-            runSpacing: 6,
-            children: [
-              _legendChip(
-                c,
-                const Color(0xFF0EA5E9),
-                legendLabel('GPS', 'gps'),
-              ),
-              _legendChip(
-                c,
-                const Color(0xFF10B981),
-                legendLabel('GLONASS', 'glonass'),
-              ),
-              _legendChip(
-                c,
-                const Color(0xFFF59E0B),
-                legendLabel('Galileo', 'galileo'),
-              ),
-              _legendChip(
-                c,
-                const Color(0xFF8B5CF6),
-                legendLabel('BeiDou', 'beidou'),
-              ),
-              if ((constellationTotals['other'] ?? 0) > 0)
-                _legendChip(
-                  c,
-                  const Color(0xFF64748B),
-                  legendLabel('Khác', 'other'),
-                ),
-            ],
-          ),
-          if (hasRawSatellites) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Chấm đặc = vệ tinh dùng định vị • vòng rỗng = chỉ đang theo dõi',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: c.muted, fontSize: 10.5),
-            ),
-          ],
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
@@ -759,8 +1272,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   : Icon(Icons.my_location_rounded, size: 17, color: c.skyText),
               label: Text(
                 _isRefreshingLocation
-                    ? 'Đang làm mới định vị...'
-                    : 'Làm mới định vị',
+                    ? AppStrings.t('Đang làm mới định vị...', 'Refreshing location...')
+                    : AppStrings.t('Làm mới định vị', 'Refresh location'),
                 style: TextStyle(
                   color: c.skyText,
                   fontSize: 13,
@@ -849,28 +1362,27 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
       latitude: _position!.latitude,
       longitude: _position!.longitude,
     );
+    if (ok && _settingsController.settings.activeSavedPlaceId != null) {
+      await _settingsController.updateSettings(clearActiveSavedPlaceId: true);
+    }
     if (!mounted) return;
     setState(() {});
     _showHubSnack(
       ok
-          ? 'Đã đặt mốc 0m tại vị trí hiện tại (±${_position!.accuracy.round()}m)'
-          : 'Chưa có tọa độ GPS để đặt mốc 0m',
+          ? AppStrings.t('Đã đặt mốc 0m tại vị trí hiện tại (±${_position!.accuracy.round()}m)', '0m anchor set at current location (±${_position!.accuracy.round()}m)')
+          : AppStrings.t('Chưa có tọa độ GPS để đặt mốc 0m', 'No GPS coordinates to set 0m anchor'),
     );
   }
 
   Future<void> _clearDistanceAnchor() async {
     HapticFeedback.selectionClick();
     await _locationService.clearDistanceAnchor();
+    if (_settingsController.settings.activeSavedPlaceId != null) {
+      await _settingsController.updateSettings(clearActiveSavedPlaceId: true);
+    }
     if (!mounted) return;
     setState(() {});
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('Đã xóa mốc đo khoảng cách'),
-          duration: Duration(seconds: 2),
-        ),
-      );
+    _showHubSnack(AppStrings.t('Đã xóa mốc đo khoảng cách', 'Distance anchor cleared'));
   }
 
   Widget _buildDistanceAnchorSection(FulookColors c) {
@@ -906,8 +1418,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               const SizedBox(height: 3),
               Text(
                 anchorLabel.isNotEmpty
-                    ? 'Mốc: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}'
-                    : 'Mốc: $anchorCoords',
+                    ? AppStrings.t('Mốc: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}', 'Anchor: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}')
+                    : AppStrings.t('Mốc: $anchorCoords', 'Anchor: $anchorCoords'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: c.ink2, fontSize: 12),
@@ -918,7 +1430,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                 _position!.accuracy > 0) ...[
               const SizedBox(height: 3),
               Text(
-                'Sai số GPS hiện tại ±${_position!.accuracy.round()}m (khoảng cách mang tính tham khảo)',
+                AppStrings.t('Sai số GPS hiện tại ±${_position!.accuracy.round()}m (khoảng cách mang tính tham khảo)', 'Current GPS accuracy ±${_position!.accuracy.round()}m (distance is approximate)'),
                 key: const ValueKey('hub_distance_uncertainty'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -927,7 +1439,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             ],
           ] else if (hasAnchor) ...[
             Text(
-              'Đã đặt mốc 0m - đang chờ tín hiệu GPS hiện tại',
+              AppStrings.t('Đã đặt mốc 0m - đang chờ tín hiệu GPS hiện tại', '0m anchor set - waiting for current GPS signal'),
               style: TextStyle(
                 color: c.ink,
                 fontSize: 13.5,
@@ -938,8 +1450,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               const SizedBox(height: 3),
               Text(
                 anchorLabel.isNotEmpty
-                    ? 'Mốc: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}'
-                    : 'Mốc: $anchorCoords',
+                    ? AppStrings.t('Mốc: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}', 'Anchor: $anchorLabel${anchorCoords != null ? ' ($anchorCoords)' : ''}')
+                    : AppStrings.t('Mốc: $anchorCoords', 'Anchor: $anchorCoords'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: c.ink2, fontSize: 12),
@@ -950,7 +1462,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                 _position!.accuracy > 0) ...[
               const SizedBox(height: 3),
               Text(
-                'Sai số GPS hiện tại ±${_position!.accuracy.round()}m (khoảng cách mang tính tham khảo)',
+                AppStrings.t('Sai số GPS hiện tại ±${_position!.accuracy.round()}m (khoảng cách mang tính tham khảo)', 'Current GPS accuracy ±${_position!.accuracy.round()}m (distance is approximate)'),
                 key: const ValueKey('hub_distance_uncertainty'),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -959,7 +1471,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             ],
           ] else
             Text(
-              'Đặt mốc 0m tại vị trí đứng để đo khoảng cách thực tế',
+              AppStrings.t('Đặt mốc 0m tại vị trí đứng để đo khoảng cách thực tế', 'Set a 0m anchor at your current spot to measure distance'),
               style: TextStyle(color: c.ink2, fontSize: 12.5, height: 1.35),
             ),
           const SizedBox(height: 10),
@@ -971,9 +1483,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                 behavior: HitTestBehavior.opaque,
                 onTap: _setDistanceAnchorHere,
                 child: Container(
+                  constraints: const BoxConstraints(minHeight: 42),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
+                    horizontal: 14,
+                    vertical: 10,
                   ),
                   decoration: BoxDecoration(
                     color: c.skyTint,
@@ -991,7 +1504,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          'Đặt mốc 0m',
+                          AppStrings.t('Đặt mốc 0m', 'Set 0m anchor'),
                           maxLines: 1,
                           style: TextStyle(
                             color: c.skyText,
@@ -1010,9 +1523,10 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                 child: Opacity(
                   opacity: hasAnchor ? 1.0 : 0.45,
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 42),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                      horizontal: 14,
+                      vertical: 10,
                     ),
                     decoration: BoxDecoration(
                       color: c.bgControl,
@@ -1030,7 +1544,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            'Xóa mốc',
+                            AppStrings.t('Xóa mốc', 'Clear anchor'),
                             maxLines: 1,
                             style: TextStyle(
                               color: hasAnchor ? c.danger : c.muted,
@@ -1060,6 +1574,11 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     }
     final pos = _position!;
     final currentAddr = (_locationService.currentAddress ?? '').trim();
+    final coordPreview = LocationService.formatCoordinatesFromLatLngWithFormat(
+      pos.latitude,
+      pos.longitude,
+      _settingsController.settings.coordinateFormat,
+    );
     final defaultName = currentAddr.isNotEmpty
         ? currentAddr.split(',').first.trim()
         : '';
@@ -1069,14 +1588,18 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
       builder: (_) => _AddSavedPlaceDialog(
         initialName: defaultName,
         initialAddress: currentAddr,
+        coordPreview: coordPreview,
+        isOffline: _isOfflineNow,
       ),
     );
 
     if (result == null || !mounted) return;
     final nameText = result.name.trim();
-    final addrText = currentAddr;
-    if (nameText.isEmpty && addrText.isEmpty) {
-      _showHubSnack('Vui lòng nhập tên gợi nhớ cho địa điểm');
+    final addrText = result.address.trim().isNotEmpty
+        ? result.address.trim()
+        : currentAddr;
+    if (nameText.isEmpty) {
+      _showHubSnack(AppStrings.t('Vui lòng nhập tên gợi nhớ cho địa điểm', 'Please enter a label for this place'));
       return;
     }
 
@@ -1090,8 +1613,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
 
     _showHubSnack(
       created != null
-          ? 'Đã lưu vị trí: ${created.name}'
-          : 'Không thể lưu vị trí từ tọa độ hiện tại',
+          ? AppStrings.t('Đã lưu vị trí: ${created.name}', 'Saved place: ${created.name}')
+          : AppStrings.t('Không thể lưu vị trí từ tọa độ hiện tại', 'Unable to save place from current coordinates'),
     );
   }
 
@@ -1107,7 +1630,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           runSpacing: 6,
           children: [
             Text(
-              'ĐỊA ĐIỂM ĐÃ LƯU',
+              AppStrings.t('ĐỊA ĐIỂM ĐÃ LƯU', 'SAVED PLACES'),
               style: TextStyle(
                 color: c.muted,
                 fontSize: 11,
@@ -1119,7 +1642,12 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               behavior: HitTestBehavior.opaque,
               onTap: _showAddSavedPlaceDialog,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                constraints: const BoxConstraints(minHeight: 40),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
                 decoration: BoxDecoration(
                   color: c.skyTint,
                   borderRadius: BorderRadius.circular(10),
@@ -1127,11 +1655,11 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
-                    '+ Lưu vị trí hiện tại',
+                    AppStrings.t('+ Lưu vị trí hiện tại', '+ Save current location'),
                     maxLines: 1,
                     style: TextStyle(
                       color: c.skyText,
-                      fontSize: 11.5,
+                      fontSize: 12,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1149,7 +1677,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         child: Text(
-          'Chưa có địa điểm nào được lưu trên thiết bị.',
+          AppStrings.t('Chưa có địa điểm nào được lưu trên thiết bị.', 'No saved places on this device yet.'),
           style: TextStyle(color: c.ink2, fontSize: 12.5),
         ),
       );
@@ -1159,17 +1687,86 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     return Column(
       children: [
         for (int i = 0; i < _savedPlaces.length; i++) ...[
-          if (i > 0)
-            Divider(
-              height: 1,
-              thickness: 0.8,
-              color: c.hairline,
-              indent: 14,
-              endIndent: 14,
-            ),
+          if (i > 0) _insetDivider(c),
           _buildSavedPlaceRow(c, _savedPlaces[i], fmt),
         ],
       ],
+    );
+  }
+
+  Future<void> _confirmDeleteSavedPlace(
+    FulookColors c,
+    SavedPlace place,
+  ) async {
+    HapticFeedback.selectionClick();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: c.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          AppStrings.t('Xóa địa điểm "${place.name}"?', 'Delete place "${place.name}"?'),
+          style: TextStyle(
+            color: c.ink,
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Text(
+          AppStrings.t('Địa điểm sẽ bị xóa khỏi danh sách đã lưu trên thiết bị.', 'This place will be removed from saved places on this device.'),
+          style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text(AppStrings.t('Hủy', 'Cancel'), style: TextStyle(color: c.ink2)),
+          ),
+          TextButton(
+            key: ValueKey('hub_confirm_delete_place_${place.id}'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: c.danger),
+            child: Text(
+              AppStrings.t('Xóa', 'Delete'),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final wasActive =
+        _settingsController.settings.activeSavedPlaceId == place.id;
+    await _locationService.deleteSavedPlace(place.id);
+    if (wasActive) {
+      await _settingsController.updateSettings(clearActiveSavedPlaceId: true);
+      await _locationService.clearDistanceAnchor();
+    }
+    if (!mounted) return;
+    _showHubSnack(
+      AppStrings.t('Đã xóa địa điểm: ${place.name}', 'Deleted place: ${place.name}'),
+      action: SnackBarAction(
+        label: AppStrings.t('Hoàn tác', 'Undo'),
+        onPressed: () async {
+          final restored = await _locationService.savePlace(
+            name: place.name,
+            address: place.address,
+            latitude: place.latitude,
+            longitude: place.longitude,
+          );
+          if (restored != null && wasActive) {
+            await _locationService.setDistanceAnchor(
+              label: restored.name,
+              latitude: restored.latitude,
+              longitude: restored.longitude,
+            );
+            await _settingsController.updateSettings(
+              showAnchorDistance: true,
+              activeSavedPlaceId: restored.id,
+            );
+          }
+        },
+      ),
     );
   }
 
@@ -1196,14 +1793,11 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             );
             await _locationService.clearDistanceAnchor();
             if (!mounted) return;
-            ScaffoldMessenger.of(context)
-              ..clearSnackBars()
-              ..showSnackBar(
-                const SnackBar(
-                  content: Text('Đã bỏ chọn mốc vị trí tham chiếu'),
-                  duration: Duration(seconds: 2),
-                ),
-              );
+            FulookFeedback.showInfo(
+              context,
+              AppStrings.t('Đã bỏ chọn mốc vị trí tham chiếu', 'Cleared reference place anchor'),
+              duration: const Duration(seconds: 2),
+            );
             return;
           }
           await _locationService.setDistanceAnchor(
@@ -1216,16 +1810,11 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             activeSavedPlaceId: place.id,
           );
           if (!mounted) return;
-          ScaffoldMessenger.of(context)
-            ..clearSnackBars()
-            ..showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Đã đặt mốc tham chiếu GPS: ${place.name} (Địa chỉ tem vẫn lấy tự động theo GPS)',
-                ),
-                duration: const Duration(seconds: 2),
-              ),
-            );
+          FulookFeedback.showSuccess(
+            context,
+            AppStrings.t('Đã đặt mốc tham chiếu GPS: ${place.name} (Địa chỉ tem vẫn lấy tự động theo GPS)', 'Reference GPS anchor set: ${place.name} (stamp address still uses live GPS)'),
+            duration: const Duration(seconds: 2),
+          );
         },
         borderRadius: BorderRadius.circular(10),
         child: Padding(
@@ -1277,36 +1866,28 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   HapticFeedback.selectionClick();
                   await Clipboard.setData(ClipboardData(text: coordStr));
                   if (!mounted) return;
-                  _showHubSnack('Đã sao chép tọa độ: $coordStr');
+                  _showHubSnack(AppStrings.t('Đã sao chép tọa độ: $coordStr', 'Copied coordinates: $coordStr'));
                 },
-                tooltip: 'Sao chép tọa độ',
-                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                tooltip: AppStrings.t('Sao chép tọa độ', 'Copy coordinates'),
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 padding: EdgeInsets.zero,
                 icon: Icon(
                   Icons.copy_rounded,
                   color: c.skyText,
-                  size: 17,
+                  size: 18,
                 ),
               ),
+              const SizedBox(width: 4),
               IconButton(
-                onPressed: () {
-                  HapticFeedback.selectionClick();
-                  _locationService.deleteSavedPlace(place.id);
-                  if (_settingsController.settings.activeSavedPlaceId ==
-                      place.id) {
-                    _settingsController.updateSettings(
-                      clearActiveSavedPlaceId: true,
-                    );
-                  }
-                  _showHubSnack('Đã xóa địa điểm: ${place.name}');
-                },
-                tooltip: 'Xóa địa điểm',
-                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                key: ValueKey('hub_delete_place_${place.id}'),
+                onPressed: () => _confirmDeleteSavedPlace(c, place),
+                tooltip: AppStrings.t('Xóa địa điểm', 'Delete place'),
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 padding: EdgeInsets.zero,
                 icon: Icon(
                   Icons.delete_outline_rounded,
                   color: c.muted,
-                  size: 19,
+                  size: 20,
                 ),
               ),
             ],
@@ -1327,13 +1908,13 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     final String countText;
     if (_loadingStorage && !hasStats) {
       sizeText = '--';
-      countText = 'Đang quét tệp thực tế...';
+      countText = AppStrings.t('Đang quét tệp thực tế...', 'Scanning local files...');
     } else if (_storageLoadFailed && !hasStats) {
       sizeText = '--';
-      countText = 'Không đọc được thư mục lưu trữ cục bộ';
+      countText = AppStrings.t('Không đọc được thư mục lưu trữ cục bộ', 'Unable to read local storage folder');
     } else {
       sizeText = _formatStorageSize(totalBytes);
-      countText = '$photos ảnh • $videos video trong thư mục FULOOK';
+      countText = AppStrings.t('$photos ảnh • $videos video trong thư mục FULOOK', '$photos photos • $videos videos in FULOOK folder');
     }
 
     return Padding(
@@ -1348,7 +1929,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Dung lượng tệp FULOOK',
+                      AppStrings.t('Dung lượng tệp FULOOK', 'FULOOK File Storage'),
                       style: TextStyle(
                         color: c.ink,
                         fontSize: 14,
@@ -1384,8 +1965,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                 onPressed: _loadingStorage
                     ? null
                     : () => unawaited(_loadStorageStats(userInitiated: true)),
-                tooltip: 'Quét lại dung lượng',
-                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                tooltip: AppStrings.t('Quét lại dung lượng', 'Rescan storage'),
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 padding: EdgeInsets.zero,
                 icon: _loadingStorage
                     ? SizedBox(
@@ -1406,7 +1987,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Đo trực tiếp từ tệp ảnh, video & metadata .meta.json đang lưu trên máy',
+            AppStrings.t('Đo trực tiếp từ tệp ảnh, video & metadata .meta.json đang lưu trên máy', 'Measured directly from saved photos, videos & .meta.json metadata'),
             style: TextStyle(color: c.muted, fontSize: 11, height: 1.3),
           ),
           const SizedBox(height: 12),
@@ -1417,7 +1998,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Cache bản đồ Offline',
+                      AppStrings.t('Cache bản đồ Offline', 'Offline Map Cache'),
                       style: TextStyle(
                         color: c.ink,
                         fontSize: 13.5,
@@ -1426,7 +2007,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Tự giới hạn tối đa 50 MB trên thiết bị',
+                      AppStrings.t('Tự giới hạn tối đa 50 MB trên thiết bị', 'Auto-capped at 50 MB on device'),
                       style: TextStyle(color: c.ink2, fontSize: 11.5),
                     ),
                   ],
@@ -1446,7 +2027,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               GestureDetector(
                 key: const ValueKey('hub_clear_map_cache_btn'),
                 behavior: HitTestBehavior.opaque,
-                onTap: (_clearingMapCache || _mapTileCacheBytes <= 0)
+                onTap: (_clearingMapCache ||
+                        _isPrecachingTiles ||
+                        _mapTileCacheBytes <= 0)
                     ? null
                     : () async {
                         HapticFeedback.selectionClick();
@@ -1457,24 +2040,26 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                           _mapTileCacheBytes = 0;
                           _clearingMapCache = false;
                         });
-                        _showHubSnack('Đã xóa cache bản đồ Offline');
+                        _showHubSnack(AppStrings.t('Đã xóa cache bản đồ Offline', 'Offline map cache cleared'));
                       },
                 child: Opacity(
                   opacity: _mapTileCacheBytes > 0 ? 1.0 : 0.45,
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 40),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
+                      horizontal: 12,
+                      vertical: 9,
                     ),
                     decoration: BoxDecoration(
                       color: c.bgControl,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      _clearingMapCache ? 'Đang xóa...' : 'Xóa cache',
+                      _clearingMapCache ? AppStrings.t('Đang xóa...', 'Clearing...') : AppStrings.t('Xóa cache', 'Clear cache'),
                       style: TextStyle(
                         color: _mapTileCacheBytes > 0 ? c.danger : c.muted,
-                        fontSize: 12,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -1483,14 +2068,204 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              key: const ValueKey('offline_hub_precache_tiles_btn'),
+              onPressed: _isPrecachingTiles ? null : _precacheAreaTiles,
+              style: TextButton.styleFrom(
+                foregroundColor: c.skyText,
+                backgroundColor: c.skyTint,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              icon: _isPrecachingTiles
+                  ? SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: c.skyText,
+                      ),
+                    )
+                  : Icon(
+                      Icons.download_for_offline_outlined,
+                      size: 17,
+                      color: c.skyText,
+                    ),
+              label: Text(
+                _isPrecachingTiles
+                    ? AppStrings.t('Đang tải bản đồ ($_precacheDone/$_precacheTotal)...', 'Downloading map ($_precacheDone/$_precacheTotal)...')
+                    : AppStrings.t('Tải sẵn bản đồ khu vực', 'Pre-download area map'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: c.skyText,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Future<void> _runHubIntegrityAudit() async {
-    if (_isAuditingIntegrity) return;
+  Future<void> _precacheAreaTiles() async {
+    if (_isPrecachingTiles) return;
     HapticFeedback.selectionClick();
+
+    final centers = <({double lat, double lng})>[];
+    if (_isUsablePosition(_position)) {
+      centers.add((lat: _position!.latitude, lng: _position!.longitude));
+    }
+    final activeId = _settingsController.settings.activeSavedPlaceId;
+    if (activeId != null) {
+      for (final p in _savedPlaces) {
+        if (p.id == activeId) {
+          centers.add((lat: p.latitude, lng: p.longitude));
+          break;
+        }
+      }
+    }
+    if (centers.isEmpty && _savedPlaces.isNotEmpty) {
+      for (final p in _savedPlaces.take(3)) {
+        centers.add((lat: p.latitude, lng: p.longitude));
+      }
+    }
+    if (centers.isEmpty) {
+      _showHubSnack(
+        AppStrings.t('Chưa có tọa độ GPS hoặc địa điểm đã lưu để tải sẵn bản đồ.', 'No GPS coordinates or saved place available to pre-download map.'),
+      );
+      return;
+    }
+
+    final tileCache = MapTileCacheService.instance;
+    tileCache.resetOfflineCooldown();
+    final online = await tileCache.isOnline();
+    if (!mounted) return;
+    if (!online) {
+      if (!_isNetworkOffline) {
+        setState(() => _isNetworkOffline = true);
+      }
+      _showHubSnack(
+        AppStrings.t('Không có kết nối mạng — hãy kết nối Wi-Fi/4G để tải sẵn bản đồ khu vực.', 'No network connection — connect to Wi-Fi/cellular to pre-download map.'),
+      );
+      return;
+    }
+    if (_isNetworkOffline) {
+      setState(() => _isNetworkOffline = false);
+    }
+
+    final tileSet = <MapTileCoord>{};
+    for (final center in centers) {
+      for (final zoom in const [14, 15, 16]) {
+        final cTile = MapTileCacheService.latLngToTile(
+          center.lat,
+          center.lng,
+          zoom,
+        );
+        final n = 1 << zoom;
+        for (int dy = -1; dy <= 1; dy++) {
+          final ty = (cTile.y + dy).clamp(0, n - 1);
+          for (int dx = -1; dx <= 1; dx++) {
+            final tx = (((cTile.x + dx) % n) + n) % n;
+            tileSet.add(MapTileCoord(zoom, tx, ty));
+          }
+        }
+      }
+    }
+
+    final tiles = tileSet.toList(growable: false);
+    setState(() {
+      _isPrecachingTiles = true;
+      _precacheDone = 0;
+      _precacheTotal = tiles.length;
+    });
+
+    int succeeded = 0;
+    int processed = 0;
+    bool abortedOffline = false;
+    const int batchSize = 3;
+
+    try {
+      for (int i = 0; i < tiles.length; i += batchSize) {
+        if (!mounted) break;
+        if (tileCache.isInOfflineCooldown) {
+          abortedOffline = true;
+          break;
+        }
+        final end = math.min(i + batchSize, tiles.length);
+        final batch = tiles.sublist(i, end);
+        final results = await Future.wait(
+          batch.map((t) => tileCache.getTileBytes(t.z, t.x, t.y)),
+        );
+        for (final bytes in results) {
+          if (bytes != null && bytes.isNotEmpty) {
+            succeeded++;
+          }
+        }
+        processed += batch.length;
+        if (mounted) {
+          setState(() => _precacheDone = processed);
+        }
+        if (tileCache.isInOfflineCooldown) {
+          abortedOffline = true;
+          break;
+        }
+      }
+
+      final updatedBytes = await tileCache.getDiskCacheBytes();
+      if (!mounted) return;
+      setState(() {
+        _mapTileCacheBytes = updatedBytes;
+        _isPrecachingTiles = false;
+        if (abortedOffline) {
+          _isNetworkOffline = true;
+        }
+      });
+
+      if (abortedOffline) {
+        _showHubSnack(
+          AppStrings.t('Mất kết nối mạng — đã tải được $succeeded/${tiles.length} ô bản đồ.', 'Network lost — downloaded $succeeded/${tiles.length} map tiles.'),
+        );
+      } else if (succeeded > 0) {
+        _showHubSnack(
+          AppStrings.t('Đã tải sẵn $succeeded/${tiles.length} ô bản đồ khu vực (zoom 14–16).', 'Pre-downloaded $succeeded/${tiles.length} area map tiles (zoom 14–16).'),
+        );
+      } else {
+        _showHubSnack(
+          AppStrings.t('Không tải được ô bản đồ mới — vui lòng kiểm tra kết nối mạng.', 'Could not download new map tiles — please check network connection.'),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isPrecachingTiles = false);
+        _showHubSnack(AppStrings.t('Không thể tải sẵn bản đồ khu vực lúc này.', 'Unable to pre-download area map right now.'));
+      }
+    }
+  }
+
+  Future<void> _runHubIntegrityAudit() async {
+    if (_isAuditingIntegrity || !mounted) return;
+    HapticFeedback.selectionClick();
+    if (!await ProService.requirePro(
+      context,
+      featureTitle: AppStrings.t(
+        'Kiểm định toàn vẹn SHA-256 hàng loạt',
+        'Batch SHA-256 Integrity Audit',
+      ),
+    )) {
+      return;
+    }
+    if (!mounted) return;
     setState(() => _isAuditingIntegrity = true);
     try {
       final summary = await StorageService.instance.verifyAllMediaIntegrity();
@@ -1502,7 +2277,11 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _isAuditingIntegrity = false);
-        _showHubSnack('Không kiểm tra được toàn vẹn tệp: $e');
+        FulookFeedback.showError(
+          context,
+          e,
+          fallback: AppStrings.t('Không kiểm tra được toàn vẹn tệp lúc này.', 'Unable to audit file integrity right now.'),
+        );
       }
     }
   }
@@ -1510,17 +2289,31 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
   Future<void> _sealUnsealedFromHub() async {
     final summary = _integritySummary;
     if (summary == null || _isSealingIntegrity) return;
+    if (!await ProService.requirePro(
+      context,
+      featureTitle: AppStrings.t(
+        'Niêm phong SHA-256 hàng loạt',
+        'Batch SHA-256 sealing',
+      ),
+    )) {
+      return;
+    }
+    if (!mounted) return;
     HapticFeedback.mediumImpact();
     setState(() => _isSealingIntegrity = true);
     try {
       for (final item in summary.items) {
         if (item.report.status == IntegrityStatus.unsealed) {
-          await StorageService.instance.sealExistingMedia(item.file);
+          try {
+            await StorageService.instance.sealExistingMedia(item.file);
+          } catch (_) {}
         }
       }
     } finally {
-      if (mounted) setState(() => _isSealingIntegrity = false);
-      await _runHubIntegrityAudit();
+      if (mounted) {
+        setState(() => _isSealingIntegrity = false);
+        await _runHubIntegrityAudit();
+      }
     }
   }
 
@@ -1547,8 +2340,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
         children: [
           Text(
             summary == null
-                ? 'Kiểm tra dấu vân tay SHA-256 và niêm phong metadata của toàn bộ ảnh/video'
-                : 'Đã quét ${summary.totalChecked} tệp trên thiết bị',
+                ? AppStrings.t('Kiểm tra dấu vân tay SHA-256 và niêm phong metadata của toàn bộ ảnh/video', 'Verify SHA-256 fingerprints and metadata seals for all photos & videos')
+                : AppStrings.t('Đã quét ${summary.totalChecked} tệp trên thiết bị', 'Scanned ${summary.totalChecked} files on device'),
             style: TextStyle(color: c.ink2, fontSize: 12, height: 1.35),
           ),
           const SizedBox(height: 10),
@@ -1556,51 +2349,89 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              GestureDetector(
-                key: const ValueKey('hub_integrity_audit_btn'),
-                behavior: HitTestBehavior.opaque,
-                onTap: _isAuditingIntegrity ? null : _runHubIntegrityAudit,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: c.skyTint,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_isAuditingIntegrity)
-                        SizedBox(
-                          width: 13,
-                          height: 13,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: c.skyText,
-                          ),
-                        )
-                      else
-                        Icon(
-                          Icons.verified_user_outlined,
-                          size: 15,
-                          color: c.skyText,
-                        ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _isAuditingIntegrity
-                            ? 'Đang quét SHA-256...'
-                            : 'Kiểm tra toàn vẹn thư viện',
-                        style: TextStyle(
-                          color: c.skyText,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
+              ListenableBuilder(
+                listenable: ProService.instance,
+                builder: (context, _) {
+                  final showPro = !ProService.instance.isPro;
+                  return GestureDetector(
+                    key: const ValueKey('hub_integrity_audit_btn'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _isAuditingIntegrity ? null : _runHubIntegrityAudit,
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 42),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
                       ),
-                    ],
-                  ),
-                ),
+                      decoration: BoxDecoration(
+                        color: c.skyTint,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_isAuditingIntegrity)
+                            SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: c.skyText,
+                              ),
+                            )
+                          else
+                            Icon(
+                              Icons.verified_user_outlined,
+                              size: 15,
+                              color: c.skyText,
+                            ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              _isAuditingIntegrity
+                                  ? AppStrings.t(
+                                      'Đang quét SHA-256...',
+                                      'Scanning SHA-256...',
+                                    )
+                                  : AppStrings.t(
+                                      'Kiểm tra toàn vẹn thư viện',
+                                      'Audit Library Integrity',
+                                    ),
+                              softWrap: true,
+                              style: TextStyle(
+                                color: c.skyText,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (showPro) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.skyDeep,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'PRO',
+                                style: TextStyle(
+                                  color: c.onAccent,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
               if (summary != null && summary.unsealedCount > 0)
                 GestureDetector(
@@ -1608,9 +2439,11 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                   behavior: HitTestBehavior.opaque,
                   onTap: _isSealingIntegrity ? null : _sealUnsealedFromHub,
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 42),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                      horizontal: 14,
+                      vertical: 10,
                     ),
                     decoration: BoxDecoration(
                       color: c.skyDeep,
@@ -1618,8 +2451,8 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                     ),
                     child: Text(
                       _isSealingIntegrity
-                          ? 'Đang niêm phong...'
-                          : 'Niêm phong ${summary.unsealedCount} tệp',
+                          ? AppStrings.t('Đang niêm phong...', 'Sealing...')
+                          : AppStrings.t('Niêm phong ${summary.unsealedCount} tệp', 'Seal ${summary.unsealedCount} files'),
                       style: TextStyle(
                         color: c.onAccent,
                         fontSize: 12.5,
@@ -1637,35 +2470,230 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
               runSpacing: 6,
               children: [
                 statPill(
-                  'Toàn vẹn: ${summary.verifiedCount}',
+                  AppStrings.t('Toàn vẹn: ${summary.verifiedCount}', 'Verified: ${summary.verifiedCount}'),
                   c.emerald,
                   c.emeraldTint,
                 ),
                 statPill(
-                  'Sửa đổi: ${summary.tamperedCount}',
+                  AppStrings.t('Sửa đổi: ${summary.tamperedCount}', 'Tampered: ${summary.tamperedCount}'),
                   summary.tamperedCount > 0 ? c.danger : c.ink2,
                   summary.tamperedCount > 0 ? c.dangerTint : c.bgControl,
                 ),
                 statPill(
-                  'Chưa niêm phong: ${summary.unsealedCount}',
+                  AppStrings.t('Chưa niêm phong: ${summary.unsealedCount}', 'Unsealed: ${summary.unsealedCount}'),
                   c.ink2,
                   c.bgControl,
                 ),
               ],
             ),
+            if (summary.tamperedCount > 0 || summary.unsealedCount > 0) ...[
+              const SizedBox(height: 8),
+              Builder(
+                builder: (context) {
+                  final flagged = summary.items
+                      .where((it) => it.report.status != IntegrityStatus.verified)
+                      .toList();
+                  if (flagged.isEmpty) return const SizedBox.shrink();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      GestureDetector(
+                        key: const ValueKey('hub_integrity_flagged_toggle'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _integrityDetailsExpanded =
+                                !_integrityDetailsExpanded;
+                          });
+                        },
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 40),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: summary.tamperedCount > 0
+                                ? c.dangerTint
+                                : c.bgControl,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: summary.tamperedCount > 0
+                                  ? c.danger.withValues(alpha: 0.35)
+                                  : c.hairline,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                summary.tamperedCount > 0
+                                    ? Icons.warning_amber_rounded
+                                    : Icons.info_outline_rounded,
+                                size: 16,
+                                color: summary.tamperedCount > 0
+                                    ? c.danger
+                                    : c.ink2,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  AppStrings.t('Danh sách ${flagged.length} tệp cần chú ý', '${flagged.length} files needing attention'),
+                                  style: TextStyle(
+                                    color: summary.tamperedCount > 0
+                                        ? c.danger
+                                        : c.ink,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                _integrityDetailsExpanded
+                                    ? Icons.expand_less_rounded
+                                    : Icons.expand_more_rounded,
+                                size: 18,
+                                color: summary.tamperedCount > 0
+                                    ? c.danger
+                                    : c.ink2,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (_integrityDetailsExpanded) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          key: const ValueKey('hub_integrity_flagged_list'),
+                          decoration: BoxDecoration(
+                            color: c.bgControl,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: c.hairline, width: 0.8),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Column(
+                            children: [
+                              for (int i = 0; i < flagged.length; i++) ...[
+                                if (i > 0)
+                                  Divider(
+                                    height: 10,
+                                    thickness: 0.7,
+                                    color: c.hairline,
+                                  ),
+                                Builder(
+                                  builder: (_) {
+                                    final item = flagged[i];
+                                    final name = item.file.path
+                                        .split(RegExp(r'[/\\]'))
+                                        .last;
+                                    final st = item.report.status;
+                                    final isTampered = item.report.isTampered;
+                                    final stLabel = switch (st) {
+                                      IntegrityStatus.fileTampered =>
+                                        AppStrings.t('File bị sửa đổi', 'File modified'),
+                                      IntegrityStatus.metadataTampered =>
+                                        AppStrings.t('Metadata không khớp', 'Metadata mismatch'),
+                                      IntegrityStatus.unsealed =>
+                                        AppStrings.t('Chưa niêm phong', 'Unsealed'),
+                                      IntegrityStatus.missingFile =>
+                                        AppStrings.t('Không tìm thấy tệp', 'File missing'),
+                                      IntegrityStatus.verified => AppStrings.t('Toàn vẹn', 'Verified'),
+                                    };
+                                    return Row(
+                                      children: [
+                                        Icon(
+                                          isTampered
+                                              ? Icons.gpp_bad_outlined
+                                              : Icons.lock_open_rounded,
+                                          size: 15,
+                                          color: isTampered
+                                              ? c.danger
+                                              : c.ink2,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: c.ink,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              fontFamily: 'monospace',
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: isTampered
+                                                ? c.dangerTint
+                                                : c.bgChrome,
+                                            borderRadius: BorderRadius.circular(
+                                              6,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            stLabel,
+                                            style: TextStyle(
+                                              color: isTampered
+                                                  ? c.danger
+                                                  : c.ink2,
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+            ],
             const SizedBox(height: 6),
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    'Manifest SHA-256: ${summary.manifestSha256}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: c.ink2,
-                      fontSize: 10.5,
-                      fontFamily: 'monospace',
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Manifest: ${StorageService.shortSha256(summary.manifestSha256)}',
+                        softWrap: true,
+                        style: TextStyle(
+                          color: c.ink,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        summary.manifestSha256,
+                        softWrap: true,
+                        style: TextStyle(
+                          color: c.ink2,
+                          fontSize: 9.5,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 GestureDetector(
@@ -1676,25 +2704,31 @@ class _OfflineHubScreenState extends State<OfflineHubScreen> {
                       ClipboardData(text: summary.manifestSha256),
                     );
                     if (!mounted) return;
-                    ScaffoldMessenger.of(context)
-                      ..clearSnackBars()
-                      ..showSnackBar(
-                        const SnackBar(
-                          content: Text('Đã sao chép Manifest SHA-256'),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
+                    FulookFeedback.showSuccess(
+                      context,
+                      AppStrings.t('Đã sao chép Manifest SHA-256', 'SHA-256 Manifest copied'),
+                      duration: const Duration(seconds: 2),
+                    );
                   },
-                  child: Padding(
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 40,
+                    ),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 4,
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.skyTint,
+                      borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      'Sao chép',
+                      AppStrings.t('Sao chép', 'Copy'),
                       style: TextStyle(
                         color: c.skyText,
-                        fontSize: 11.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -1900,10 +2934,14 @@ class _GnssSkyplotPainter extends CustomPainter {
 class _AddSavedPlaceDialog extends StatefulWidget {
   final String initialName;
   final String initialAddress;
+  final String coordPreview;
+  final bool isOffline;
 
   const _AddSavedPlaceDialog({
     required this.initialName,
     required this.initialAddress,
+    required this.coordPreview,
+    required this.isOffline,
   });
 
   @override
@@ -1912,32 +2950,51 @@ class _AddSavedPlaceDialog extends StatefulWidget {
 
 class _AddSavedPlaceDialogState extends State<_AddSavedPlaceDialog> {
   late final TextEditingController _nameCtrl;
+  late final TextEditingController _addrCtrl;
+  String? _nameError;
 
   @override
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.initialName);
+    _addrCtrl = TextEditingController(text: widget.initialAddress);
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
+    _addrCtrl.dispose();
     super.dispose();
+  }
+
+  void _submit() {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _nameError = AppStrings.t('Vui lòng nhập tên gợi nhớ', 'Please enter a label name'));
+      return;
+    }
+    Navigator.of(context).pop((
+      name: name,
+      address: _addrCtrl.text.trim(),
+    ));
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.fulook;
-    final gpsAddr = widget.initialAddress.trim().isNotEmpty
+    final hasGpsAddr = widget.initialAddress.trim().isNotEmpty;
+    final gpsAddr = hasGpsAddr
         ? widget.initialAddress.trim()
-        : 'Địa chỉ lấy tự động từ GPS hiện tại';
+        : (widget.isOffline
+            ? AppStrings.t('Không có mạng để tra địa chỉ — lưu theo tên gợi nhớ & tọa độ ${widget.coordPreview}', 'Offline — saving with label & coordinates ${widget.coordPreview}')
+            : AppStrings.t('Chưa tra được địa chỉ từ GPS — lưu theo tên gợi nhớ & tọa độ ${widget.coordPreview}', 'Address not resolved — saving with label & coordinates ${widget.coordPreview}'));
     return AlertDialog(
       backgroundColor: c.bgCard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
       ),
       title: Text(
-        'Lưu vị trí hiện tại',
+        AppStrings.t('Lưu vị trí hiện tại', 'Save current location'),
         style: TextStyle(
           color: c.ink,
           fontSize: 16,
@@ -1951,10 +3008,36 @@ class _AddSavedPlaceDialogState extends State<_AddSavedPlaceDialog> {
           children: [
             TextField(
               controller: _nameCtrl,
-              textInputAction: TextInputAction.done,
+              textInputAction: TextInputAction.next,
+              onChanged: (value) {
+                if (_nameError != null && value.trim().isNotEmpty) {
+                  setState(() => _nameError = null);
+                }
+              },
               style: TextStyle(color: c.ink, fontSize: 13.5),
               decoration: InputDecoration(
-                hintText: 'Tên gợi nhớ (VD: Công trường A1)',
+                hintText: AppStrings.t('Tên gợi nhớ (VD: Công trường A1)', 'Label (e.g. Site A1)'),
+                hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
+                errorText: _nameError,
+                filled: true,
+                fillColor: c.bgControl,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _addrCtrl,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: TextStyle(color: c.ink, fontSize: 13),
+              decoration: InputDecoration(
+                hintText: widget.isOffline
+                    ? AppStrings.t('Địa chỉ (tùy chọn khi ngoại tuyến)', 'Address (optional when offline)')
+                    : AppStrings.t('Địa chỉ (tùy chọn)', 'Address (optional)'),
                 hintStyle: TextStyle(color: c.muted, fontSize: 12.5),
                 filled: true,
                 fillColor: c.bgControl,
@@ -1981,7 +3064,7 @@ class _AddSavedPlaceDialogState extends State<_AddSavedPlaceDialog> {
                   Expanded(
                     child: Text(
                       gpsAddr,
-                      style: TextStyle(color: c.ink2, fontSize: 12.5, height: 1.35),
+                      style: TextStyle(color: c.ink2, fontSize: 12, height: 1.35),
                     ),
                   ),
                 ],
@@ -1993,17 +3076,14 @@ class _AddSavedPlaceDialogState extends State<_AddSavedPlaceDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: Text('Hủy', style: TextStyle(color: c.ink2)),
+          child: Text(AppStrings.t('Hủy', 'Cancel'), style: TextStyle(color: c.ink2)),
         ),
         TextButton(
-          onPressed: () => Navigator.of(context).pop((
-            name: _nameCtrl.text,
-            address: widget.initialAddress.trim(),
-          )),
+          onPressed: _submit,
           style: TextButton.styleFrom(foregroundColor: c.skyDeep),
-          child: const Text(
-            'Lưu',
-            style: TextStyle(fontWeight: FontWeight.w700),
+          child: Text(
+            AppStrings.t('Lưu', 'Save'),
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
       ],

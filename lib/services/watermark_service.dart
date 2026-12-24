@@ -8,9 +8,12 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
+import '../l10n/app_strings.dart';
 import '../models/settings_model.dart';
 import '../widgets/fulook_watermark_widget.dart';
 import 'location_service.dart';
+import 'map_tile_cache_service.dart';
+import 'seasonal_icon_service.dart';
 
 class _JpegEncodeRequest {
   final Uint8List rgbaBytes;
@@ -26,6 +29,20 @@ class _JpegEncodeRequest {
   });
 }
 
+class _PngEncodeRequest {
+  final Uint8List straightRgbaBytes;
+  final int width;
+  final int height;
+
+  const _PngEncodeRequest({
+    required this.straightRgbaBytes,
+    required this.width,
+    required this.height,
+  });
+}
+
+Uint8List _decodeBase64Isolate(String b64) => base64Decode(b64);
+
 Uint8List _encodeJpegFromRgba(_JpegEncodeRequest req) {
   final image = img.Image.fromBytes(
     width: req.width,
@@ -38,7 +55,42 @@ Uint8List _encodeJpegFromRgba(_JpegEncodeRequest req) {
   return Uint8List.fromList(img.encodeJpg(image, quality: req.quality));
 }
 
+Uint8List _encodePngFromStraightRgba(_PngEncodeRequest req) {
+  final image = img.Image.fromBytes(
+    width: req.width,
+    height: req.height,
+    bytes: req.straightRgbaBytes.buffer,
+    bytesOffset: req.straightRgbaBytes.offsetInBytes,
+    numChannels: 4,
+    order: img.ChannelOrder.rgba,
+  );
+  return Uint8List.fromList(img.encodePng(image, level: 2));
+}
+
 typedef _CanvasDrawOp = void Function(Canvas canvas, Offset contentOrigin);
+
+class _LoadedMiniMapTiles {
+  final MapTileCoord centerCoord;
+  final double worldTileX;
+  final double worldTileY;
+  final Map<MapTileCoord, ui.Image> tiles;
+
+  const _LoadedMiniMapTiles({
+    required this.centerCoord,
+    required this.worldTileX,
+    required this.worldTileY,
+    required this.tiles,
+  });
+
+  bool get isNotEmpty => tiles.isNotEmpty;
+
+  void dispose() {
+    for (final img in tiles.values) {
+      img.dispose();
+    }
+    tiles.clear();
+  }
+}
 
 class _PreparedWatermark {
   final List<TextPainter> _painters;
@@ -49,9 +101,12 @@ class _PreparedWatermark {
   final double cardPaddingY;
   final double cardRadius;
   final double bgOpacity;
+  final Rect? bgRectOverride;
   final double totalWidth;
   final double totalHeight;
   final double shadowPad;
+  final _LoadedMiniMapTiles? miniMapTiles;
+  final ui.Image? logoImage;
 
   const _PreparedWatermark(
     this._painters,
@@ -62,9 +117,12 @@ class _PreparedWatermark {
     required this.cardPaddingY,
     required this.cardRadius,
     required this.bgOpacity,
+    this.bgRectOverride,
     required this.totalWidth,
     required this.totalHeight,
     required this.shadowPad,
+    this.miniMapTiles,
+    this.logoImage,
   });
 
   const _PreparedWatermark.empty()
@@ -76,9 +134,12 @@ class _PreparedWatermark {
         cardPaddingY = 0,
         cardRadius = 0,
         bgOpacity = 0,
+        bgRectOverride = null,
         totalWidth = 0,
         totalHeight = 0,
-        shadowPad = 0;
+        shadowPad = 0,
+        miniMapTiles = null,
+        logoImage = null;
 
   bool get isEmpty => _drawOps.isEmpty || totalWidth <= 0 || totalHeight <= 0;
 
@@ -86,8 +147,11 @@ class _PreparedWatermark {
     if (isEmpty) return;
 
     if (bgOpacity > 0.005) {
+      final Rect cardRect = bgRectOverride != null
+          ? bgRectOverride!.shift(origin)
+          : Rect.fromLTWH(origin.dx, origin.dy, totalWidth, totalHeight);
       final rrect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(origin.dx, origin.dy, totalWidth, totalHeight),
+        cardRect,
         Radius.circular(cardRadius),
       );
       canvas.drawRRect(
@@ -96,10 +160,12 @@ class _PreparedWatermark {
       );
     }
 
-    final contentOrigin = Offset(
-      origin.dx + cardPaddingX,
-      origin.dy + cardPaddingY,
-    );
+    final contentOrigin = bgRectOverride != null
+        ? origin
+        : Offset(
+            origin.dx + cardPaddingX,
+            origin.dy + cardPaddingY,
+          );
     for (final op in _drawOps) {
       op(canvas, contentOrigin);
     }
@@ -109,19 +175,19 @@ class _PreparedWatermark {
     for (final p in _painters) {
       p.dispose();
     }
+    miniMapTiles?.dispose();
+    logoImage?.dispose();
   }
 }
 
 class _CanvasRenderResult {
   final Uint8List? rgbaBytes;
-  final Uint8List? fallbackPngBytes;
   final int width;
   final int height;
   final bool skippedNoOp;
 
   const _CanvasRenderResult({
     this.rgbaBytes,
-    this.fallbackPngBytes,
     this.width = 0,
     this.height = 0,
     this.skippedNoOp = false,
@@ -136,26 +202,240 @@ class WatermarkService {
 
   factory WatermarkService() => instance;
 
-  static const int _jpegQuality = 92;
+  static const int _jpegQuality = 95;
   static const MethodChannel _imageEncodeChannel =
       MethodChannel('com.fulook.fulook/image_encode');
 
   static ui.Image? _cachedLogoImage;
+  static String? _cachedLogoAssetPath;
   static Future<ui.Image?>? _logoLoadFuture;
   static String _cachedCustomLogoB64 = '';
   static ui.Image? _cachedCustomLogoImage;
+  static String _customLogoLoadB64 = '';
+  static Future<ui.Image?>? _customLogoLoadFuture;
+
+  /// Disposes idle cached logo GPU textures on OS memory-pressure signals.
+  static void trimMemoryCaches() {
+    if (_logoLoadFuture == null && _cachedLogoImage != null) {
+      final prev = _cachedLogoImage;
+      _cachedLogoImage = null;
+      prev?.dispose();
+    }
+    if (_customLogoLoadFuture == null && _cachedCustomLogoImage != null) {
+      final prev = _cachedCustomLogoImage;
+      _cachedCustomLogoImage = null;
+      _cachedCustomLogoB64 = '';
+      _customLogoLoadB64 = '';
+      prev?.dispose();
+    }
+  }
 
   static String normalizeVietnamese(String str) => _normalizeVietnamese(str);
+
+  /// Vulkan/Impeller-safe [ui.Picture] -> pixel buffer readback.
+  ///
+  /// Mitigates Flutter Engine Issue #196627 (`[Impeller][Android Vulkan]
+  /// Image.toByteData after Picture.toImage intermittently returns a blank or
+  /// stale texture; a second read is always correct`):
+  /// - Performs a double-read Vulkan fence sync on Android (`Platform.isAndroid`).
+  /// - For transparent overlays (`isTransparentOverlay: true`), rejects BOTH
+  ///   stale screen/SaveLayer textures (opaque outer padding border) AND blank
+  ///   unsynchronized textures (zero visible content pixels).
+  /// - For opaque full-frame renders (`isTransparentOverlay: false`), verifies
+  ///   non-blank output and readback stability across consecutive reads.
+  static Future<Uint8List?> rasterizePictureVerified(
+    ui.Picture picture, {
+    required int width,
+    required int height,
+    ui.ImageByteFormat format = ui.ImageByteFormat.rawRgba,
+    bool isTransparentOverlay = false,
+  }) async {
+    if (width <= 0 || height <= 0) return null;
+    final int expectedLen = width * height * 4;
+    final int maxAttempts = Platform.isAndroid ? 4 : 1;
+
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      ui.Image? imgObj;
+      try {
+        imgObj = await picture.toImage(width, height);
+        final bd1 = await imgObj.toByteData(format: format);
+        final bytes1 = bd1?.buffer.asUint8List(
+          bd1.offsetInBytes,
+          bd1.lengthInBytes,
+        );
+
+        if (!Platform.isAndroid) {
+          if (bytes1 != null && bytes1.length >= expectedLen) {
+            return bytes1;
+          }
+          return null;
+        }
+
+        // Android Vulkan Impeller (#196627): second read forces render-pass sync.
+        final bd2 = await imgObj.toByteData(format: format);
+        final candidate = bd2 != null
+            ? bd2.buffer.asUint8List(bd2.offsetInBytes, bd2.lengthInBytes)
+            : bytes1;
+
+        if (candidate != null && candidate.length >= expectedLen) {
+          if (isTransparentOverlay) {
+            if (_verifyTransparentOverlayPixels(candidate, width, height)) {
+              return candidate;
+            }
+          } else if (_hasVisibleOpaquePixels(candidate, width, height)) {
+            final stableWithFirst = bytes1 != null &&
+                bytes1.length >= expectedLen &&
+                _sampleBuffersMatch(bytes1, candidate, width, height);
+            if (stableWithFirst) {
+              return candidate;
+            }
+            // Read #1 and Read #2 differed (Read #1 was stale/blank) — verify
+            // stability with a 3rd read so we never return a half-flushed buffer.
+            final bd3 = await imgObj.toByteData(format: format);
+            final bytes3 = bd3?.buffer.asUint8List(
+              bd3.offsetInBytes,
+              bd3.lengthInBytes,
+            );
+            if (bytes3 != null &&
+                bytes3.length >= expectedLen &&
+                _sampleBuffersMatch(candidate, bytes3, width, height) &&
+                _hasVisibleOpaquePixels(bytes3, width, height)) {
+              return bytes3;
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint(
+          'WatermarkService.rasterizePictureVerified attempt ${attempt + 1} failed: $e',
+        );
+      } finally {
+        imgObj?.dispose();
+      }
+
+      if (attempt + 1 < maxAttempts) {
+        await Future<void>.delayed(Duration(milliseconds: 24 * (attempt + 1)));
+      }
+    }
+    return null;
+  }
+
+  /// Validates a padded transparent overlay RGBA buffer:
+  /// 1. Outer 1px perimeter must remain transparent (rejects stale Flutter UI
+  ///    / SaveLayer screen textures accidentally recycled by Vulkan).
+  /// 2. Interior must contain visible drawn pixels (rejects blank readbacks).
+  @visibleForTesting
+  static bool verifyTransparentOverlayPixelsForTest(
+    Uint8List rgba,
+    int width,
+    int height,
+  ) =>
+      _verifyTransparentOverlayPixels(rgba, width, height);
+
+  static bool _verifyTransparentOverlayPixels(
+    Uint8List rgba,
+    int width,
+    int height,
+  ) {
+    final expectedLen = width * height * 4;
+    if (width < 2 || height < 2 || rgba.length < expectedLen) return false;
+
+    int alphaAt(int x, int y) => rgba[((y * width) + x) * 4 + 3];
+
+    // Check 8 outer-border probe points (4 corners + 4 edge midpoints).
+    // Real padded watermarks are transparent on the outer border; recycled
+    // Flutter route/SaveLayer screen textures are opaque (alpha ~ 255).
+    final borderPoints = <(int, int)>[
+      (0, 0),
+      (width - 1, 0),
+      (0, height - 1),
+      (width - 1, height - 1),
+      (width ~/ 2, 0),
+      (width ~/ 2, height - 1),
+      (0, height ~/ 2),
+      (width - 1, height ~/ 2),
+    ];
+    int opaqueBorderCount = 0;
+    for (final (px, py) in borderPoints) {
+      if (alphaAt(px, py) > 32) {
+        opaqueBorderCount++;
+      }
+    }
+    if (opaqueBorderCount > 1) {
+      return false;
+    }
+
+    // Check interior 24x16 sample grid for visible non-blank watermark pixels.
+    final int startX = math.max(1, (width * 0.08).floor());
+    final int endX = math.min(width - 2, (width * 0.92).ceil());
+    final int startY = math.max(1, (height * 0.08).floor());
+    final int endY = math.min(height - 2, (height * 0.92).ceil());
+    final int stepX = math.max(1, (endX - startX) ~/ 24);
+    final int stepY = math.max(1, (endY - startY) ~/ 16);
+
+    int visibleCount = 0;
+    for (int y = startY; y <= endY; y += stepY) {
+      for (int x = startX; x <= endX; x += stepX) {
+        if (alphaAt(x, y) > 20) {
+          visibleCount++;
+          if (visibleCount >= 2) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _hasVisibleOpaquePixels(Uint8List rgba, int width, int height) {
+    final expectedLen = width * height * 4;
+    if (width <= 0 || height <= 0 || rgba.length < expectedLen) return false;
+    final int stepX = math.max(1, width ~/ 8);
+    final int stepY = math.max(1, height ~/ 8);
+    for (int y = stepY ~/ 2; y < height; y += stepY) {
+      for (int x = stepX ~/ 2; x < width; x += stepX) {
+        final base = ((y * width) + x) * 4;
+        if (rgba[base + 3] > 0 &&
+            (rgba[base] != 0 || rgba[base + 1] != 0 || rgba[base + 2] != 0)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _sampleBuffersMatch(
+    Uint8List a,
+    Uint8List b,
+    int width,
+    int height,
+  ) {
+    final expectedLen = width * height * 4;
+    if (a.length < expectedLen || b.length < expectedLen) return false;
+    final int stepX = math.max(1, width ~/ 8);
+    final int stepY = math.max(1, height ~/ 8);
+    for (int y = stepY ~/ 2; y < height; y += stepY) {
+      for (int x = stepX ~/ 2; x < width; x += stepX) {
+        final base = ((y * width) + x) * 4;
+        if (a[base] != b[base] ||
+            a[base + 1] != b[base + 1] ||
+            a[base + 2] != b[base + 2] ||
+            a[base + 3] != b[base + 3]) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
 
   static bool _isJpegBytes(Uint8List bytes) =>
       bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
 
-  static bool _isPngBytes(Uint8List bytes) =>
-      bytes.length > 8 &&
-      bytes[0] == 0x89 &&
-      bytes[1] == 0x50 &&
-      bytes[2] == 0x4E &&
-      bytes[3] == 0x47;
+  static int? _readJpegExifOrientation(Uint8List bytes) {
+    if (!_isJpegBytes(bytes)) return null;
+    try {
+      return img.decodeJpgExif(bytes)?.imageIfd.orientation;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static String _withExtension(String path, String ext) {
     final lastSlash = math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
@@ -169,40 +449,98 @@ class WatermarkService {
   Future<ui.Image?> _getLogoImage(SettingsModel settings) async {
     final customB64 = settings.customLogoBase64.trim();
     if (customB64.isEmpty) {
+      final prev = _cachedCustomLogoImage;
       _cachedCustomLogoB64 = '';
       _cachedCustomLogoImage = null;
+      _customLogoLoadB64 = '';
+      _customLogoLoadFuture = null;
+      prev?.dispose();
     } else {
       if (customB64 == _cachedCustomLogoB64 &&
           _cachedCustomLogoImage != null) {
-        return _cachedCustomLogoImage;
+        return _cachedCustomLogoImage!.clone();
       }
-      ui.Codec? customCodec;
-      try {
-        final bytes = base64Decode(customB64);
-        if (bytes.isNotEmpty) {
-          customCodec = await ui.instantiateImageCodec(bytes);
-          final frame = await customCodec.getNextFrame();
-          _cachedCustomLogoB64 = customB64;
-          _cachedCustomLogoImage = frame.image;
-          return _cachedCustomLogoImage;
+      final existingCustomFuture = _customLogoLoadFuture;
+      if (existingCustomFuture != null && customB64 == _customLogoLoadB64) {
+        final existing = await existingCustomFuture;
+        if (existing != null &&
+            customB64 == _cachedCustomLogoB64 &&
+            identical(existing, _cachedCustomLogoImage)) {
+          return existing.clone();
         }
-      } catch (e) {
-        debugPrint('WatermarkService: custom logo decode failed: $e');
+      }
+      _customLogoLoadB64 = customB64;
+      final customFuture = () async {
+        ui.Codec? customCodec;
+        try {
+          final bytes = customB64.length > 8192
+              ? await compute(_decodeBase64Isolate, customB64)
+              : base64Decode(customB64);
+          if (bytes.isNotEmpty) {
+            customCodec = await ui.instantiateImageCodec(
+              bytes,
+              targetWidth: 256,
+            );
+            final frame = await customCodec.getNextFrame();
+            if (_customLogoLoadB64 == customB64) {
+              final prev = _cachedCustomLogoImage;
+              _cachedCustomLogoB64 = customB64;
+              _cachedCustomLogoImage = frame.image;
+              if (prev != null && !identical(prev, frame.image)) {
+                prev.dispose();
+              }
+              return frame.image;
+            }
+            frame.image.dispose();
+            return null;
+          }
+        } catch (e) {
+          debugPrint('WatermarkService: custom logo decode failed: $e');
+        } finally {
+          customCodec?.dispose();
+        }
+        return null;
+      }();
+      _customLogoLoadFuture = customFuture;
+      try {
+        final loaded = await customFuture;
+        if (loaded != null &&
+            customB64 == _cachedCustomLogoB64 &&
+            identical(loaded, _cachedCustomLogoImage)) {
+          return loaded.clone();
+        }
       } finally {
-        customCodec?.dispose();
+        if (identical(_customLogoLoadFuture, customFuture)) {
+          _customLogoLoadFuture = null;
+        }
       }
     }
 
-    if (_cachedLogoImage != null) return _cachedLogoImage;
-    if (_logoLoadFuture != null) return _logoLoadFuture;
+    final targetLogoAsset = SeasonalIconService.instance.activeInAppAssetPath;
+    if (_cachedLogoImage != null && _cachedLogoAssetPath == targetLogoAsset) {
+      return _cachedLogoImage!.clone();
+    }
+    if (_logoLoadFuture != null && _cachedLogoAssetPath == targetLogoAsset) {
+      final loaded = await _logoLoadFuture;
+      return loaded?.clone();
+    }
 
+    _cachedLogoAssetPath = targetLogoAsset;
     final future = () async {
       ui.Codec? logoCodec;
       try {
-        final data = await rootBundle.load('assets/images/fulook_icon.png');
-        logoCodec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+        final data = await rootBundle.load(targetLogoAsset);
+        logoCodec = await ui.instantiateImageCodec(
+          data.buffer.asUint8List(),
+          targetWidth: 160,
+          targetHeight: 160,
+        );
         final logoFrame = await logoCodec.getNextFrame();
+        final prev = _cachedLogoImage;
         _cachedLogoImage = logoFrame.image;
+        if (prev != null && !identical(prev, logoFrame.image)) {
+          prev.dispose();
+        }
         return _cachedLogoImage;
       } catch (e) {
         debugPrint('WatermarkService: logo asset load skipped: $e');
@@ -214,12 +552,32 @@ class WatermarkService {
 
     _logoLoadFuture = future;
     try {
-      return await future;
+      final loaded = await future;
+      return loaded?.clone();
     } finally {
       if (identical(_logoLoadFuture, future)) {
         _logoLoadFuture = null;
       }
     }
+  }
+
+  /// Resolves the portrait aspect ratio (`shortSide / longSide`) for photo cropping.
+  /// For [CameraAspectRatio.ratioFull], uses [fullScreenPortraitRatio] when provided
+  /// so Full captures match the full-screen viewfinder instead of staying raw 4:3.
+  static double? _resolveTargetPortraitRatio(
+    SettingsModel settings,
+    double? fullScreenPortraitRatio,
+  ) {
+    if (settings.aspectRatio == CameraAspectRatio.ratioFull) {
+      if (fullScreenPortraitRatio != null &&
+          fullScreenPortraitRatio.isFinite &&
+          fullScreenPortraitRatio >= 0.25 &&
+          fullScreenPortraitRatio <= 0.99) {
+        return fullScreenPortraitRatio;
+      }
+      return null;
+    }
+    return settings.aspectRatio.portraitRatio;
   }
 
   /// Apply watermark (and optional aspect-ratio crop / color filter / horizontal mirror) to image file at [imagePath].
@@ -233,27 +591,24 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
-    int? photoNumber,
     bool mirrorPhoto = false,
+    double? fullScreenPortraitRatio,
   }) async {
-    if (kIsWeb) {
-      throw UnsupportedError(
-        'applyWatermark(File) is unsupported on Web; use applyWatermarkToBytes.',
-      );
-    }
     final rawFile = File(imagePath);
 
     final hasCompassBurn =
         settings.showCompassHud &&
         compassHeading != null &&
         compassHeading.isFinite;
+    final resolvedTargetRatio =
+        _resolveTargetPortraitRatio(settings, fullScreenPortraitRatio);
 
-    // Fast-path when watermark & compass HUD are OFF, no mirror, no color filter, and full aspect ratio is already JPEG
+    // Fast-path when watermark & compass HUD are OFF, no mirror, no color filter, and no crop target
     if (!settings.showWatermark &&
         !hasCompassBurn &&
         !mirrorPhoto &&
         settings.colorFilter.colorMatrix == null &&
-        settings.aspectRatio == CameraAspectRatio.ratioFull) {
+        resolvedTargetRatio == null) {
       final lower = imagePath.toLowerCase();
       if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
         return rawFile;
@@ -261,6 +616,54 @@ class WatermarkService {
     }
 
     final bytes = await rawFile.readAsBytes();
+    String outputPath = imagePath;
+    if (!imagePath.toLowerCase().endsWith('.jpg') &&
+        !imagePath.toLowerCase().endsWith('.jpeg')) {
+      outputPath = _withExtension(imagePath, 'jpg');
+    }
+
+    if (Platform.isAndroid && _isJpegBytes(bytes)) {
+      try {
+        final nativeResult = await _applyWatermarkViaNativeComposite(
+          imageBytes: bytes,
+          settings: settings,
+          position: position,
+          address: address,
+          compassHeading: compassHeading,
+          timestamp: timestamp,
+          gnss: gnss,
+          env: env,
+          shortHash: shortHash,
+          mirrorPhoto: mirrorPhoto,
+          captureQuarterTurns: 0,
+          fullScreenPortraitRatio: fullScreenPortraitRatio,
+        );
+        if (nativeResult != null && nativeResult.isNotEmpty) {
+          final outFile = File(outputPath);
+          final tmpFile = File(
+            '${outFile.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+          );
+          try {
+            await tmpFile.writeAsBytes(nativeResult, flush: true);
+            await tmpFile.rename(outFile.path);
+          } catch (e) {
+            try {
+              if (await tmpFile.exists()) await tmpFile.delete();
+            } catch (_) {}
+            rethrow;
+          }
+          if (outputPath != imagePath) {
+            try {
+              if (await rawFile.exists()) await rawFile.delete();
+            } catch (_) {}
+          }
+          return outFile;
+        }
+      } catch (e) {
+        debugPrint('WatermarkService native composite fallback: $e');
+      }
+    }
+
     final rendered = await _renderToRgba(
       imageBytes: bytes,
       settings: settings,
@@ -271,90 +674,44 @@ class WatermarkService {
       gnss: gnss,
       env: env,
       shortHash: shortHash,
-      photoNumber: photoNumber,
       mirrorPhoto: mirrorPhoto,
+      fullScreenPortraitRatio: fullScreenPortraitRatio,
     );
 
     if (rendered.skippedNoOp) {
       return rawFile;
     }
 
-    String outputPath = imagePath;
-    if (!imagePath.toLowerCase().endsWith('.jpg') &&
-        !imagePath.toLowerCase().endsWith('.jpeg')) {
-      outputPath = _withExtension(imagePath, 'jpg');
-    }
-
     if (rendered.rgbaBytes != null &&
         rendered.width > 0 &&
         rendered.height > 0) {
-      // Fast Android native hardware JPEG compression straight to outputPath (~30ms)
-      if (!kIsWeb && Platform.isAndroid) {
-        try {
-          final encodedPath = await _imageEncodeChannel.invokeMethod<String>(
-            'encodeRgbaToJpeg',
-            {
-              'rgbaBytes': rendered.rgbaBytes!,
-              'width': rendered.width,
-              'height': rendered.height,
-              'quality': _jpegQuality,
-              'outputPath': outputPath,
-            },
-          );
-          if (encodedPath != null &&
-              encodedPath.isNotEmpty &&
-              await File(encodedPath).exists()) {
-            if (encodedPath != imagePath) {
-              try {
-                if (await rawFile.exists()) await rawFile.delete();
-              } catch (_) {}
-            }
-            return File(encodedPath);
-          }
-        } catch (e) {
-          debugPrint('WatermarkService native JPEG file encode fallback: $e');
+      final encoded = await _encodeRgbaViaChannelOrIsolate(
+        rendered.rgbaBytes!,
+        width: rendered.width,
+        height: rendered.height,
+        outputPath: outputPath,
+      );
+      if (encoded.outputFile != null) {
+        if (encoded.outputFile!.path != imagePath) {
+          try {
+            if (await rawFile.exists()) await rawFile.delete();
+          } catch (_) {}
         }
+        return encoded.outputFile!;
       }
-
-      // Isolate fallback
-      try {
-        final jpegBytes = await compute(
-          _encodeJpegFromRgba,
-          _JpegEncodeRequest(
-            rgbaBytes: rendered.rgbaBytes!,
-            width: rendered.width,
-            height: rendered.height,
-            quality: _jpegQuality,
-          ),
-        );
+      if (encoded.bytes != null) {
         final outFile = File(outputPath);
-        await outFile.writeAsBytes(jpegBytes, flush: false);
+        await outFile.writeAsBytes(encoded.bytes!, flush: false);
         if (outputPath != imagePath) {
           try {
             if (await rawFile.exists()) await rawFile.delete();
           } catch (_) {}
         }
         return outFile;
-      } catch (e) {
-        debugPrint('WatermarkService isolate JPEG encode error: $e');
       }
     }
 
-    if (rendered.fallbackPngBytes != null) {
-      final pngPath = _isPngBytes(rendered.fallbackPngBytes!)
-          ? _withExtension(imagePath, 'png')
-          : outputPath;
-      final outFile = File(pngPath);
-      await outFile.writeAsBytes(rendered.fallbackPngBytes!, flush: false);
-      if (pngPath != imagePath) {
-        try {
-          if (await rawFile.exists()) await rawFile.delete();
-        } catch (_) {}
-      }
-      return outFile;
-    }
-
-    return rawFile;
+    throw StateError('Failed to encode watermarked image output');
   }
 
   /// Apply watermark directly on raw image bytes, returning JPEG (q=92) bytes.
@@ -368,22 +725,53 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
-    int? photoNumber,
     bool mirrorPhoto = false,
+    int captureQuarterTurns = 0,
+    double? fullScreenPortraitRatio,
   }) async {
     final hasCompassBurn =
         settings.showCompassHud &&
         compassHeading != null &&
         compassHeading.isFinite;
+    final resolvedTargetRatio =
+        _resolveTargetPortraitRatio(settings, fullScreenPortraitRatio);
 
-    // Fast-path when watermark & compass HUD are OFF, no mirror, no color filter, ratioFull is selected, and input is JPEG
+    // Fast-path when watermark & compass HUD are OFF, no mirror, no rotation, no color filter, no crop target, and input is JPEG
     if (!settings.showWatermark &&
         !hasCompassBurn &&
         !mirrorPhoto &&
+        captureQuarterTurns == 0 &&
         settings.colorFilter.colorMatrix == null &&
-        settings.aspectRatio == CameraAspectRatio.ratioFull &&
+        resolvedTargetRatio == null &&
         _isJpegBytes(imageBytes)) {
       return imageBytes;
+    }
+
+    // On Android, composite onto native CPU Bitmap (libjpeg-turbo + Skia CPU Canvas)
+    // using tight verified RGBA overlay layers. This completely avoids Impeller
+    // 12MP picture.toImage() + toByteData() GPU tile corruption on rapid shots.
+    if (Platform.isAndroid && _isJpegBytes(imageBytes)) {
+      try {
+        final nativeResult = await _applyWatermarkViaNativeComposite(
+          imageBytes: imageBytes,
+          settings: settings,
+          position: position,
+          address: address,
+          compassHeading: compassHeading,
+          timestamp: timestamp,
+          gnss: gnss,
+          env: env,
+          shortHash: shortHash,
+          mirrorPhoto: mirrorPhoto,
+          captureQuarterTurns: captureQuarterTurns,
+          fullScreenPortraitRatio: fullScreenPortraitRatio,
+        );
+        if (nativeResult != null && nativeResult.isNotEmpty) {
+          return nativeResult;
+        }
+      } catch (e) {
+        debugPrint('WatermarkService native composite fallback: $e');
+      }
     }
 
     final rendered = await _renderToRgba(
@@ -396,8 +784,9 @@ class WatermarkService {
       gnss: gnss,
       env: env,
       shortHash: shortHash,
-      photoNumber: photoNumber,
       mirrorPhoto: mirrorPhoto,
+      captureQuarterTurns: captureQuarterTurns,
+      fullScreenPortraitRatio: fullScreenPortraitRatio,
     );
 
     if (rendered.skippedNoOp) {
@@ -411,33 +800,635 @@ class WatermarkService {
         rendered.rgbaBytes!,
         width: rendered.width,
         height: rendered.height,
-        fallbackBytes: rendered.fallbackPngBytes ?? imageBytes,
+        fallbackBytes: imageBytes,
       );
     }
 
-    return rendered.fallbackPngBytes ?? imageBytes;
+    return imageBytes;
   }
 
-  Future<Uint8List> _encodeRgbaToJpegBytes(
+  static ({int width, int height})? _readJpegDimensions(Uint8List bytes) {
+    if (bytes.length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return null;
+    int i = 2;
+    while (i + 3 < bytes.length) {
+      if (bytes[i] != 0xFF) {
+        i++;
+        continue;
+      }
+      while (i < bytes.length && bytes[i] == 0xFF) {
+        i++;
+      }
+      if (i >= bytes.length) break;
+      final marker = bytes[i++];
+      if (marker == 0xD9 || marker == 0xDA) break;
+      if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+      if (i + 1 >= bytes.length) break;
+      final segLen = (bytes[i] << 8) | bytes[i + 1];
+      if (segLen < 2 || i + segLen > bytes.length) break;
+      if ((marker >= 0xC0 && marker <= 0xC3) ||
+          (marker >= 0xC5 && marker <= 0xC7) ||
+          (marker >= 0xC9 && marker <= 0xCB) ||
+          (marker >= 0xCD && marker <= 0xCF)) {
+        if (i + 6 < bytes.length) {
+          final h = (bytes[i + 3] << 8) | bytes[i + 4];
+          final w = (bytes[i + 5] << 8) | bytes[i + 6];
+          if (w > 0 && h > 0) return (width: w, height: h);
+        }
+        break;
+      }
+      i += segLen;
+    }
+    return null;
+  }
+
+  Future<Uint8List?> _applyWatermarkViaNativeComposite({
+    required Uint8List imageBytes,
+    required SettingsModel settings,
+    Position? position,
+    String? address,
+    double? compassHeading,
+    DateTime? timestamp,
+    GnssSnapshot? gnss,
+    EnvironmentData? env,
+    String? shortHash,
+    required bool mirrorPhoto,
+    required int captureQuarterTurns,
+    double? fullScreenPortraitRatio,
+  }) async {
+    final hasCompassBurn =
+        settings.showCompassHud &&
+        compassHeading != null &&
+        compassHeading.isFinite;
+    final targetRatio =
+        _resolveTargetPortraitRatio(settings, fullScreenPortraitRatio);
+
+    final dims = _readJpegDimensions(imageBytes);
+    final exifOri = _readJpegExifOrientation(imageBytes);
+    int exifRotateDeg = 0;
+    switch (exifOri) {
+      case 6: // ORIENTATION_ROTATE_90
+      case 5: // ORIENTATION_TRANSPOSE
+        exifRotateDeg = 90;
+        break;
+      case 3: // ORIENTATION_ROTATE_180
+        exifRotateDeg = 180;
+        break;
+      case 8: // ORIENTATION_ROTATE_270
+      case 7: // ORIENTATION_TRANSVERSE
+        exifRotateDeg = 270;
+        break;
+    }
+    final double srcW = (dims?.width ?? 1080).toDouble();
+    final double srcH = (dims?.height ?? 1440).toDouble();
+    final bool exifSwapsDims = exifRotateDeg == 90 || exifRotateDeg == 270;
+    final double orientedW = exifSwapsDims ? srcH : srcW;
+    final double orientedH = exifSwapsDims ? srcW : srcH;
+    final bool orientedIsPortrait = orientedW < orientedH;
+    final int normTurns = ((captureQuarterTurns % 4) + 4) % 4;
+    int appliedExtraTurns =
+        (normTurns == 1 || normTurns == 3) && !orientedIsPortrait
+            ? 0
+            : normTurns;
+    if (normTurns == 2 &&
+        (exifOri == 3 || exifOri == 4 || exifOri == 7 || exifOri == 8)) {
+      appliedExtraTurns = 0;
+    }
+
+    final overlayLayers = <Map<String, dynamic>>[];
+    if (settings.showWatermark || hasCompassBurn) {
+      // Match Kotlin handleCompositePhotoWithOverlay rotation exactly:
+      // size logical overlay coordinate space from EXIF-oriented dimensions + appliedExtraTurns.
+      final bool extraSwapsDims =
+          appliedExtraTurns == 1 || appliedExtraTurns == 3;
+      double rawW = extraSwapsDims ? orientedH : orientedW;
+      double rawH = extraSwapsDims ? orientedW : orientedH;
+      if (targetRatio != null && targetRatio > 0) {
+        final isLand = rawW > rawH;
+        final eff = isLand ? 1.0 / targetRatio : targetRatio;
+        final cur = rawW / math.max(1.0, rawH);
+        if ((cur - eff).abs() > 0.01) {
+          if (cur > eff) {
+            rawW = rawH * eff;
+          } else {
+            rawH = rawW / eff;
+          }
+        }
+      }
+      final minEdge = math.min(rawW, rawH);
+      var scaleDown = minEdge > 1080.0 ? (1080.0 / minEdge) : 1.0;
+      final maxEdge = math.max(rawW, rawH);
+      if (maxEdge * scaleDown > 2160.0) {
+        scaleDown = 2160.0 / maxEdge;
+      }
+      final ovW = (rawW * scaleDown).round().clamp(1, 2160);
+      final ovH = (rawH * scaleDown).round().clamp(1, 2160);
+
+      final minOv = math.min(ovW, ovH).toDouble();
+      final frameScale =
+          (minOv / FulookWatermarkFormatter.referenceShortEdge)
+              .clamp(0.42, 6.0)
+              .toDouble();
+      final margin = (minOv * FulookWatermarkFormatter.marginFraction)
+          .clamp(12.0, minOv * 0.22)
+          .toDouble();
+
+      // Render tight, explicitly cleared, Vulkan-verified RGBA layers instead of a
+      // full-screen 1080x1440 PNG. This avoids Impeller Vulkan stale/blank texture
+      // readback (#196627), cuts VRAM/RAM by ~15x, and skips PNG encode/decode.
+      if (settings.showWatermark) {
+        _PreparedWatermark? prepared;
+        ui.Picture? wmPicture;
+        try {
+          final availW = math.max(1.0, ovW - margin * 2);
+          final maxTextW = settings.isAttachedMistyMiniMap
+              ? availW
+              : math
+                  .min(availW, minOv * FulookWatermarkFormatter.maxWidthFraction)
+                  .toDouble();
+          prepared = await _prepareWatermark(
+            settings: settings,
+            scale: frameScale,
+            maxTextWidth: maxTextW,
+            position: position,
+            address: address,
+            compassHeading: compassHeading,
+            timestamp: timestamp,
+            gnss: gnss,
+            env: env,
+            shortHash: shortHash,
+          );
+          if (!prepared.isEmpty) {
+            final double startX;
+            final double startY;
+            switch (settings.watermarkPosition) {
+              case WatermarkPosition.topLeft:
+                startX = margin;
+                startY = margin;
+                break;
+              case WatermarkPosition.topRight:
+                startX = ovW - margin - prepared.totalWidth;
+                startY = margin;
+                break;
+              case WatermarkPosition.bottomRight:
+                startX = ovW - margin - prepared.totalWidth;
+                startY = ovH - margin - prepared.totalHeight;
+                break;
+              case WatermarkPosition.bottomLeft:
+                startX = margin;
+                startY = ovH - margin - prepared.totalHeight;
+                break;
+            }
+            final clampedX =
+                startX.clamp(0.0, math.max(0.0, ovW - prepared.totalWidth));
+            final clampedY =
+                startY.clamp(0.0, math.max(0.0, ovH - prepared.totalHeight));
+            final pad = math
+                .max(
+                  prepared.shadowPad,
+                  settings.hasMiniMapEnabled ? 12.0 * frameScale : 6.0,
+                )
+                .ceilToDouble();
+            final wmImgW =
+                (prepared.totalWidth + pad * 2).ceil().clamp(2, 2160);
+            final wmImgH =
+                (prepared.totalHeight + pad * 2).ceil().clamp(2, 2160);
+
+            final wmRec = ui.PictureRecorder();
+            final wmCanvas = Canvas(wmRec);
+            wmCanvas.drawRect(
+              Rect.fromLTWH(0, 0, wmImgW.toDouble(), wmImgH.toDouble()),
+              Paint()..blendMode = BlendMode.clear,
+            );
+            prepared.paint(wmCanvas, Offset(pad, pad));
+            wmPicture = wmRec.endRecording();
+
+            final wmRgba = await rasterizePictureVerified(
+              wmPicture,
+              width: wmImgW,
+              height: wmImgH,
+              format: ui.ImageByteFormat.rawRgba,
+              isTransparentOverlay: true,
+            );
+            if (wmRgba == null) {
+              return null;
+            }
+            overlayLayers.add({
+              'rgba': wmRgba,
+              'width': wmImgW,
+              'height': wmImgH,
+              'left': (clampedX - pad) / ovW,
+              'top': (clampedY - pad) / ovH,
+              'right': (clampedX + prepared.totalWidth + pad) / ovW,
+              'bottom': (clampedY + prepared.totalHeight + pad) / ovH,
+            });
+          }
+        } finally {
+          prepared?.dispose();
+          wmPicture?.dispose();
+        }
+
+        // Independent-corner standalone Mini-Map (`circle`/`roundedSquare`/`square`)
+        // when positioned in a different corner from the watermark text block.
+        final mapCoords = settings.effectiveMiniMapCoords(
+          gpsLat: position?.latitude,
+          gpsLng: position?.longitude,
+        );
+        if (settings.isStandaloneMiniMap &&
+            settings.effectiveMiniMapPosition != settings.watermarkPosition &&
+            mapCoords != null) {
+          _LoadedMiniMapTiles? mapTiles;
+          ui.Picture? mapPicture;
+          try {
+            mapTiles = await _loadMiniMapTiles(
+              mapCoords.latitude,
+              mapCoords.longitude,
+              cacheOnly: settings.offlineMode && !settings.hasCustomMapPin,
+            );
+            final mapSize = FulookWatermarkFormatter.computeStandaloneMiniMapSize(
+              frameScale: frameScale,
+              shortEdge: minOv,
+              sizePercent: settings.miniMapSizePercent,
+            );
+            final mapPad = math.max(12.0, 12.0 * frameScale).ceilToDouble();
+            final mapImgW = (mapSize + mapPad * 2).ceil().clamp(2, 1024);
+            final mapImgH = (mapSize + mapPad * 2).ceil().clamp(2, 1024);
+            final mapRec = ui.PictureRecorder();
+            final mapCanvas = Canvas(mapRec);
+            mapCanvas.drawRect(
+              Rect.fromLTWH(0, 0, mapImgW.toDouble(), mapImgH.toDouble()),
+              Paint()..blendMode = BlendMode.clear,
+            );
+            _paintStandaloneMiniMap(
+              mapCanvas,
+              Rect.fromLTWH(mapPad, mapPad, mapSize, mapSize),
+              shape: settings.miniMapShape,
+              s: frameScale,
+              opacity: settings.miniMapOpacity,
+              tiles: mapTiles,
+            );
+            mapPicture = mapRec.endRecording();
+            final mapRgba = await rasterizePictureVerified(
+              mapPicture,
+              width: mapImgW,
+              height: mapImgH,
+              format: ui.ImageByteFormat.rawRgba,
+              isTransparentOverlay: true,
+            );
+            if (mapRgba != null) {
+              final double mx;
+              final double my;
+              switch (settings.effectiveMiniMapPosition) {
+                case WatermarkPosition.topLeft:
+                  mx = margin;
+                  my = margin;
+                  break;
+                case WatermarkPosition.topRight:
+                  mx = ovW - margin - mapSize;
+                  my = margin;
+                  break;
+                case WatermarkPosition.bottomRight:
+                  mx = ovW - margin - mapSize;
+                  my = ovH - margin - mapSize;
+                  break;
+                case WatermarkPosition.bottomLeft:
+                  mx = margin;
+                  my = ovH - margin - mapSize;
+                  break;
+              }
+              final cmx = mx.clamp(0.0, math.max(0.0, ovW - mapSize));
+              final cmy = my.clamp(0.0, math.max(0.0, ovH - mapSize));
+              overlayLayers.add({
+                'rgba': mapRgba,
+                'width': mapImgW,
+                'height': mapImgH,
+                'left': (cmx - mapPad) / ovW,
+                'top': (cmy - mapPad) / ovH,
+                'right': (cmx + mapSize + mapPad) / ovW,
+                'bottom': (cmy + mapSize + mapPad) / ovH,
+              });
+            }
+          } finally {
+            mapTiles?.dispose();
+            mapPicture?.dispose();
+          }
+        }
+      }
+
+      if (hasCompassBurn) {
+        final compBounds = _measureCompassHudRect(
+          outW: ovW,
+          outH: ovH,
+          s: frameScale,
+          headingDeg: compassHeading,
+          settings: settings,
+        );
+        final compPad = math.max(8.0, 6.0 * frameScale).ceilToDouble();
+        final compImgW =
+            (compBounds.width + compPad * 2).ceil().clamp(2, 1024);
+        final compImgH =
+            (compBounds.height + compPad * 2).ceil().clamp(2, 512);
+        ui.Picture? compPicture;
+        try {
+          final compRec = ui.PictureRecorder();
+          final compCanvas = Canvas(compRec);
+          compCanvas.drawRect(
+            Rect.fromLTWH(0, 0, compImgW.toDouble(), compImgH.toDouble()),
+            Paint()..blendMode = BlendMode.clear,
+          );
+          _paintCompassHudOnCanvas(
+            compCanvas,
+            outW: ovW,
+            outH: ovH,
+            margin: margin,
+            s: frameScale,
+            headingDeg: compassHeading,
+            settings: settings,
+            originOverride: Offset(compPad, compPad),
+          );
+          compPicture = compRec.endRecording();
+          final compRgba = await rasterizePictureVerified(
+            compPicture,
+            width: compImgW,
+            height: compImgH,
+            format: ui.ImageByteFormat.rawRgba,
+            isTransparentOverlay: true,
+          );
+          if (compRgba != null) {
+            overlayLayers.add({
+              'rgba': compRgba,
+              'width': compImgW,
+              'height': compImgH,
+              'left': (compBounds.left - compPad) / ovW,
+              'top': (compBounds.top - compPad) / ovH,
+              'right': (compBounds.right + compPad) / ovW,
+              'bottom': (compBounds.bottom + compPad) / ovH,
+            });
+          }
+        } finally {
+          compPicture?.dispose();
+        }
+      }
+    }
+
+    final filterMatrix = settings.colorFilter.colorMatrix;
+    return _imageEncodeChannel.invokeMethod<Uint8List>(
+      'compositePhotoWithOverlay',
+      {
+        'photoBytes': imageBytes,
+        'overlayLayers': overlayLayers,
+        'quarterTurns': appliedExtraTurns,
+        'mirror': mirrorPhoto,
+        'targetRatio': targetRatio,
+        'colorMatrix': filterMatrix,
+        'quality': _jpegQuality,
+      },
+    );
+  }
+
+  /// Creates a side-by-side Before / After comparison JPEG from two photos.
+  Future<Uint8List?> createBeforeAfterComparisonBytes({
+    required Uint8List beforeBytes,
+    required Uint8List afterBytes,
+  }) async {
+    ui.Image? beforeImg;
+    ui.Image? afterImg;
+    try {
+      final beforeCodec = await ui.instantiateImageCodec(
+        beforeBytes,
+        targetHeight: 1600,
+      );
+      final beforeFrame = await beforeCodec.getNextFrame();
+      beforeCodec.dispose();
+      beforeImg = beforeFrame.image;
+
+      final afterCodec = await ui.instantiateImageCodec(
+        afterBytes,
+        targetHeight: 1600,
+      );
+      final afterFrame = await afterCodec.getNextFrame();
+      afterCodec.dispose();
+      afterImg = afterFrame.image;
+
+      final bool bothLandscape =
+          beforeImg.width > beforeImg.height &&
+          afterImg.width > afterImg.height;
+      const int dividerThickness = 6;
+      final int outW;
+      final int outH;
+
+      final recorder = ui.PictureRecorder();
+      final imgPaint = Paint()..filterQuality = FilterQuality.high;
+      final Canvas canvas;
+      final double badgeScaleRef;
+      final Offset afterBadgeOrigin;
+
+      if (bothLandscape) {
+        var targetW =
+            math.max(beforeImg.width, afterImg.width).clamp(480, 1920);
+        var topH =
+            (beforeImg.height * (targetW / math.max(1, beforeImg.width)))
+                .round()
+                .clamp(1, 2400);
+        var bottomH =
+            (afterImg.height * (targetW / math.max(1, afterImg.width)))
+                .round()
+                .clamp(1, 2400);
+        if (topH + dividerThickness + bottomH > 4096) {
+          final s = (4096 - dividerThickness) / (topH + bottomH);
+          targetW = (targetW * s).round().clamp(1, 1920);
+          topH = (topH * s).round().clamp(1, 2400);
+          bottomH = (bottomH * s).round().clamp(1, 2400);
+        }
+        outW = targetW;
+        outH = topH + dividerThickness + bottomH;
+        canvas = Canvas(
+          recorder,
+          Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+        );
+        canvas.drawRect(
+          Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+          Paint()..color = const Color(0xFF0B0F17),
+        );
+        canvas.drawImageRect(
+          beforeImg,
+          Rect.fromLTWH(
+            0,
+            0,
+            beforeImg.width.toDouble(),
+            beforeImg.height.toDouble(),
+          ),
+          Rect.fromLTWH(0, 0, outW.toDouble(), topH.toDouble()),
+          imgPaint,
+        );
+        final afterY = (topH + dividerThickness).toDouble();
+        canvas.drawImageRect(
+          afterImg,
+          Rect.fromLTWH(
+            0,
+            0,
+            afterImg.width.toDouble(),
+            afterImg.height.toDouble(),
+          ),
+          Rect.fromLTWH(0, afterY, outW.toDouble(), bottomH.toDouble()),
+          imgPaint,
+        );
+        badgeScaleRef = math.min(outW, math.max(topH, bottomH)).toDouble();
+        afterBadgeOrigin = Offset(0, afterY);
+      } else {
+        var targetH =
+            math.max(beforeImg.height, afterImg.height).clamp(480, 1600);
+        var leftW =
+            (beforeImg.width * (targetH / math.max(1, beforeImg.height)))
+                .round()
+                .clamp(1, 2400);
+        var rightW =
+            (afterImg.width * (targetH / math.max(1, afterImg.height)))
+                .round()
+                .clamp(1, 2400);
+        if (leftW + dividerThickness + rightW > 4096) {
+          final s = (4096 - dividerThickness) / (leftW + rightW);
+          targetH = (targetH * s).round().clamp(1, 1600);
+          leftW = (leftW * s).round().clamp(1, 2400);
+          rightW = (rightW * s).round().clamp(1, 2400);
+        }
+        outW = leftW + dividerThickness + rightW;
+        outH = targetH;
+        canvas = Canvas(
+          recorder,
+          Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+        );
+        canvas.drawRect(
+          Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+          Paint()..color = const Color(0xFF0B0F17),
+        );
+        canvas.drawImageRect(
+          beforeImg,
+          Rect.fromLTWH(
+            0,
+            0,
+            beforeImg.width.toDouble(),
+            beforeImg.height.toDouble(),
+          ),
+          Rect.fromLTWH(0, 0, leftW.toDouble(), outH.toDouble()),
+          imgPaint,
+        );
+        final afterX = (leftW + dividerThickness).toDouble();
+        canvas.drawImageRect(
+          afterImg,
+          Rect.fromLTWH(
+            0,
+            0,
+            afterImg.width.toDouble(),
+            afterImg.height.toDouble(),
+          ),
+          Rect.fromLTWH(afterX, 0, rightW.toDouble(), outH.toDouble()),
+          imgPaint,
+        );
+        badgeScaleRef = outH.toDouble();
+        afterBadgeOrigin = Offset(afterX, 0);
+      }
+
+      void drawSideBadge(String label, Offset origin) {
+        final s = (badgeScaleRef / 1200.0).clamp(0.75, 1.4);
+        final tp = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 22 * s,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.8,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final padH = 14 * s;
+        final padV = 7 * s;
+        final rect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            origin.dx + 18 * s,
+            origin.dy + 18 * s,
+            tp.width + padH * 2,
+            tp.height + padV * 2,
+          ),
+          Radius.circular(999 * s),
+        );
+        canvas.drawRRect(
+          rect,
+          Paint()..color = const Color(0xAA0B0F17),
+        );
+        tp.paint(
+          canvas,
+          Offset(origin.dx + 18 * s + padH, origin.dy + 18 * s + padV),
+        );
+        tp.dispose();
+      }
+
+      drawSideBadge(AppStrings.t('TRƯỚC', 'BEFORE'), Offset.zero);
+      drawSideBadge(AppStrings.t('SAU', 'AFTER'), afterBadgeOrigin);
+
+      final picture = recorder.endRecording();
+      final Uint8List? rgba;
+      try {
+        rgba = await rasterizePictureVerified(
+          picture,
+          width: outW,
+          height: outH,
+          format: ui.ImageByteFormat.rawRgba,
+          isTransparentOverlay: false,
+        );
+      } finally {
+        picture.dispose();
+      }
+      if (rgba == null) return null;
+      return await _encodeRgbaToJpegBytes(
+        rgba,
+        width: outW,
+        height: outH,
+        fallbackBytes: afterBytes,
+      );
+    } catch (e) {
+      debugPrint('WatermarkService createBeforeAfterComparisonBytes error: $e');
+      return null;
+    } finally {
+      beforeImg?.dispose();
+      afterImg?.dispose();
+    }
+  }
+
+  Future<({Uint8List? bytes, File? outputFile})> _encodeRgbaViaChannelOrIsolate(
     Uint8List rgbaBytes, {
     required int width,
     required int height,
-    required Uint8List fallbackBytes,
+    String? outputPath,
   }) async {
-    // Native Android C++/Bitmap hardware JPEG encoder (~25-50ms)
-    if (!kIsWeb && Platform.isAndroid) {
+    if (Platform.isAndroid) {
       try {
-        final encoded = await _imageEncodeChannel.invokeMethod<Uint8List>(
-          'encodeRgbaToJpeg',
-          {
-            'rgbaBytes': rgbaBytes,
-            'width': width,
-            'height': height,
-            'quality': _jpegQuality,
-          },
-        );
-        if (encoded != null && encoded.isNotEmpty) {
-          return encoded;
+        final args = <String, dynamic>{
+          'rgbaBytes': rgbaBytes,
+          'width': width,
+          'height': height,
+          'quality': _jpegQuality,
+          'outputPath': ?outputPath,
+        };
+        if (outputPath != null) {
+          final encodedPath = await _imageEncodeChannel.invokeMethod<String>(
+            'encodeRgbaToJpeg',
+            args,
+          );
+          if (encodedPath != null &&
+              encodedPath.isNotEmpty &&
+              await File(encodedPath).exists()) {
+            return (bytes: null, outputFile: File(encodedPath));
+          }
+        } else {
+          final encoded = await _imageEncodeChannel.invokeMethod<Uint8List>(
+            'encodeRgbaToJpeg',
+            args,
+          );
+          if (encoded != null && encoded.isNotEmpty) {
+            return (bytes: encoded, outputFile: null);
+          }
         }
       } catch (e) {
         debugPrint('WatermarkService native JPEG encode fallback: $e');
@@ -445,7 +1436,7 @@ class WatermarkService {
     }
 
     try {
-      return await compute(
+      final jpegBytes = await compute(
         _encodeJpegFromRgba,
         _JpegEncodeRequest(
           rgbaBytes: rgbaBytes,
@@ -454,11 +1445,25 @@ class WatermarkService {
           quality: _jpegQuality,
         ),
       );
+      return (bytes: jpegBytes, outputFile: null);
     } catch (e) {
       debugPrint('WatermarkService JPEG encode error: $e');
+      return (bytes: null, outputFile: null);
     }
+  }
 
-    return fallbackBytes;
+  Future<Uint8List> _encodeRgbaToJpegBytes(
+    Uint8List rgbaBytes, {
+    required int width,
+    required int height,
+    required Uint8List fallbackBytes,
+  }) async {
+    final encoded = await _encodeRgbaViaChannelOrIsolate(
+      rgbaBytes,
+      width: width,
+      height: height,
+    );
+    return encoded.bytes ?? fallbackBytes;
   }
 
   /// Append a crisp, non-overlapping Scan Footer Strip strictly BELOW [scanBytes]
@@ -484,8 +1489,8 @@ class WatermarkService {
 
     ui.Codec? codec;
     ui.Image? docImage;
+    ui.Image? logoImage;
     ui.Picture? picture;
-    ui.Image? outImage;
     final painters = <TextPainter>[];
     Uint8List? rgbaBytes;
     int outW = 0;
@@ -495,11 +1500,15 @@ class WatermarkService {
       codec = await ui.instantiateImageCodec(scanBytes);
       final frame = await codec.getNextFrame();
       docImage = frame.image;
-      final docW = docImage.width;
-      final docH = docImage.height;
-      if (docW <= 0 || docH <= 0) return scanBytes;
+      final rawDocW = docImage.width;
+      final rawDocH = docImage.height;
+      if (rawDocW <= 0 || rawDocH <= 0) return scanBytes;
+      final maxRawDoc = math.max(rawDocW, rawDocH);
+      final docDownscale = maxRawDoc > 3600 ? (3600.0 / maxRawDoc) : 1.0;
+      final docW = math.max(1, (rawDocW * docDownscale).round());
+      final docH = math.max(1, (rawDocH * docDownscale).round());
 
-      final logoImage = settings.showAppName ? await _getLogoImage(settings) : null;
+      logoImage = settings.showAppName ? await _getLogoImage(settings) : null;
 
       final s = (docW / 1080.0).clamp(0.45, 2.5);
       final padX = 22.0 * s;
@@ -509,9 +1518,17 @@ class WatermarkService {
       final showHashBadge =
           cleanHash.isNotEmpty && (settings.showHash || forceFooter);
 
-      // Build right-side seal / SHA-256 verification pill
-      final String badgeLabel =
-          showHashBadge ? 'SHA-256 $cleanHash' : 'VERIFIED SCAN';
+      // Build right-side seal / SHA-256 verification pill (never ellipsized)
+      final String badgeLabel;
+      if (!showHashBadge) {
+        badgeLabel = 'VERIFIED SCAN';
+      } else if (cleanHash.startsWith('SHA:') ||
+          cleanHash.startsWith('SHA256:') ||
+          cleanHash.startsWith('SHA-256')) {
+        badgeLabel = cleanHash;
+      } else {
+        badgeLabel = 'SHA:$cleanHash';
+      }
       final badgeTp = TextPainter(
         text: TextSpan(
           text: badgeLabel,
@@ -525,64 +1542,57 @@ class WatermarkService {
         ),
         textDirection: ui.TextDirection.ltr,
         maxLines: 1,
-        ellipsis: '…',
-      )..layout(maxWidth: math.max(80.0 * s, docW * 0.34));
+      )..layout(maxWidth: double.infinity);
       painters.add(badgeTp);
 
       final sealIconSize = 14.0 * s;
       final sealGap = 6.0 * s;
       final badgePadX = 11.0 * s;
       final badgePadY = 7.0 * s;
+      final maxBadgeTextW = math.max(
+        80.0 * s,
+        docW * 0.42 - sealIconSize - sealGap - badgePadX * 2,
+      );
+      final badgeScale =
+          badgeTp.width > maxBadgeTextW ? (maxBadgeTextW / badgeTp.width) : 1.0;
+      final badgeTextW = badgeTp.width * badgeScale;
+      final badgeTextH = badgeTp.height * badgeScale;
       final rightBadgeW =
-          badgeTp.width + sealIconSize + sealGap + badgePadX * 2;
+          badgeTextW + sealIconSize + sealGap + badgePadX * 2;
       final rightBadgeH =
-          math.max(sealIconSize, badgeTp.height) + badgePadY * 2;
+          math.max(sealIconSize, badgeTextH) + badgePadY * 2;
 
       final leftMaxW = math.max(
         90.0 * s,
         docW - padX * 2 - rightBadgeW - 16.0 * s,
       );
 
-      // Left header: mini icon + "FULOOK SCAN" badge + timestamp
-      final headerParts = <String>[
-        'FULOOK SCAN',
-        if (settings.showDateTime || forceFooter)
-          '${FulookWatermarkFormatter.formatTime(timestamp, settings)} • ${FulookWatermarkFormatter.formatShortDate(timestamp)}',
-      ];
-      final iconBox = 16.0 * s;
-      final iconGap = 7.0 * s;
+      // Left header: crisp logo + timestamp (no brand text next to logo)
+      final showLogo = settings.showAppName;
+      final iconBox = showLogo ? 28.0 * s : 0.0;
+      final iconGap = showLogo ? 10.0 * s : 0.0;
+      final leftTextMaxW = math.max(60.0 * s, leftMaxW - iconBox - iconGap);
 
-      final headerTp = TextPainter(
-        text: TextSpan(
-          children: [
-            TextSpan(
-              text: headerParts.first,
-              style: TextStyle(
-                color: const Color(0xFF0F172A),
-                fontSize: 15.0 * s,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.7 * s,
-              ),
-            ),
-            if (headerParts.length > 1)
-              TextSpan(
-                text: '   ${headerParts[1]}',
+      final String? timestampLabel = (settings.showDateTime || forceFooter)
+          ? '${FulookWatermarkFormatter.formatTime(timestamp, settings)} • ${FulookWatermarkFormatter.formatShortDate(timestamp)}'
+          : null;
+      final TextPainter? headerTp = timestampLabel != null
+          ? (TextPainter(
+              text: TextSpan(
+                text: timestampLabel,
                 style: TextStyle(
-                  color: const Color(0xFF334155),
-                  fontSize: 14.0 * s,
-                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF0F172A),
+                  fontSize: 14.5 * s,
+                  fontWeight: FontWeight.w700,
                   fontFeatures: const [ui.FontFeature.tabularFigures()],
                 ),
               ),
-          ],
-        ),
-        textDirection: ui.TextDirection.ltr,
-        maxLines: 1,
-        ellipsis: '…',
-      )..layout(maxWidth: math.max(60.0 * s, leftMaxW - iconBox - iconGap));
-      painters.add(headerTp);
-
-      final headerRowH = math.max(iconBox, headerTp.height);
+              textDirection: ui.TextDirection.ltr,
+              maxLines: 1,
+              ellipsis: '…',
+            )..layout(maxWidth: leftTextMaxW))
+          : null;
+      if (headerTp != null) painters.add(headerTp);
 
       // Optional GPS coordinates / altitude / compass / address / project / inspector
       final telemetryParts = <String>[
@@ -596,10 +1606,10 @@ class WatermarkService {
             settings.coordinateFormat,
           ),
         if (settings.showAltitude &&
-            position != null &&
-            position.altitude.isFinite &&
-            position.altitude != 0.0)
-          LocationService.formatAltitudeFromNum(position.altitude),
+            LocationService.effectiveAltitude(position) != null)
+          LocationService.formatAltitudeFromNum(
+            LocationService.effectiveAltitude(position)!,
+          ),
         if (settings.showHeading &&
             compassHeading != null &&
             compassHeading.isFinite &&
@@ -650,12 +1660,14 @@ class WatermarkService {
           textDirection: ui.TextDirection.ltr,
           maxLines: 3,
           ellipsis: '…',
-        )..layout(maxWidth: leftMaxW);
+        )..layout(maxWidth: leftTextMaxW);
         painters.add(detailTp);
       }
 
-      final leftGap = detailTp != null ? 5.0 * s : 0.0;
-      final leftTotalH = headerRowH + leftGap + (detailTp?.height ?? 0.0);
+      final leftGap = (headerTp != null && detailTp != null) ? 4.0 * s : 0.0;
+      final leftTextH =
+          (headerTp?.height ?? 0.0) + leftGap + (detailTp?.height ?? 0.0);
+      final leftTotalH = math.max(iconBox, leftTextH);
       final footerH = math
           .max(62.0 * s, math.max(leftTotalH, rightBadgeH) + padY * 2)
           .ceil();
@@ -672,8 +1684,22 @@ class WatermarkService {
         Paint()..color = Colors.white,
       );
 
-      // Crisp scanned document above footer (100% untouched)
-      canvas.drawImage(docImage, Offset.zero, Paint());
+      // Crisp scanned document above footer
+      if (docW == docImage.width && docH == docImage.height) {
+        canvas.drawImage(docImage, Offset.zero, Paint());
+      } else {
+        canvas.drawImageRect(
+          docImage,
+          Rect.fromLTWH(
+            0,
+            0,
+            docImage.width.toDouble(),
+            docImage.height.toDouble(),
+          ),
+          Rect.fromLTWH(0, 0, docW.toDouble(), docH.toDouble()),
+          Paint()..filterQuality = FilterQuality.medium,
+        );
+      }
 
       // Scan Footer Strip below document
       final footerTop = docH.toDouble();
@@ -691,49 +1717,58 @@ class WatermarkService {
 
       // Left column content
       final leftTop = footerTop + (footerH - leftTotalH) / 2.0;
-      final iconRect = Rect.fromLTWH(
-        padX,
-        leftTop + (headerRowH - iconBox) / 2.0,
-        iconBox,
-        iconBox,
-      );
-      if (logoImage != null) {
-        canvas.drawImageRect(
-          logoImage,
-          Rect.fromLTWH(
-            0,
-            0,
-            logoImage.width.toDouble(),
-            logoImage.height.toDouble(),
-          ),
-          iconRect,
-          Paint()..filterQuality = FilterQuality.high,
+      if (showLogo) {
+        final iconRect = Rect.fromLTWH(
+          padX,
+          leftTop + (leftTotalH - iconBox) / 2.0,
+          iconBox,
+          iconBox,
         );
-      } else {
-        // Minimal geometric pin badge when logo asset is unavailable
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(iconRect, Radius.circular(4.0 * s)),
-          Paint()..color = const Color(0xFF059669),
-        );
-        canvas.drawCircle(
-          iconRect.center,
-          iconBox * 0.22,
-          Paint()..color = Colors.white,
-        );
+        if (logoImage != null) {
+          canvas.save();
+          canvas.clipRRect(
+            RRect.fromRectAndRadius(iconRect, Radius.circular(6.0 * s)),
+          );
+          canvas.drawImageRect(
+            logoImage,
+            Rect.fromLTWH(
+              0,
+              0,
+              logoImage.width.toDouble(),
+              logoImage.height.toDouble(),
+            ),
+            iconRect,
+            Paint()
+              ..filterQuality = FilterQuality.high
+              ..isAntiAlias = true,
+          );
+          canvas.restore();
+        } else {
+          // Minimal geometric pin badge when logo asset is unavailable
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(iconRect, Radius.circular(6.0 * s)),
+            Paint()..color = const Color(0xFF059669),
+          );
+          canvas.drawCircle(
+            iconRect.center,
+            iconBox * 0.22,
+            Paint()..color = Colors.white,
+          );
+        }
       }
 
-      headerTp.paint(
-        canvas,
-        Offset(
-          padX + iconBox + iconGap,
-          leftTop + (headerRowH - headerTp.height) / 2.0,
-        ),
-      );
-
+      final leftTextX = padX + iconBox + iconGap;
+      final leftTextTop = footerTop + (footerH - leftTextH) / 2.0;
+      if (headerTp != null) {
+        headerTp.paint(canvas, Offset(leftTextX, leftTextTop));
+      }
       if (detailTp != null) {
         detailTp.paint(
           canvas,
-          Offset(padX, leftTop + headerRowH + leftGap),
+          Offset(
+            leftTextX,
+            leftTextTop + (headerTp?.height ?? 0.0) + leftGap,
+          ),
         );
       }
 
@@ -788,13 +1823,17 @@ class WatermarkService {
           ..strokeJoin = StrokeJoin.round,
       );
 
-      badgeTp.paint(
-        canvas,
-        Offset(
-          badgeLeft + badgePadX + sealIconSize + sealGap,
-          badgeTop + (rightBadgeH - badgeTp.height) / 2.0,
-        ),
-      );
+      final badgeTextX = badgeLeft + badgePadX + sealIconSize + sealGap;
+      final badgeTextY = badgeTop + (rightBadgeH - badgeTextH) / 2.0;
+      if (badgeScale < 1.0) {
+        canvas.save();
+        canvas.translate(badgeTextX, badgeTextY);
+        canvas.scale(badgeScale);
+        badgeTp.paint(canvas, Offset.zero);
+        canvas.restore();
+      } else {
+        badgeTp.paint(canvas, Offset(badgeTextX, badgeTextY));
+      }
 
       // Subtle corner seal accent mark at bottom-right edge
       final sealCorner = Path()
@@ -808,17 +1847,22 @@ class WatermarkService {
       );
 
       picture = recorder.endRecording();
-      outImage = await picture.toImage(outW, outH);
-      final raw = await outImage.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (raw == null) return scanBytes;
-      rgbaBytes = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
+      final verifiedRgba = await rasterizePictureVerified(
+        picture,
+        width: outW,
+        height: outH,
+        format: ui.ImageByteFormat.rawRgba,
+        isTransparentOverlay: false,
+      );
+      if (verifiedRgba == null) return scanBytes;
+      rgbaBytes = verifiedRgba;
     } finally {
       for (final tp in painters) {
         tp.dispose();
       }
       codec?.dispose();
       docImage?.dispose();
-      outImage?.dispose();
+      logoImage?.dispose();
       picture?.dispose();
     }
 
@@ -840,14 +1884,15 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
-    int? photoNumber,
     bool mirrorPhoto = false,
+    int captureQuarterTurns = 0,
+    double? fullScreenPortraitRatio,
   }) async {
     ui.Codec? codec;
     ui.Image? photo;
     ui.Picture? picture;
-    ui.Image? stamped;
     _PreparedWatermark? prepared;
+    _LoadedMiniMapTiles? standaloneMapTiles;
 
     try {
       codec = await ui.instantiateImageCodec(imageBytes);
@@ -857,37 +1902,80 @@ class WatermarkService {
         return const _CanvasRenderResult(skippedNoOp: true);
       }
 
-      final isLandscape = photo.width > photo.height;
-      double? targetRatio = settings.aspectRatio.portraitRatio;
+      // If user held phone in landscape/upside-down while Activity was locked
+      // to portrait, rotate raw portrait frame into true physical orientation
+      // (e.g. outW > outH for landscape) so both image AND watermark are upright.
+      final int normTurns = ((captureQuarterTurns % 4) + 4) % 4;
+      final bool rawIsPortrait = photo.width < photo.height;
+      int appliedTurns = normTurns;
+      if (normTurns == 1 || normTurns == 3) {
+        appliedTurns = rawIsPortrait ? normTurns : 0;
+      } else if (normTurns == 2) {
+        final exifOrientation = _readJpegExifOrientation(imageBytes);
+        if (exifOrientation == 3 ||
+            exifOrientation == 4 ||
+            exifOrientation == 7 ||
+            exifOrientation == 8) {
+          appliedTurns = 0;
+        }
+      }
+      final bool swapDims = appliedTurns == 1 || appliedTurns == 3;
+
+      final double baseW =
+          swapDims ? photo.height.toDouble() : photo.width.toDouble();
+      final double baseH =
+          swapDims ? photo.width.toDouble() : photo.height.toDouble();
+      final isLandscape = baseW > baseH;
+      double? targetRatio =
+          _resolveTargetPortraitRatio(settings, fullScreenPortraitRatio);
       if (targetRatio != null && isLandscape) {
         targetRatio = 1.0 / targetRatio;
       }
 
-      double outputWidth = photo.width.toDouble();
-      double outputHeight = photo.height.toDouble();
-      Rect srcRect = Rect.fromLTWH(0, 0, outputWidth, outputHeight);
+      double outputWidth = baseW;
+      double outputHeight = baseH;
+      Rect srcRect =
+          Rect.fromLTWH(0, 0, photo.width.toDouble(), photo.height.toDouble());
       bool needsCrop = false;
 
       if (targetRatio != null) {
         final currentRatio = outputWidth / outputHeight;
         if (currentRatio > targetRatio + 0.01) {
           final cropWidth = outputHeight * targetRatio;
-          srcRect = Rect.fromLTWH(
-            (outputWidth - cropWidth) / 2.0,
-            0,
-            cropWidth,
-            outputHeight,
-          );
+          if (!swapDims) {
+            srcRect = Rect.fromLTWH(
+              (photo.width - cropWidth) / 2.0,
+              0,
+              cropWidth,
+              photo.height.toDouble(),
+            );
+          } else {
+            srcRect = Rect.fromLTWH(
+              0,
+              (photo.height - cropWidth) / 2.0,
+              photo.width.toDouble(),
+              cropWidth,
+            );
+          }
           outputWidth = cropWidth;
           needsCrop = true;
         } else if (currentRatio < targetRatio - 0.01) {
           final cropHeight = outputWidth / targetRatio;
-          srcRect = Rect.fromLTWH(
-            0,
-            (outputHeight - cropHeight) / 2.0,
-            outputWidth,
-            cropHeight,
-          );
+          if (!swapDims) {
+            srcRect = Rect.fromLTWH(
+              0,
+              (photo.height - cropHeight) / 2.0,
+              photo.width.toDouble(),
+              cropHeight,
+            );
+          } else {
+            srcRect = Rect.fromLTWH(
+              (photo.width - cropHeight) / 2.0,
+              0,
+              cropHeight,
+              photo.height.toDouble(),
+            );
+          }
           outputHeight = cropHeight;
           needsCrop = true;
         }
@@ -905,13 +1993,21 @@ class WatermarkService {
           !hasCompassBurn &&
           !needsCrop &&
           !mirrorPhoto &&
+          appliedTurns == 0 &&
           filterMatrix == null &&
           _isJpegBytes(imageBytes)) {
         return const _CanvasRenderResult(skippedNoOp: true);
       }
 
-      final outW = outputWidth.round().clamp(1, 16384);
-      final outH = outputHeight.round().clamp(1, 16384);
+      const maxTexDim = 4096.0;
+      final maxOut = math.max(outputWidth, outputHeight);
+      if (maxOut > maxTexDim) {
+        final s = maxTexDim / maxOut;
+        outputWidth *= s;
+        outputHeight *= s;
+      }
+      final outW = outputWidth.round().clamp(1, 4096);
+      final outH = outputHeight.round().clamp(1, 4096);
 
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
@@ -921,17 +2017,22 @@ class WatermarkService {
       if (filterMatrix != null) {
         photoPaint.colorFilter = ColorFilter.matrix(filterMatrix);
       }
+      canvas.save();
       if (mirrorPhoto) {
-        canvas.save();
         canvas.translate(outW.toDouble(), 0);
         canvas.scale(-1.0, 1.0);
+      }
+      if (appliedTurns != 0) {
+        canvas.translate(outW / 2.0, outH / 2.0);
+        canvas.rotate(-appliedTurns * (math.pi / 2.0));
+        final drawW = swapDims ? outH.toDouble() : outW.toDouble();
+        final drawH = swapDims ? outW.toDouble() : outH.toDouble();
         canvas.drawImageRect(
           photo,
           srcRect,
-          dstRect,
+          Rect.fromLTWH(-drawW / 2.0, -drawH / 2.0, drawW, drawH),
           photoPaint,
         );
-        canvas.restore();
       } else {
         canvas.drawImageRect(
           photo,
@@ -940,6 +2041,7 @@ class WatermarkService {
           photoPaint,
         );
       }
+      canvas.restore();
 
       if (settings.showWatermark || hasCompassBurn) {
         final minDim = math.min(outW.toDouble(), outH.toDouble());
@@ -953,12 +2055,14 @@ class WatermarkService {
 
         if (settings.showWatermark) {
           final availableTextWidth = math.max(1.0, outW - margin * 2);
-          final maxTextWidth = math
-              .min(
-                availableTextWidth,
-                minDim * FulookWatermarkFormatter.maxWidthFraction,
-              )
-              .toDouble();
+          final maxTextWidth = settings.isAttachedMistyMiniMap
+              ? availableTextWidth
+              : math
+                  .min(
+                    availableTextWidth,
+                    minDim * FulookWatermarkFormatter.maxWidthFraction,
+                  )
+                  .toDouble();
 
           prepared = await _prepareWatermark(
             settings: settings,
@@ -971,7 +2075,6 @@ class WatermarkService {
             gnss: gnss,
             env: env,
             shortHash: shortHash,
-            photoNumber: photoNumber,
           );
 
           if (!prepared.isEmpty) {
@@ -1004,12 +2107,64 @@ class WatermarkService {
               ),
             );
           }
+
+          final mapCoords = settings.effectiveMiniMapCoords(
+            gpsLat: position?.latitude,
+            gpsLng: position?.longitude,
+          );
+          if (settings.isStandaloneMiniMap &&
+              settings.effectiveMiniMapPosition != settings.watermarkPosition &&
+              mapCoords != null) {
+            standaloneMapTiles = await _loadMiniMapTiles(
+              mapCoords.latitude,
+              mapCoords.longitude,
+              cacheOnly: settings.offlineMode && !settings.hasCustomMapPin,
+            );
+            final mapSize = FulookWatermarkFormatter.computeStandaloneMiniMapSize(
+              frameScale: frameScale,
+              shortEdge: minDim,
+              sizePercent: settings.miniMapSizePercent,
+            );
+            final double mx;
+            final double my;
+            switch (settings.effectiveMiniMapPosition) {
+              case WatermarkPosition.topLeft:
+                mx = margin;
+                my = margin;
+                break;
+              case WatermarkPosition.topRight:
+                mx = outW - margin - mapSize;
+                my = margin;
+                break;
+              case WatermarkPosition.bottomRight:
+                mx = outW - margin - mapSize;
+                my = outH - margin - mapSize;
+                break;
+              case WatermarkPosition.bottomLeft:
+                mx = margin;
+                my = outH - margin - mapSize;
+                break;
+            }
+            final cmx =
+                mx.clamp(0.0, math.max(0.0, outW - mapSize)).toDouble();
+            final cmy =
+                my.clamp(0.0, math.max(0.0, outH - mapSize)).toDouble();
+            _paintStandaloneMiniMap(
+              canvas,
+              Rect.fromLTWH(cmx, cmy, mapSize, mapSize),
+              shape: settings.miniMapShape,
+              s: frameScale,
+              opacity: settings.miniMapOpacity,
+              tiles: standaloneMapTiles,
+            );
+          }
         }
 
         if (hasCompassBurn) {
           _paintCompassHudOnCanvas(
             canvas,
             outW: outW,
+            outH: outH,
             margin: margin,
             s: frameScale,
             headingDeg: compassHeading,
@@ -1019,27 +2174,16 @@ class WatermarkService {
       }
 
       picture = recorder.endRecording();
-      stamped = await picture.toImage(outW, outH);
-
-      final rawData = await stamped.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (rawData != null) {
+      final verifiedRgba = await rasterizePictureVerified(
+        picture,
+        width: outW,
+        height: outH,
+        format: ui.ImageByteFormat.rawRgba,
+        isTransparentOverlay: false,
+      );
+      if (verifiedRgba != null) {
         return _CanvasRenderResult(
-          rgbaBytes: rawData.buffer.asUint8List(
-            rawData.offsetInBytes,
-            rawData.lengthInBytes,
-          ),
-          width: outW,
-          height: outH,
-        );
-      }
-
-      final pngData = await stamped.toByteData(format: ui.ImageByteFormat.png);
-      if (pngData != null) {
-        return _CanvasRenderResult(
-          fallbackPngBytes: pngData.buffer.asUint8List(
-            pngData.offsetInBytes,
-            pngData.lengthInBytes,
-          ),
+          rgbaBytes: verifiedRgba,
           width: outW,
           height: outH,
         );
@@ -1050,10 +2194,282 @@ class WatermarkService {
       return const _CanvasRenderResult(skippedNoOp: true);
     } finally {
       prepared?.dispose();
-      stamped?.dispose();
+      standaloneMapTiles?.dispose();
       picture?.dispose();
       photo?.dispose();
       codec?.dispose();
+    }
+  }
+
+  static List<MapTileCoord> _neededMiniMapTiles(double lat, double lng) {
+    final c = MapTileCacheService.latLngToTile(lat, lng, kWatermarkMiniMapZoom);
+    final n = 1 << c.z;
+    final frac = MapTileCacheService.latLngToWorldFraction(lat, lng);
+    final fx = (frac.dx * n) - c.x;
+    final fy = (frac.dy * n) - c.y;
+    final dx = fx < 0.5 ? -1 : 1;
+    final dy = fy < 0.5 ? -1 : 1;
+    final xs = [c.x, ((c.x + dx) % n + n) % n];
+    final ys = [c.y, (c.y + dy).clamp(0, n - 1)];
+    final coords = <MapTileCoord>[];
+    for (final y in ys) {
+      for (final x in xs) {
+        final coord = MapTileCoord(c.z, x, y);
+        if (!coords.contains(coord)) coords.add(coord);
+      }
+    }
+    return coords;
+  }
+
+  Future<_LoadedMiniMapTiles?> _loadMiniMapTiles(
+    double lat,
+    double lng, {
+    required bool cacheOnly,
+  }) async {
+    final centerCoord =
+        MapTileCacheService.latLngToTile(lat, lng, kWatermarkMiniMapZoom);
+    final n = 1 << centerCoord.z;
+    final frac = MapTileCacheService.latLngToWorldFraction(lat, lng);
+    final worldTileX = frac.dx * n;
+    final worldTileY = frac.dy * n;
+    final needed = _neededMiniMapTiles(lat, lng);
+    final cache = MapTileCacheService.instance;
+
+    final rawTiles = <MapTileCoord, Uint8List>{};
+    final missing = <MapTileCoord>[];
+    for (final coord in needed) {
+      final mem = cache.peekMemoryTile(coord.z, coord.x, coord.y);
+      if (mem != null && mem.isNotEmpty) {
+        rawTiles[coord] = mem;
+      } else {
+        missing.add(coord);
+      }
+    }
+    if (missing.isNotEmpty) {
+      try {
+        final fetched = await Future.wait(
+          missing.map((coord) async {
+            final bytes = await cache
+                .getTileBytes(coord.z, coord.x, coord.y, cacheOnly: cacheOnly)
+                .timeout(const Duration(milliseconds: 550), onTimeout: () => null);
+            return (coord, bytes);
+          }),
+        );
+        for (final (coord, bytes) in fetched) {
+          if (bytes != null && bytes.isNotEmpty) {
+            rawTiles[coord] = bytes;
+          }
+        }
+      } catch (e) {
+        debugPrint('WatermarkService: mini-map tile fetch skipped: $e');
+      }
+    }
+    if (rawTiles.isEmpty) return null;
+
+    final decoded = <MapTileCoord, ui.Image>{};
+    try {
+      for (final entry in rawTiles.entries) {
+        final codec = await ui.instantiateImageCodec(entry.value);
+        try {
+          final frame = await codec.getNextFrame();
+          decoded[entry.key] = frame.image;
+        } finally {
+          codec.dispose();
+        }
+      }
+    } catch (e) {
+      debugPrint('WatermarkService: mini-map tile decode skipped: $e');
+    }
+    if (decoded.isEmpty) return null;
+    return _LoadedMiniMapTiles(
+      centerCoord: centerCoord,
+      worldTileX: worldTileX,
+      worldTileY: worldTileY,
+      tiles: decoded,
+    );
+  }
+
+  static void _paintRedLocationPin(
+    Canvas canvas,
+    Offset pinTip, {
+    required double pinH,
+    required double s,
+  }) {
+    final headR = pinH * 0.30;
+    final headCenter = Offset(pinTip.dx, pinTip.dy - pinH * 0.62);
+    final pinPath = Path()
+      ..moveTo(pinTip.dx, pinTip.dy)
+      ..quadraticBezierTo(
+        headCenter.dx - headR * 1.15,
+        headCenter.dy + headR * 0.85,
+        headCenter.dx - headR,
+        headCenter.dy,
+      )
+      ..arcToPoint(
+        Offset(headCenter.dx + headR, headCenter.dy),
+        radius: Radius.circular(headR),
+        largeArc: true,
+        clockwise: true,
+      )
+      ..quadraticBezierTo(
+        headCenter.dx + headR * 1.15,
+        headCenter.dy + headR * 0.85,
+        pinTip.dx,
+        pinTip.dy,
+      )
+      ..close();
+    canvas.drawPath(
+      pinPath,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.92)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1.8, 2.0 * s),
+    );
+    canvas.drawPath(
+      pinPath,
+      Paint()..color = const Color(0xFFEF4444),
+    );
+    canvas.drawCircle(
+      headCenter,
+      headR * 0.40,
+      Paint()..color = Colors.white,
+    );
+  }
+
+  static void _paintOfflineRadarGrid(
+    Canvas canvas,
+    Rect mapRect,
+    Offset centerPt,
+    double s,
+  ) {
+    canvas.drawRect(
+      mapRect,
+      Paint()..color = const Color(0xFF0F172A),
+    );
+    final minorGridPaint = Paint()
+      ..color = const Color(0xFF94A3B8).withValues(alpha: 0.24)
+      ..strokeWidth = math.max(0.7, 0.8 * s);
+    const gridDivs = 6;
+    for (int i = 1; i < gridDivs; i++) {
+      final t = i / gridDivs;
+      final gx = mapRect.left + mapRect.width * t;
+      final gy = mapRect.top + mapRect.height * t;
+      canvas.drawLine(
+        Offset(gx, mapRect.top),
+        Offset(gx, mapRect.bottom),
+        minorGridPaint,
+      );
+      canvas.drawLine(
+        Offset(mapRect.left, gy),
+        Offset(mapRect.right, gy),
+        minorGridPaint,
+      );
+    }
+    final crosshairPaint = Paint()
+      ..color = const Color(0xFF38BDF8).withValues(alpha: 0.42)
+      ..strokeWidth = math.max(0.9, 1.0 * s);
+    canvas.drawLine(
+      Offset(centerPt.dx, mapRect.top),
+      Offset(centerPt.dx, mapRect.bottom),
+      crosshairPaint,
+    );
+    canvas.drawLine(
+      Offset(mapRect.left, centerPt.dy),
+      Offset(mapRect.right, centerPt.dy),
+      crosshairPaint,
+    );
+    final ringPaint = Paint()
+      ..color = const Color(0xFF38BDF8).withValues(alpha: 0.30)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(0.85, 0.95 * s);
+    canvas.drawCircle(centerPt, mapRect.shortestSide * 0.18, ringPaint);
+    canvas.drawCircle(centerPt, mapRect.shortestSide * 0.35, ringPaint);
+  }
+
+  static void _paintStandaloneMiniMap(
+    Canvas canvas,
+    Rect mapRect, {
+    required MiniMapShape shape,
+    required double s,
+    required double opacity,
+    _LoadedMiniMapTiles? tiles,
+  }) {
+    final op = opacity.clamp(0.25, 1.0);
+    final isCircle = shape == MiniMapShape.circle;
+    final double cornerRadius = switch (shape) {
+      MiniMapShape.circle => mapRect.width / 2.0,
+      MiniMapShape.roundedSquare => mapRect.width * 0.18,
+      MiniMapShape.square => math.max(1.5, 2.0 * s),
+      MiniMapShape.mistyCorner => mapRect.width * 0.18,
+    };
+    final RRect shapeRRect =
+        RRect.fromRectAndRadius(mapRect, Radius.circular(cornerRadius));
+    final Path clipPath = isCircle
+        ? (Path()..addOval(mapRect))
+        : (Path()..addRRect(shapeRRect));
+
+    // Soft outer drop shadow matching FulookStandaloneMiniMapWidget
+    final shadowPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.36 * op)
+      ..maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, 4.5 * s);
+    canvas.save();
+    canvas.translate(0, 2.0 * s);
+    canvas.drawPath(clipPath, shadowPaint);
+    canvas.restore();
+
+    // Clipped map content with user opacity
+    canvas.save();
+    canvas.clipPath(clipPath);
+    final mapAlpha = (op * 255).round().clamp(1, 255);
+    canvas.saveLayer(
+      mapRect,
+      Paint()..color = Color.fromARGB(mapAlpha, 255, 255, 255),
+    );
+    final centerPt = mapRect.center;
+    if (tiles != null && tiles.isNotEmpty) {
+      final tilePx = mapRect.width * 1.35;
+      final imgPaint = Paint()
+        ..filterQuality = FilterQuality.high
+        ..isAntiAlias = true;
+      for (final entry in tiles.tiles.entries) {
+        final coord = entry.key;
+        final img = entry.value;
+        final left = centerPt.dx + (coord.x - tiles.worldTileX) * tilePx;
+        final top = centerPt.dy + (coord.y - tiles.worldTileY) * tilePx;
+        canvas.drawImageRect(
+          img,
+          Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+          Rect.fromLTWH(left, top, tilePx + 0.5, tilePx + 0.5),
+          imgPaint,
+        );
+      }
+    } else {
+      _paintOfflineRadarGrid(canvas, mapRect, centerPt, s);
+    }
+    canvas.restore(); // end opacity layer
+
+    // Crisp red pin centered directly on exact GPS coordinate
+    _paintRedLocationPin(
+      canvas,
+      centerPt,
+      pinH: math.max(15.0, mapRect.width * 0.24),
+      s: s,
+    );
+    canvas.restore(); // end clip
+
+    // Crisp translucent white frame border
+    final borderPaint = Paint()
+      ..color = Colors.white.withValues(alpha: (0.88 * op).clamp(0.45, 0.92))
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(1.2, 1.8 * s)
+      ..isAntiAlias = true;
+    if (isCircle) {
+      canvas.drawOval(mapRect.deflate(borderPaint.strokeWidth * 0.5), borderPaint);
+    } else {
+      canvas.drawRRect(
+        shapeRRect.deflate(borderPaint.strokeWidth * 0.5),
+        borderPaint,
+      );
     }
   }
 
@@ -1068,12 +2484,10 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
-    int? photoNumber,
   }) async {
     if (!settings.showWatermark) return const _PreparedWatermark.empty();
 
     final cleanHash = shortHash?.trim() ?? '';
-    final cleanBrand = settings.appName.trim().toUpperCase();
     final cleanProject = settings.projectName.trim();
     final cleanInspector = settings.inspectorName.trim();
     final cleanAddress = FulookWatermarkFormatter.resolveDisplayAddress(
@@ -1084,9 +2498,7 @@ class WatermarkService {
     ).text;
     final cleanNote = settings.customNote.trim();
 
-    final hasCustomLogo = settings.customLogoBase64.trim().isNotEmpty;
-    final showBrand =
-        settings.showAppName && (cleanBrand.isNotEmpty || hasCustomLogo);
+    final showBrand = settings.showAppName;
     final showProject = settings.showProject && cleanProject.isNotEmpty;
     final showInspector = settings.showInspector && cleanInspector.isNotEmpty;
     final showAddress = settings.showAddress && cleanAddress.isNotEmpty;
@@ -1099,7 +2511,6 @@ class WatermarkService {
       compassHeading: compassHeading,
       gnss: gnss,
       env: env,
-      photoNumber: photoNumber,
       isCapture: true,
     );
 
@@ -1115,7 +2526,9 @@ class WatermarkService {
     if (!hasContent) return const _PreparedWatermark.empty();
 
     final logoImage = showBrand ? await _getLogoImage(settings) : null;
-    final now = timestamp ?? DateTime.now();
+    _LoadedMiniMapTiles? miniMapTiles;
+    try {
+      final now = timestamp ?? DateTime.now();
     final rawFontScale = settings.fontScalePercent;
     final clusterScale =
         (rawFontScale.isFinite ? rawFontScale : 100.0).clamp(60.0, 180.0) /
@@ -1160,12 +2573,32 @@ class WatermarkService {
       return tp;
     }
 
-    final miniMapSize = styleIndex == 4
-        ? math.min(64.0 * s, math.max(24.0, innerMaxW * 0.38))
+    final mapCoords = settings.effectiveMiniMapCoords(
+      gpsLat: position?.latitude,
+      gpsLng: position?.longitude,
+    );
+    final hasAttachedMistyMap =
+        settings.isAttachedMistyMiniMap && mapCoords != null;
+    final hasSameCornerStandaloneMap = settings.isStandaloneMiniMap &&
+        settings.effectiveMiniMapPosition == settings.watermarkPosition &&
+        mapCoords != null;
+    if (mapCoords != null &&
+        (hasAttachedMistyMap || hasSameCornerStandaloneMap)) {
+      miniMapTiles = await _loadMiniMapTiles(
+        mapCoords.latitude,
+        mapCoords.longitude,
+        cacheOnly: settings.offlineMode && !settings.hasCustomMapPin,
+      );
+    }
+
+    final miniMapScale =
+        settings.miniMapSizePercent.clamp(60.0, 150.0) / 100.0;
+    final miniMapSize = hasAttachedMistyMap
+        ? (math.min(196.0 * s, math.max(88.0, innerMaxW * 0.52)) * miniMapScale)
+            .clamp(64.0, innerMaxW * 0.68)
         : 0.0;
-    final miniMapGap = styleIndex == 4 ? 10.0 * s : 0.0;
-    final textColumnMaxW = styleIndex == 4
-        ? math.max(40.0, innerMaxW - miniMapSize - miniMapGap)
+    final textColumnMaxW = hasAttachedMistyMap
+        ? math.max(40.0, innerMaxW - miniMapSize * 0.58)
         : innerMaxW;
 
     final colBlocks = <({
@@ -1199,93 +2632,52 @@ class WatermarkService {
       ));
     }
 
-    // 1. Top badge row (Brand logo & name only; project renders below inspector without background)
-    if (showBrand) {
+    // 1. Top logo badge only (no brand text next to logo)
+    if (showBrand && logoImage != null) {
       final rawLogoPercent = settings.logoSizePercent;
       final logoScale =
           (rawLogoPercent.isFinite ? rawLogoPercent : 100.0).clamp(40.0, 300.0) /
               100.0;
-      final rawIconSize = 18.0 * s * logoScale;
-      final iconGap = cleanBrand.isNotEmpty ? 6.0 * s : 0.0;
-      final maxIconSize = cleanBrand.isNotEmpty
-          ? math.max(12.0 * s, textColumnMaxW - iconGap - 24.0 * fs)
-          : textColumnMaxW;
-      final iconSize = math.min(rawIconSize, maxIconSize);
-
-      final brandTp = cleanBrand.isNotEmpty
-          ? makePainter(
-              TextSpan(
-                text: cleanBrand,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 11.0 * fs,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.0 * fs,
-                  height: 1.1,
-                  shadows: shadows,
-                ),
-              ),
-              maxW: math.max(
-                1.0,
-                textColumnMaxW - (logoImage != null ? iconSize + iconGap : 0.0),
-              ),
-              maxLines: 1,
-              ellipsis: '…',
-            )
-          : null;
-
-      final brandW = (logoImage != null ? iconSize + iconGap : 0.0) +
-          (brandTp?.width ?? 0.0);
-      final brandH = logoImage != null
-          ? math.max(iconSize, brandTp?.height ?? 0.0)
-          : (brandTp?.height ?? 0.0);
+      final baseIconSize = hasAttachedMistyMap
+          ? 40.0
+          : (styleIndex == 1 ? 30.0 : (styleIndex == 0 ? 52.0 : 36.0));
+      final rawIconSize = baseIconSize * s * logoScale;
+      final iconSize = math.min(rawIconSize, textColumnMaxW);
 
       colBlocks.add((
-        height: brandH,
-        width: brandW,
+        height: iconSize,
+        width: iconSize,
         bottomGap: 4.0 * s,
         paint: (Canvas canvas, double x, double y, double colW) {
-          final bx = isRightAligned ? (x + colW - brandW) : x;
-          if (logoImage != null) {
-            final imgW = logoImage.width.toDouble();
-            final imgH = logoImage.height.toDouble();
-            final fitScale = math.min(iconSize / imgW, iconSize / imgH);
-            final drawW = imgW * fitScale;
-            final drawH = imgH * fitScale;
-            final boxRect = Rect.fromLTWH(
-              bx,
-              y + (brandH - iconSize) / 2.0,
-              iconSize,
-              iconSize,
-            );
-            final dst = Rect.fromLTWH(
-              bx + (iconSize - drawW) / 2.0,
-              y + (brandH - drawH) / 2.0,
-              drawW,
-              drawH,
-            );
-            canvas.save();
-            canvas.clipRRect(
-              RRect.fromRectAndRadius(boxRect, Radius.circular(4.0 * s)),
-            );
-            canvas.drawImageRect(
-              logoImage,
-              Rect.fromLTWH(0, 0, imgW, imgH),
-              dst,
-              Paint()
-                ..filterQuality = FilterQuality.high
-                ..isAntiAlias = true,
-            );
-            canvas.restore();
-            if (brandTp != null) {
-              brandTp.paint(
-                canvas,
-                Offset(bx + iconSize + iconGap, y + (brandH - brandTp.height) / 2.0),
-              );
-            }
-          } else if (brandTp != null) {
-            brandTp.paint(canvas, Offset(bx, y + (brandH - brandTp.height) / 2.0));
-          }
+          final bx = isRightAligned ? (x + colW - iconSize) : x;
+          final imgW = logoImage.width.toDouble();
+          final imgH = logoImage.height.toDouble();
+          final fitScale = math.min(iconSize / imgW, iconSize / imgH);
+          final drawW = imgW * fitScale;
+          final drawH = imgH * fitScale;
+          final boxRect = Rect.fromLTWH(bx, y, iconSize, iconSize);
+          final dst = Rect.fromLTWH(
+            bx + (iconSize - drawW) / 2.0,
+            y + (iconSize - drawH) / 2.0,
+            drawW,
+            drawH,
+          );
+          canvas.save();
+          canvas.clipRRect(
+            RRect.fromRectAndRadius(
+              boxRect,
+              Radius.circular((iconSize * 0.20).clamp(3.0 * s, 28.0 * s)),
+            ),
+          );
+          canvas.drawImageRect(
+            logoImage,
+            Rect.fromLTWH(0, 0, imgW, imgH),
+            dst,
+            Paint()
+              ..filterQuality = FilterQuality.high
+              ..isAntiAlias = true,
+          );
+          canvas.restore();
         },
       ));
     }
@@ -1293,9 +2685,8 @@ class WatermarkService {
     // 2. Date & Time block
     final timeStr = FulookWatermarkFormatter.formatTime(now, settings);
     if (settings.showDateTime) {
-      if (styleIndex == 0 || styleIndex == 2 || styleIndex == 3) {
-        final clockSize =
-            (styleIndex == 0 ? 38.0 : (styleIndex == 3 ? 32.0 : 26.0)) * fs;
+      if (styleIndex == 0 || styleIndex == 2) {
+        final clockSize = (styleIndex == 0 ? 38.0 : 24.0) * fs;
         final clockTp = makePainter(
           TextSpan(
             text: timeStr,
@@ -1440,6 +2831,36 @@ class WatermarkService {
             canvas.restore();
           },
         ));
+      } else if (styleIndex == 3) {
+        final shortDate = FulookWatermarkFormatter.formatShortDate(now);
+        final weekdayStr = FulookWatermarkFormatter.weekdayVi(now);
+        final metaParts = <String>[
+          shortDate,
+          if (settings.showWeekday) weekdayStr,
+          if (showInspector) cleanInspector,
+        ];
+        final tp = makePainter(
+          TextSpan(
+            text: '$timeStr  ·  ${metaParts.join(' · ')}',
+            style: TextStyle(
+              color: const Color(0xFFF8FAFC),
+              fontSize: 18.0 * fs,
+              fontWeight: FontWeight.w600,
+              height: 1.12,
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
+              shadows: shadows,
+            ),
+          ),
+          maxW: textColumnMaxW,
+        );
+        colBlocks.add((
+          height: tp.height,
+          width: tp.width,
+          bottomGap: 4.0 * s,
+          paint: (Canvas canvas, double x, double y, double colW) {
+            tp.paint(canvas, Offset(isRightAligned ? (x + colW - tp.width) : x, y));
+          },
+        ));
       } else {
         final shortDate = FulookWatermarkFormatter.formatShortDate(now);
         final dayShort = FulookWatermarkFormatter.weekdayVi(now, short: true);
@@ -1452,19 +2873,19 @@ class WatermarkService {
                 text: '$timeStr  ',
                 style: TextStyle(
                   color: Colors.white,
-                  fontSize: (styleIndex == 1 ? 30.0 : 26.0) * fs,
-                  fontWeight: FontWeight.w700,
+                  fontSize: (styleIndex == 1 ? 17.0 : 26.0) * fs,
+                  fontWeight: FontWeight.w800,
                   height: 1.05,
                   fontFeatures: const [ui.FontFeature.tabularFigures()],
                   shadows: shadows,
                 ),
               ),
               TextSpan(
-                text: dateMeta,
+                text: '•  $dateMeta',
                 style: TextStyle(
-                  color: Colors.white,
-                  fontSize: (styleIndex == 1 ? 12.0 : 11.2) * fs,
-                  fontWeight: FontWeight.w700,
+                  color: Colors.white.withValues(alpha: 0.92),
+                  fontSize: 11.2 * fs,
+                  fontWeight: FontWeight.w600,
                   shadows: shadows,
                 ),
               ),
@@ -1546,16 +2967,20 @@ class WatermarkService {
     } else if (styleIndex == 1) {
       inspectorLabel = cleanInspector;
     } else if (styleIndex == 3) {
-      inspectorLabel =
-          settings.showDateTime ? null : 'Kiểm định: $cleanInspector';
+      inspectorLabel = settings.showDateTime
+          ? null
+          : AppStrings.t('Kiểm định: $cleanInspector', 'Inspector: $cleanInspector');
     } else {
-      inspectorLabel =
-          styleIndex == 2 ? 'NV: $cleanInspector' : 'Người chụp: $cleanInspector';
+      inspectorLabel = styleIndex == 2
+          ? AppStrings.t('NV: $cleanInspector', 'ID: $cleanInspector')
+          : AppStrings.t('Người chụp: $cleanInspector', 'By: $cleanInspector');
     }
 
     final String? projectLabel = !showProject
         ? null
-        : (styleIndex == 1 ? cleanProject : 'Dự án: $cleanProject');
+        : (styleIndex == 1
+            ? cleanProject
+            : AppStrings.t('Dự án: $cleanProject', 'Project: $cleanProject'));
 
     if (inspectorLabel != null) {
       addTextBlock(
@@ -1593,22 +3018,50 @@ class WatermarkService {
     }
 
     if (showHashRow) {
-      addTextBlock(
-        cleanHash,
-        TextStyle(
-          color: const Color(0xFFF8FAFC),
-          fontSize: 9.8 * fs,
-          fontWeight: FontWeight.w600,
-          fontFamily: 'monospace',
-          letterSpacing: 0.2 * fs,
-          shadows: shadows,
+      final hashTp = makePainter(
+        TextSpan(
+          text: cleanHash,
+          style: TextStyle(
+            color: const Color(0xFFF8FAFC),
+            fontSize: 8.8 * fs,
+            fontWeight: FontWeight.w600,
+            fontFamily: 'monospace',
+            letterSpacing: 0.1 * fs,
+            shadows: shadows,
+          ),
         ),
+        maxW: double.infinity,
         maxLines: 1,
-        ellipsis: '…',
       );
+      final hashScale = hashTp.width > textColumnMaxW
+          ? (textColumnMaxW / hashTp.width)
+          : 1.0;
+      final drawW = hashTp.width * hashScale;
+      final drawH = hashTp.height * hashScale;
+      colBlocks.add((
+        height: drawH,
+        width: drawW,
+        bottomGap: 2.5 * s,
+        paint: (Canvas canvas, double x, double y, double colW) {
+          final tx = isRightAligned ? (x + colW - drawW) : x;
+          if (hashScale < 1.0) {
+            canvas.save();
+            canvas.translate(tx, y);
+            canvas.scale(hashScale);
+            hashTp.paint(canvas, Offset.zero);
+            canvas.restore();
+          } else {
+            hashTp.paint(canvas, Offset(tx, y));
+          }
+        },
+      ));
     }
 
-    if (colBlocks.isEmpty) return const _PreparedWatermark.empty();
+    if (colBlocks.isEmpty) {
+      logoImage?.dispose();
+      miniMapTiles?.dispose();
+      return const _PreparedWatermark.empty();
+    }
 
     double colW = 0;
     double colH = 0;
@@ -1620,39 +3073,148 @@ class WatermarkService {
 
     double contentW = colW;
     double contentH = colH;
+    double totalW = colW + padX * 2;
+    double totalH = colH + padY * 2;
+    Rect? bgRectOverride;
 
-    if (styleIndex == 4) {
-      contentW = miniMapSize + miniMapGap + colW;
+    if (hasAttachedMistyMap) {
+      final loadedTiles = miniMapTiles;
+      contentW = innerMaxW;
       contentH = math.max(miniMapSize, colH);
+      totalW = contentW + padX * 2;
+      totalH = contentH + padY * 2;
       drawOps.add((Canvas canvas, Offset origin) {
-        final mapX = isRightAligned ? (origin.dx + colW + miniMapGap) : origin.dx;
-        final mapY = origin.dy + (contentH - miniMapSize) / 2.0;
+        final isTop = settings.watermarkPosition == WatermarkPosition.topLeft ||
+            settings.watermarkPosition == WatermarkPosition.topRight;
+        final bleed = 5.5 * s;
+        final mapX = isRightAligned
+            ? (origin.dx - bleed)
+            : (origin.dx + contentW - miniMapSize + bleed);
+        final mapY = isTop
+            ? (origin.dy - bleed)
+            : (origin.dy + (contentH - miniMapSize) + bleed);
         final mapRect = Rect.fromLTWH(mapX, mapY, miniMapSize, miniMapSize);
-        final mapRRect =
-            RRect.fromRectAndRadius(mapRect, Radius.circular(11.0 * s));
+        final pinTip = Offset(
+          mapRect.left + (isRightAligned ? 0.26 : 0.74) * miniMapSize,
+          mapRect.top + (isTop ? 0.26 : 0.74) * miniMapSize,
+        );
 
+        // Corner-anchored misty radial dissolve with multi-tile exact GPS centering
+        final mapAlpha =
+            (settings.miniMapOpacity.clamp(0.25, 1.0) * 255).round();
+        canvas.saveLayer(
+          mapRect,
+          Paint()..color = Color.fromARGB(mapAlpha, 255, 255, 255),
+        );
         canvas.save();
-        canvas.clipRRect(mapRRect);
-        paintOfflineMiniVectorMap(
-          canvas: canvas,
-          rect: mapRect,
-          latitude: position?.latitude ?? 21.0361,
-          longitude: position?.longitude ?? 105.7908,
-          accentColor: accentColor,
+        canvas.clipRect(mapRect);
+        if (loadedTiles != null && loadedTiles.isNotEmpty) {
+          final tilePx = miniMapSize * 1.15;
+          final imgPaint = Paint()
+            ..filterQuality = FilterQuality.high
+            ..isAntiAlias = true;
+          for (final entry in loadedTiles.tiles.entries) {
+            final coord = entry.key;
+            final img = entry.value;
+            final left = pinTip.dx + (coord.x - loadedTiles.worldTileX) * tilePx;
+            final top = pinTip.dy + (coord.y - loadedTiles.worldTileY) * tilePx;
+            canvas.drawImageRect(
+              img,
+              Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+              Rect.fromLTWH(left, top, tilePx + 0.5, tilePx + 0.5),
+              imgPaint,
+            );
+          }
+        } else {
+          _paintOfflineRadarGrid(canvas, mapRect, pinTip, s);
+        }
+        canvas.restore();
+        final cornerAnchor = Offset(
+          isRightAligned ? mapRect.left : mapRect.right,
+          isTop ? mapRect.top : mapRect.bottom,
+        );
+        canvas.drawRect(
+          mapRect,
+          Paint()
+            ..blendMode = BlendMode.dstIn
+            ..shader = ui.Gradient.radial(
+              cornerAnchor,
+              miniMapSize * 0.78,
+              const [
+                Colors.white,
+                Colors.white,
+                Color(0x44FFFFFF),
+                Colors.transparent,
+              ],
+              const [0.0, 0.38, 0.68, 0.86],
+            ),
         );
         canvas.restore();
 
-        canvas.drawRRect(
-          mapRRect,
-          Paint()
-            ..color = Colors.white.withValues(alpha: 0.78)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.2 * s,
+        _paintRedLocationPin(
+          canvas,
+          pinTip,
+          pinH: math.max(14.0, miniMapSize * 0.16),
+          s: s,
         );
 
         final textStartX =
-            isRightAligned ? origin.dx : (origin.dx + miniMapSize + miniMapGap);
-        double curY = origin.dy + (contentH - colH) / 2.0;
+            isRightAligned ? (origin.dx + contentW - colW) : origin.dx;
+        double curY = isTop ? origin.dy : (origin.dy + (contentH - colH));
+        for (int i = 0; i < colBlocks.length; i++) {
+          final b = colBlocks[i];
+          b.paint(canvas, textStartX, curY, colW);
+          curY += b.height + (i < colBlocks.length - 1 ? b.bottomGap : 0.0);
+        }
+      });
+    } else if (hasSameCornerStandaloneMap) {
+      final loadedTiles = miniMapTiles;
+      final isTop = settings.watermarkPosition == WatermarkPosition.topLeft ||
+          settings.watermarkPosition == WatermarkPosition.topRight;
+      final refShortEdge = scale * FulookWatermarkFormatter.referenceShortEdge;
+      final standaloneSize =
+          FulookWatermarkFormatter.computeStandaloneMiniMapSize(
+        frameScale: scale,
+        shortEdge: refShortEdge,
+        sizePercent: settings.miniMapSizePercent,
+      );
+      final standaloneGap = math.max(6.0, 8.0 * scale);
+      final textCardW = colW + padX * 2;
+      final textCardH = colH + padY * 2;
+      totalW = math.max(textCardW, standaloneSize);
+      totalH = textCardH + standaloneGap + standaloneSize;
+      contentW = totalW;
+      contentH = totalH;
+
+      final double mapLocalX = isRightAligned ? (totalW - standaloneSize) : 0.0;
+      final double textCardLocalX = isRightAligned ? (totalW - textCardW) : 0.0;
+      final double textCardLocalY =
+          isTop ? 0.0 : (standaloneSize + standaloneGap);
+      final double mapLocalY =
+          isTop ? (textCardH + standaloneGap) : 0.0;
+      bgRectOverride = Rect.fromLTWH(
+        textCardLocalX,
+        textCardLocalY,
+        textCardW,
+        textCardH,
+      );
+
+      drawOps.add((Canvas canvas, Offset origin) {
+        _paintStandaloneMiniMap(
+          canvas,
+          Rect.fromLTWH(
+            origin.dx + mapLocalX,
+            origin.dy + mapLocalY,
+            standaloneSize,
+            standaloneSize,
+          ),
+          shape: settings.miniMapShape,
+          s: scale,
+          opacity: settings.miniMapOpacity,
+          tiles: loadedTiles,
+        );
+        final textStartX = origin.dx + textCardLocalX + padX;
+        double curY = origin.dy + textCardLocalY + padY;
         for (int i = 0; i < colBlocks.length; i++) {
           final b = colBlocks[i];
           b.paint(canvas, textStartX, curY, colW);
@@ -1672,9 +3234,9 @@ class WatermarkService {
 
     final shadowBlurMax = shadows.isNotEmpty
         ? shadows
-            .map((sh) => sh.blurRadius * 2.5 + sh.offset.distance)
+            .map((sh) => sh.blurRadius * 1.6 + sh.offset.distance)
             .reduce(math.max)
-        : 6.0;
+        : 4.0 * s;
 
     return _PreparedWatermark(
       painters,
@@ -1685,10 +3247,21 @@ class WatermarkService {
       cardPaddingY: padY,
       cardRadius: 12.0 * s,
       bgOpacity: bgOpacity,
-      totalWidth: contentW + padX * 2,
-      totalHeight: contentH + padY * 2,
-      shadowPad: shadowBlurMax + 6.0,
+      bgRectOverride: bgRectOverride,
+      totalWidth: totalW,
+      totalHeight: totalH,
+      shadowPad: math.max(
+        shadowBlurMax + 3.0 * s,
+        hasSameCornerStandaloneMap ? 12.0 * scale : 0.0,
+      ),
+      miniMapTiles: miniMapTiles,
+      logoImage: logoImage,
     );
+    } catch (_) {
+      logoImage?.dispose();
+      miniMapTiles?.dispose();
+      rethrow;
+    }
   }
 
   /// Render transparent watermark PNG for MP4 burn-in, or null if watermark is OFF/empty.
@@ -1701,31 +3274,66 @@ class WatermarkService {
     GnssSnapshot? gnss,
     EnvironmentData? env,
     String? shortHash,
-    int? photoNumber,
     int width = 720,
+    double? targetAspectRatio,
   }) async {
-    if (kIsWeb || !settings.showWatermark) return null;
+    final rendered = await _renderWatermarkOverlayPngWithMetrics(
+      settings: settings,
+      position: position,
+      address: address,
+      compassHeading: compassHeading,
+      timestamp: timestamp,
+      gnss: gnss,
+      env: env,
+      shortHash: shortHash,
+      width: width,
+      targetAspectRatio: targetAspectRatio,
+    );
+    return rendered?.file;
+  }
+
+  Future<({File file, double padPx})?> _renderWatermarkOverlayPngWithMetrics({
+    required SettingsModel settings,
+    Position? position,
+    String? address,
+    double? compassHeading,
+    DateTime? timestamp,
+    GnssSnapshot? gnss,
+    EnvironmentData? env,
+    String? shortHash,
+    int width = 720,
+    double? targetAspectRatio,
+  }) async {
+    if (!settings.showWatermark) return null;
 
     _PreparedWatermark? prepared;
     ui.Picture? picture;
-    ui.Image? outImage;
 
     try {
-      final refWidth = width.clamp(240, 3840).toDouble();
+      final refShort = width.clamp(240, 3840).toDouble();
       final frameScale =
-          (refWidth / FulookWatermarkFormatter.referenceShortEdge)
+          (refShort / FulookWatermarkFormatter.referenceShortEdge)
               .clamp(0.35, 24.0)
               .toDouble();
-      final margin = (refWidth * FulookWatermarkFormatter.marginFraction)
-          .clamp(8.0, refWidth * 0.25)
+      final margin = (refShort * FulookWatermarkFormatter.marginFraction)
+          .clamp(8.0, refShort * 0.25)
           .toDouble();
-      final availableTextWidth = math.max(1.0, refWidth - margin * 2);
-      final maxTextWidth = math
-          .min(
-            availableTextWidth,
-            refWidth * FulookWatermarkFormatter.maxWidthFraction,
-          )
-          .toDouble();
+      // For landscape videos with Mini-Map enabled, span the full landscape frame
+      // width so the corner Mini-Map lands at the true opposite edge of the video.
+      final double refFrameW = (targetAspectRatio != null &&
+              targetAspectRatio.isFinite &&
+              targetAspectRatio > 1.02)
+          ? (refShort * targetAspectRatio).clamp(refShort, 3840.0)
+          : refShort;
+      final availableTextWidth = math.max(1.0, refFrameW - margin * 2);
+      final maxTextWidth = settings.isAttachedMistyMiniMap
+          ? availableTextWidth
+          : math
+              .min(
+                availableTextWidth,
+                refShort * FulookWatermarkFormatter.maxWidthFraction,
+              )
+              .toDouble();
 
       prepared = await _prepareWatermark(
         settings: settings,
@@ -1738,23 +3346,45 @@ class WatermarkService {
         gnss: gnss,
         env: env,
         shortHash: shortHash,
-        photoNumber: photoNumber,
       );
 
       if (prepared.isEmpty) return null;
 
-      final pad = prepared.shadowPad.ceilToDouble();
+      final pad = math
+          .max(
+            prepared.shadowPad,
+            settings.hasMiniMapEnabled ? 12.0 * frameScale : 6.0,
+          )
+          .ceilToDouble();
       final imgWidth = (prepared.totalWidth + pad * 2).ceil().clamp(2, 4096);
       final imgHeight = (prepared.totalHeight + pad * 2).ceil().clamp(2, 4096);
 
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, imgWidth.toDouble(), imgHeight.toDouble()),
+        Paint()..blendMode = BlendMode.clear,
+      );
       prepared.paint(canvas, Offset(pad, pad));
 
       picture = recorder.endRecording();
-      outImage = await picture.toImage(imgWidth, imgHeight);
-      final byteData = await outImage.toByteData(format: ui.ImageByteFormat.png);
-      if (byteData == null) return null;
+      final straightRgba = await rasterizePictureVerified(
+        picture,
+        width: imgWidth,
+        height: imgHeight,
+        format: ui.ImageByteFormat.rawStraightRgba,
+        isTransparentOverlay: true,
+      );
+      if (straightRgba == null) return null;
+
+      final pngReq = _PngEncodeRequest(
+        straightRgbaBytes: straightRgba,
+        width: imgWidth,
+        height: imgHeight,
+      );
+      final pngBytes = straightRgba.length > 160 * 1024
+          ? await compute(_encodePngFromStraightRgba, pngReq)
+          : _encodePngFromStraightRgba(pngReq);
 
       Directory tempDir;
       try {
@@ -1766,28 +3396,209 @@ class WatermarkService {
       final file = File(
         '${tempDir.path}/fulook_wm_overlay_${DateTime.now().microsecondsSinceEpoch}.png',
       );
-      await file.writeAsBytes(
-        byteData.buffer.asUint8List(
-          byteData.offsetInBytes,
-          byteData.lengthInBytes,
-        ),
-        flush: false,
-      );
-      return file;
+      await file.writeAsBytes(pngBytes, flush: false);
+      return (file: file, padPx: pad);
     } catch (e) {
       debugPrint('WatermarkService renderWatermarkOverlayPng error: $e');
       return null;
     } finally {
       prepared?.dispose();
-      outImage?.dispose();
       picture?.dispose();
     }
   }
 
-  void _paintCompassHudOnCanvas(
-    Canvas canvas, {
+  Future<({File file, double padPx})?> _renderStandaloneMiniMapPngWithMetrics({
+    required SettingsModel settings,
+    required double latitude,
+    required double longitude,
+    int width = 720,
+  }) async {
+    _LoadedMiniMapTiles? tiles;
+    ui.Picture? picture;
+    try {
+      final refShort = width.clamp(240, 3840).toDouble();
+      final frameScale =
+          (refShort / FulookWatermarkFormatter.referenceShortEdge)
+              .clamp(0.35, 24.0)
+              .toDouble();
+      final mapSize = FulookWatermarkFormatter.computeStandaloneMiniMapSize(
+        frameScale: frameScale,
+        shortEdge: refShort,
+        sizePercent: settings.miniMapSizePercent,
+      );
+      tiles = await _loadMiniMapTiles(
+        latitude,
+        longitude,
+        cacheOnly: settings.offlineMode && !settings.hasCustomMapPin,
+      );
+      final pad = math.max(12.0, 12.0 * frameScale).ceilToDouble();
+      final imgW = (mapSize + pad * 2).ceil().clamp(2, 2048);
+      final imgH = (mapSize + pad * 2).ceil().clamp(2, 2048);
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, imgW.toDouble(), imgH.toDouble()),
+        Paint()..blendMode = BlendMode.clear,
+      );
+      _paintStandaloneMiniMap(
+        canvas,
+        Rect.fromLTWH(pad, pad, mapSize, mapSize),
+        shape: settings.miniMapShape,
+        s: frameScale,
+        opacity: settings.miniMapOpacity,
+        tiles: tiles,
+      );
+      picture = recorder.endRecording();
+      final straightRgba = await rasterizePictureVerified(
+        picture,
+        width: imgW,
+        height: imgH,
+        format: ui.ImageByteFormat.rawStraightRgba,
+        isTransparentOverlay: true,
+      );
+      if (straightRgba == null) return null;
+      final pngReq = _PngEncodeRequest(
+        straightRgbaBytes: straightRgba,
+        width: imgW,
+        height: imgH,
+      );
+      final pngBytes = straightRgba.length > 160 * 1024
+          ? await compute(_encodePngFromStraightRgba, pngReq)
+          : _encodePngFromStraightRgba(pngReq);
+
+      Directory tempDir;
+      try {
+        tempDir = await getTemporaryDirectory();
+      } catch (_) {
+        tempDir = Directory.systemTemp;
+      }
+      final file = File(
+        '${tempDir.path}/fulook_map_overlay_${DateTime.now().microsecondsSinceEpoch}.png',
+      );
+      await file.writeAsBytes(pngBytes, flush: false);
+      return (file: file, padPx: pad);
+    } catch (e) {
+      debugPrint('WatermarkService renderStandaloneMiniMapPng error: $e');
+      return null;
+    } finally {
+      tiles?.dispose();
+      picture?.dispose();
+    }
+  }
+
+  static const MethodChannel _videoWatermarkChannel =
+      MethodChannel('com.fulook.fulook/video_watermark');
+
+  /// Hardware-accelerated MP4 watermark burn-in and/or aspect-ratio crop
+  /// (Android Media3 Transformer / iOS AVFoundation).
+  /// Returns `true` if [outputPath] was written successfully.
+  Future<bool> burnWatermarkToVideo({
+    required String inputPath,
+    required String outputPath,
+    required SettingsModel settings,
+    Position? position,
+    String? address,
+    double? compassHeading,
+    DateTime? timestamp,
+    GnssSnapshot? gnss,
+    EnvironmentData? env,
+    String? shortHash,
+    double? targetAspectRatio,
+    int referenceWidth = 720,
+  }) async {
+    final wantsWatermark = settings.showWatermark;
+    final wantsCrop = targetAspectRatio != null &&
+        targetAspectRatio.isFinite &&
+        targetAspectRatio >= 0.2 &&
+        targetAspectRatio <= 5.0;
+    if ((!wantsWatermark && !wantsCrop) ||
+        !(Platform.isAndroid || Platform.isIOS)) {
+      return false;
+    }
+    File? overlayPng;
+    double overlayPadPx = 0.0;
+    File? miniMapPng;
+    double miniMapPadPx = 0.0;
+    try {
+      if (wantsWatermark) {
+        final rendered = await _renderWatermarkOverlayPngWithMetrics(
+          settings: settings,
+          position: position,
+          address: address,
+          compassHeading: compassHeading,
+          timestamp: timestamp,
+          gnss: gnss,
+          env: env,
+          shortHash: shortHash,
+          width: referenceWidth,
+          targetAspectRatio: wantsCrop ? targetAspectRatio : null,
+        );
+        overlayPng = rendered?.file;
+        overlayPadPx = rendered?.padPx ?? 0.0;
+        if ((overlayPng == null || !await overlayPng.exists()) && !wantsCrop) {
+          return false;
+        }
+        final mapCoords = settings.effectiveMiniMapCoords(
+          gpsLat: position?.latitude,
+          gpsLng: position?.longitude,
+        );
+        if (settings.isStandaloneMiniMap &&
+            settings.effectiveMiniMapPosition != settings.watermarkPosition &&
+            mapCoords != null) {
+          final renderedMap = await _renderStandaloneMiniMapPngWithMetrics(
+            settings: settings,
+            latitude: mapCoords.latitude,
+            longitude: mapCoords.longitude,
+            width: referenceWidth,
+          );
+          miniMapPng = renderedMap?.file;
+          miniMapPadPx = renderedMap?.padPx ?? 0.0;
+        }
+      }
+
+      final res = await _videoWatermarkChannel.invokeMethod<dynamic>(
+        'burnWatermark',
+        <String, dynamic>{
+          'inputPath': inputPath,
+          'outputPath': outputPath,
+          'watermarkPngPath': overlayPng?.path ?? '',
+          'position': settings.watermarkPosition.name,
+          'marginFraction': FulookWatermarkFormatter.marginFraction,
+          'referenceWidth': referenceWidth.toDouble(),
+          'overlayPadPx': overlayPadPx,
+          if (miniMapPng != null) 'secondaryPngPath': miniMapPng.path,
+          if (miniMapPng != null)
+            'secondaryPosition': settings.effectiveMiniMapPosition.name,
+          if (miniMapPng != null) 'secondaryOverlayPadPx': miniMapPadPx,
+          if (wantsCrop) 'targetAspectRatio': targetAspectRatio,
+        },
+      );
+      final ok = res == true || (res is String && res.trim().isNotEmpty);
+      if (ok) {
+        final outFile = File(outputPath);
+        return await outFile.exists() && await outFile.length() > 0;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('WatermarkService burnWatermarkToVideo error: $e');
+      return false;
+    } finally {
+      if (overlayPng != null) {
+        try {
+          if (await overlayPng.exists()) await overlayPng.delete();
+        } catch (_) {}
+      }
+      if (miniMapPng != null) {
+        try {
+          if (await miniMapPng.exists()) await miniMapPng.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Rect _measureCompassHudRect({
     required int outW,
-    required double margin,
+    required int outH,
     required double s,
     required double headingDeg,
     required SettingsModel settings,
@@ -1797,9 +3608,72 @@ class WatermarkService {
     const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
     final dir = dirs[((normalized + 22.5) / 45.0).floor() % 8];
 
-    final dialSize = 26.0 * s;
-    final hPad = settings.compassHudBackground ? 10.0 * s : 2.0 * s;
-    final vPad = settings.compassHudBackground ? 5.0 * s : 2.0 * s;
+    final dialSize = 24.0 * s;
+    final hPad = settings.compassHudBackground ? 10.0 * s : 4.0 * s;
+    final vPad = settings.compassHudBackground ? 6.0 * s : 2.0 * s;
+    final gap = 6.0 * s;
+
+    final tp = TextPainter(
+      text: TextSpan(
+        children: [
+          TextSpan(
+            text: '$deg° ',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 12.0 * s,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          TextSpan(
+            text: dir,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 11.0 * s,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final totalW = hPad * 2 + dialSize + gap + tp.width;
+    final totalH = math.max(dialSize, tp.height) + vPad * 2;
+    tp.dispose();
+
+    final compassPos = FulookWatermarkFormatter.resolveCompassPosition(settings);
+    final bool compassIsLeft = compassPos == WatermarkPosition.topLeft ||
+        compassPos == WatermarkPosition.bottomLeft;
+    final bool compassIsTop = compassPos == WatermarkPosition.topLeft ||
+        compassPos == WatermarkPosition.topRight;
+    final double padEdge = 10.0 * s;
+    final double x = compassIsLeft
+        ? padEdge
+        : math.max(padEdge, outW - padEdge - totalW);
+    final double y = compassIsTop
+        ? padEdge
+        : math.max(padEdge, outH - 14.0 * s - totalH);
+    return Rect.fromLTWH(x, y, totalW, totalH);
+  }
+
+  void _paintCompassHudOnCanvas(
+    Canvas canvas, {
+    required int outW,
+    required int outH,
+    required double margin,
+    required double s,
+    required double headingDeg,
+    required SettingsModel settings,
+    Offset? originOverride,
+  }) {
+    final normalized = ((headingDeg % 360) + 360) % 360;
+    final deg = normalized.round() % 360;
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    final dir = dirs[((normalized + 22.5) / 45.0).floor() % 8];
+
+    final dialSize = 24.0 * s;
+    final hPad = settings.compassHudBackground ? 10.0 * s : 4.0 * s;
+    final vPad = settings.compassHudBackground ? 6.0 * s : 2.0 * s;
     final gap = 6.0 * s;
 
     const textShadows = [
@@ -1817,8 +3691,8 @@ class WatermarkService {
             text: '$deg° ',
             style: TextStyle(
               color: Colors.white,
-              fontSize: 13.5 * s,
-              fontWeight: FontWeight.w800,
+              fontSize: 12.0 * s,
+              fontWeight: FontWeight.w700,
               shadows: settings.compassHudBackground ? null : textShadows,
             ),
           ),
@@ -1826,10 +3700,10 @@ class WatermarkService {
             text: dir,
             style: TextStyle(
               color: dir == 'N'
-                  ? const Color(0xFFFF6B6B)
-                  : Colors.white.withValues(alpha: 0.92),
-              fontSize: 13.0 * s,
-              fontWeight: FontWeight.w800,
+                  ? const Color(0xFFF87171)
+                  : Colors.white.withValues(alpha: 0.84),
+              fontSize: 11.0 * s,
+              fontWeight: FontWeight.w700,
               shadows: settings.compassHudBackground ? null : textShadows,
             ),
           ),
@@ -1842,13 +3716,16 @@ class WatermarkService {
     final totalW = hPad * 2 + dialSize + gap + tp.width;
     final totalH = math.max(dialSize, tp.height) + vPad * 2;
 
-    final bool placeTopLeft =
-        settings.showWatermark &&
-        settings.watermarkPosition == WatermarkPosition.topRight;
-    final double x = placeTopLeft
-        ? margin
-        : math.max(margin, outW - margin - totalW);
-    final double y = margin;
+    final compassPos = FulookWatermarkFormatter.resolveCompassPosition(settings);
+    final bool compassIsLeft = compassPos == WatermarkPosition.topLeft ||
+        compassPos == WatermarkPosition.bottomLeft;
+    final bool compassIsTop = compassPos == WatermarkPosition.topLeft ||
+        compassPos == WatermarkPosition.topRight;
+    final double padEdge = 10.0 * s;
+    final double x = originOverride?.dx ??
+        (compassIsLeft ? padEdge : math.max(padEdge, outW - padEdge - totalW));
+    final double y = originOverride?.dy ??
+        (compassIsTop ? padEdge : math.max(padEdge, outH - 14.0 * s - totalH));
 
     if (settings.compassHudBackground) {
       final rrect = RRect.fromRectAndRadius(

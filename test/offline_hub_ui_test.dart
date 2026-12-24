@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/offline_hub_screen.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:geolocator/geolocator.dart';
@@ -92,6 +93,8 @@ void main() {
 
   group('OfflineHubScreen GNSS, Altitude & Skyplot Honesty', () {
     testWidgets('renders live constellations, avg C/N0, used/total fix count, and GPS source', (tester) async {
+      await ProService.instance.setProStatus(true);
+      addTearDown(() => ProService.instance.setProStatus(false));
       _setViewport(tester, const Size(396, 858));
       LocationService.instance.debugApplyPositionForTest(
         _makePos(accuracy: 6.0, altitude: 28.0, altitudeAccuracy: 8.0),
@@ -157,12 +160,14 @@ void main() {
       expect(find.text('GLONASS (1/1)'), findsOneWidget);
       expect(find.text('Galileo (1/1)'), findsOneWidget);
       expect(find.text('BeiDou (1/1)'), findsOneWidget);
-      // On non-Android test host without MSL converter, valid WGS-84 must not be mislabeled as MSL.
-      expect(find.text('Cao độ WGS-84'), findsOneWidget);
-      expect(find.text('Cao độ MSL'), findsNothing);
+      // Pure-Dart geoid undulation converts valid WGS-84 altitude to MSL on all platforms.
+      expect(find.text('Cao độ MSL'), findsOneWidget);
+      expect(find.text('Cao độ WGS-84'), findsNothing);
     });
 
     testWidgets('shows honest Wi-Fi/Network warning & hides fake MSL when satellites are 0 and altitude is noisy', (tester) async {
+      await ProService.instance.setProStatus(true);
+      addTearDown(() => ProService.instance.setProStatus(false));
       _setViewport(tester, const Size(396, 858));
       LocationService.instance.debugApplyPositionForTest(
         _makePos(accuracy: 14.0, altitude: 5.0, altitudeAccuracy: 60.0),

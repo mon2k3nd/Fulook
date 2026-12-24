@@ -2,12 +2,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/settings_screen.dart';
+import 'package:fulook/screens/stamp_studio_screen.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
-import 'package:fulook/widgets/fulook_watermark_widget.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+const List<String> _mockChannels = [
+  'com.fulook.fulook/camera_lens',
+  'com.fulook.fulook/compass',
+  'com.fulook.fulook/gnss',
+  'com.fulook.fulook/level',
+  'com.fulook.fulook/env',
+  'com.fulook.fulook/environment',
+  'com.fulook.fulook/orientation',
+  'com.fulook.fulook/integrity',
+];
 
 void _setViewport(WidgetTester tester, Size size) {
   tester.view.physicalSize = size;
@@ -46,42 +57,47 @@ Future<void> _pumpNoOverflow(
   );
 }
 
+Finder _verticalScrollableLast() {
+  return find
+      .byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      )
+      .last;
+}
+
+Finder _switchForRowTitle(String title) {
+  final rowLabel = find.text(title);
+  return find.descendant(
+    of: find.ancestor(of: rowLabel, matching: find.byType(Row)).first,
+    matching: find.byType(FulookIosSwitch),
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await SharedPreferences.getInstance();
-    for (final ch in [
-      'com.fulook.fulook/compass',
-      'com.fulook.fulook/gnss',
-      'com.fulook.fulook/level',
-      'com.fulook.fulook/env',
-      'com.fulook.fulook/environment',
-      'com.fulook.fulook/orientation',
-    ]) {
+    for (final ch in _mockChannels) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
     }
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
+    LocationService.instance.debugResetEnvironmentForTest();
     StorageService.instance.clearMemoryCacheForTest();
     SettingsController.instance.debugResetForTest();
     await SettingsController.instance.resetToDefaults();
   });
 
   tearDown(() {
+    SettingsController.instance.debugResetForTest();
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
+    LocationService.instance.debugResetEnvironmentForTest();
     StorageService.instance.clearMemoryCacheForTest();
-    for (final ch in [
-      'com.fulook.fulook/compass',
-      'com.fulook.fulook/gnss',
-      'com.fulook.fulook/level',
-      'com.fulook.fulook/env',
-      'com.fulook.fulook/environment',
-      'com.fulook.fulook/orientation',
-    ]) {
+    for (final ch in _mockChannels) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(ch), null);
     }
@@ -110,83 +126,60 @@ void main() {
             );
 
             expect(
-              find.byKey(const ValueKey('settings_live_preview_dock')),
+              find.byKey(const ValueKey('settings_cat_appearance')),
               findsOneWidget,
             );
             expect(
-              find.byKey(const ValueKey('settings_preview_canvas')),
+              find.byKey(const ValueKey('settings_cat_camera')),
               findsOneWidget,
             );
             expect(
-              find.byKey(const ValueKey('settings_preview_status_strip')),
+              find.text('Fulook Pro'),
               findsOneWidget,
             );
-            expect(find.byType(FulookWatermarkWidget), findsOneWidget);
-
-            if (vp.width < 560) {
-              final toggleBtn = find.byKey(
-                const ValueKey('settings_preview_toggle_btn'),
-              );
-              expect(toggleBtn, findsOneWidget);
-              await tester.tap(toggleBtn);
-              await tester.pump(const Duration(milliseconds: 200));
-              expect(
-                find.byKey(const ValueKey('settings_preview_canvas')),
-                findsNothing,
-              );
-              await tester.tap(toggleBtn);
-              await tester.pump(const Duration(milliseconds: 200));
-              expect(
-                find.byKey(const ValueKey('settings_preview_canvas')),
-                findsOneWidget,
-              );
-            }
           }
         }
       },
     );
 
     testWidgets(
-      'toggling watermark, theme, grid, color filter, compass, level, counter, coordinate format & non-visual switches updates live preview immediately',
+      'navigating into Appearance, Camera & Stamp sub-screens updates settings immediately',
       (tester) async {
         _setViewport(tester, const Size(396, 858));
         await _pumpNoOverflow(tester, const SettingsScreen());
 
-        final scrollable = find.byType(Scrollable).first;
-
-        // 1. Toggle Hiển thị tem GPS off -> on
-        final wmRow = find.text('Hiển thị tem GPS');
-        await tester.scrollUntilVisible(wmRow, 150.0, scrollable: scrollable);
-        await tester.pump();
-        final wmSwitch = find.descendant(
-          of: find.ancestor(of: wmRow, matching: find.byType(Row)).first,
-          matching: find.byType(FulookIosSwitch),
-        );
-        await tester.tap(wmSwitch);
-        await tester.pump(const Duration(milliseconds: 200));
+        // 1. Appearance & Language sub-screen -> switch theme to Tối dịu
+        await tester.tap(find.byKey(const ValueKey('settings_cat_appearance')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Tối dịu'));
+        await tester.pump(const Duration(milliseconds: 220));
         expect(
-          find.byKey(const ValueKey('settings_preview_wm_off_badge')),
-          findsOneWidget,
+          SettingsController.instance.settings.themeMode,
+          FulookThemeMode.dark,
         );
-        expect(find.text('Tem GPS: Đã tắt'), findsOneWidget);
+        await tester.tap(find.byTooltip('Quay lại').last);
+        await tester.pumpAndSettle();
 
-        await tester.tap(wmSwitch);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(find.byType(FulookWatermarkWidget), findsOneWidget);
+        // 2. Camera sub-screen -> toggle Volume shutter, Grid, Burst & Shutter sound
+        await tester.tap(find.byKey(const ValueKey('settings_cat_camera')));
+        await tester.pumpAndSettle();
+        final scrollable = _verticalScrollableLast();
 
-        // 2. Switch theme to Tối dịu -> updates status strip & change badge
-        final darkThemeBtn = find.text('Tối dịu');
+        final volumeTitle = find.text('Chụp bằng nút Âm lượng');
         await tester.scrollUntilVisible(
-          darkThemeBtn,
+          volumeTitle,
           150.0,
           scrollable: scrollable,
         );
         await tester.pump();
-        await tester.tap(darkThemeBtn);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(find.text('Giao diện: Tối dịu'), findsWidgets);
+        final prevVol = SettingsController.instance.settings.volumeKeyShutter;
+        await tester.tap(_switchForRowTitle('Chụp bằng nút Âm lượng'));
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(
+          SettingsController.instance.settings.volumeKeyShutter,
+          !prevVol,
+        );
 
-        // 3. Grid overlay (3×3 -> Tâm điểm)
         final thirdsBtn = find.text('3×3');
         await tester.scrollUntilVisible(
           thirdsBtn,
@@ -195,132 +188,117 @@ void main() {
         );
         await tester.pump();
         await tester.tap(thirdsBtn);
-        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 220));
         expect(
-          find.byKey(const ValueKey('settings_preview_grid_thirds')),
-          findsOneWidget,
+          SettingsController.instance.settings.gridType,
+          GridOverlayType.thirds,
         );
-        expect(find.text('Lưới: 3×3'), findsOneWidget);
 
         await tester.tap(find.text('Tâm điểm'));
-        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 220));
         expect(
-          find.byKey(const ValueKey('settings_preview_grid_crosshair')),
-          findsOneWidget,
+          SettingsController.instance.settings.gridType,
+          GridOverlayType.crosshair,
         );
 
-        // 4. Compass HUD
-        final compassRow = find.text('La bàn nổi trên màn hình');
+        final burstTitle = find.text('Chụp nhanh 3 ảnh');
         await tester.scrollUntilVisible(
-          compassRow,
+          burstTitle,
           150.0,
           scrollable: scrollable,
         );
         await tester.pump();
-        final compassSwitch = find.descendant(
-          of: find.ancestor(of: compassRow, matching: find.byType(Row)).first,
-          matching: find.byType(FulookIosSwitch),
-        );
-        await tester.tap(compassSwitch);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(
-          find.byKey(const ValueKey('settings_preview_compass_hud')),
-          findsOneWidget,
-        );
+        await tester.tap(_switchForRowTitle('Chụp nhanh 3 ảnh'));
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(SettingsController.instance.settings.burstMode, isTrue);
 
-        // 5. Color Filter (Phim dịu)
-        final warmFilterBtn = find.text('Phim dịu');
+        await tester.tap(find.byTooltip('Quay lại').last);
+        await tester.pumpAndSettle();
+
+        // 3. Notifications & Sound sub-screen -> toggle Shutter sound
+        await tester.tap(find.byKey(const ValueKey('settings_cat_notifications')));
+        await tester.pumpAndSettle();
+
+        final shutterTitle = find.text('Tiếng chụp ảnh');
         await tester.scrollUntilVisible(
-          warmFilterBtn,
+          shutterTitle,
           150.0,
-          scrollable: scrollable,
+          scrollable: _verticalScrollableLast(),
         );
         await tester.pump();
-        await tester.tap(warmFilterBtn);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(
-          find.byKey(const ValueKey('settings_preview_filter_warm')),
-          findsOneWidget,
-        );
-        expect(find.text('Lọc: Phim dịu'), findsOneWidget);
-
-        // 6. Counter (#001) & Level
-        final counterRow = find.text('Đếm số thứ tự (#001)');
-        await tester.scrollUntilVisible(
-          counterRow,
-          150.0,
-          scrollable: scrollable,
-        );
-        await tester.pump();
-        final counterSwitch = find.descendant(
-          of: find.ancestor(of: counterRow, matching: find.byType(Row)).first,
-          matching: find.byType(FulookIosSwitch),
-        );
-        await tester.tap(counterSwitch);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(find.text('Số #001'), findsOneWidget);
-
-        final levelRow = find.text('Thước cân bằng');
-        await tester.scrollUntilVisible(
-          levelRow,
-          150.0,
-          scrollable: scrollable,
-        );
-        await tester.pump();
-        final levelSwitch = find.descendant(
-          of: find.ancestor(of: levelRow, matching: find.byType(Row)).first,
-          matching: find.byType(FulookIosSwitch),
-        );
-        await tester.tap(levelSwitch);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(
-          find.byKey(const ValueKey('settings_preview_level_hud')),
-          findsOneWidget,
-        );
-
-        // 7. Shutter sound (non-visual setting gives change badge + status strip feedback)
-        final shutterRow = find.text('Âm thanh màn trập');
-        await tester.scrollUntilVisible(
-          shutterRow,
-          150.0,
-          scrollable: scrollable,
-        );
-        await tester.pump();
-        final shutterSwitch = find.descendant(
-          of: find.ancestor(of: shutterRow, matching: find.byType(Row)).first,
-          matching: find.byType(FulookIosSwitch),
-        );
+        final shutterSwitch = _switchForRowTitle('Tiếng chụp ảnh');
         await tester.tap(shutterSwitch);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(find.text('Im lặng'), findsOneWidget);
-        expect(find.text('Âm thanh màn trập: Tắt'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(SettingsController.instance.settings.shutterSound, isTrue);
 
-        // 8. Coordinate format cycle -> DMS
-        final coordRow = find.text('Định dạng tọa độ');
-        await tester.scrollUntilVisible(
-          coordRow,
-          150.0,
-          scrollable: scrollable,
+        await tester.tap(shutterSwitch);
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(
+          SettingsController.instance.settings.shutterSound,
+          isFalse,
         );
-        await tester.pump();
-        await tester.tap(coordRow);
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(find.text('Tọa độ: DMS'), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 2));
+        SettingsController.instance.debugResetForTest();
+        LocationService.instance.debugResetEnvironmentForTest();
       },
     );
 
     testWidgets(
-      'tapping Chỉnh tem shortcut in live preview opens StampStudioScreen',
+      'tapping Stamp Studio row inside GPS Stamp & Location sub-screen opens StampStudioScreen',
       (tester) async {
         _setViewport(tester, const Size(396, 858));
         await _pumpNoOverflow(tester, const SettingsScreen());
 
-        await tester.tap(
-          find.byKey(const ValueKey('settings_preview_open_studio_btn')),
+        await tester.tap(find.byKey(const ValueKey('settings_cat_stamp')));
+        await tester.pumpAndSettle();
+
+        final scrollable = _verticalScrollableLast();
+        final studioRowBtn = find.byKey(
+          const ValueKey('settings_open_stamp_studio_btn'),
+        );
+        await tester.scrollUntilVisible(
+          studioRowBtn,
+          150.0,
+          scrollable: scrollable,
         );
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(find.text('Studio Chỉnh sửa Ghim'), findsOneWidget);
+        await tester.tap(studioRowBtn);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(StampStudioScreen), findsOneWidget);
+      },
+    );
+  });
+
+  group('SettingsScreen Rating Sheet Tests', () {
+    testWidgets(
+      'rating submit button is locked until a star is selected',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await _pumpNoOverflow(tester, const SettingsScreen());
+
+        final scrollable = _verticalScrollableLast();
+        final rateRow = find.text('Đánh giá');
+        await tester.scrollUntilVisible(rateRow, 150.0, scrollable: scrollable);
+        await tester.pump();
+        await tester.tap(rateRow);
+        await tester.pumpAndSettle();
+
+        final submitFinder = find.byKey(const ValueKey('feedback_submit_btn'));
+        expect(submitFinder, findsOneWidget);
+        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNull);
+
+        await tester.tap(find.byKey(const ValueKey('feedback_star_4')));
+        await tester.pump();
+        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNull);
+
+        await tester.enterText(
+          find.byKey(const ValueKey('feedback_note_field')),
+          'App rất hữu ích!',
+        );
+        await tester.pump();
+        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNotNull);
       },
     );
   });

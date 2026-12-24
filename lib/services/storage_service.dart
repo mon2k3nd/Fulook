@@ -11,7 +11,10 @@ import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../l10n/app_strings.dart';
 import '../models/settings_model.dart';
+import 'daily_reminder_service.dart';
+import 'gallery_album_service.dart';
 import 'location_service.dart';
 import 'watermark_service.dart';
 
@@ -45,6 +48,7 @@ class MediaIntegrityReport {
   final bool? metadataSealValid;
   final bool? hmacValid;
   final bool? chainValid;
+  final bool? watermarkSealValid;
   final DateTime checkedAt;
   final String? detail;
 
@@ -59,6 +63,7 @@ class MediaIntegrityReport {
     this.metadataSealValid,
     this.hmacValid,
     this.chainValid,
+    this.watermarkSealValid,
     required this.checkedAt,
     this.detail,
   });
@@ -163,7 +168,10 @@ class MediaMetadata {
   final double? accuracy;
   final double? heading;
   final String? address;
+  /// Legacy brand text retained for backwards-compatible `.meta.json` decoding
+  /// and historical capture-seal verification (logo-only watermark uses [showAppName]).
   final String appName;
+  /// Whether the Fulook/custom brand logo is shown on the watermark.
   final bool showAppName;
   final String customNote;
   final bool showCustomNote;
@@ -173,6 +181,7 @@ class MediaMetadata {
   // FULOOK fieldwork and integrity metadata fields
   final String? sha256Hash;
   final String? originalSha256;
+  final String? watermarkSealCode;
   final String? captureSealSha256;
   final String? metadataSealSha256;
   final String? deviceHmacSha256;
@@ -187,6 +196,13 @@ class MediaMetadata {
   final String coordinateFormat;
   final String? satelliteSummary;
   final String? originalPath;
+  /// Optional non-sealed UI snapshot of the stamp & Mini-Map configuration used
+  /// when capturing this media, enabling 1-tap preset restoration in Compare mode.
+  final Map<String, dynamic>? stampSnapshot;
+
+  /// Pre-watermark raw SHA-256 alias (stored in [originalSha256] even when
+  /// [originalPath] is not archived on disk).
+  String? get rawSha256 => originalSha256;
 
   const MediaMetadata({
     required this.timestamp,
@@ -204,6 +220,7 @@ class MediaMetadata {
     this.burnedIn = false,
     this.sha256Hash,
     this.originalSha256,
+    this.watermarkSealCode,
     this.captureSealSha256,
     this.metadataSealSha256,
     this.deviceHmacSha256,
@@ -218,6 +235,7 @@ class MediaMetadata {
     this.coordinateFormat = 'dec',
     this.satelliteSummary,
     this.originalPath,
+    this.stampSnapshot,
   });
 
   MediaMetadata copyWith({
@@ -236,6 +254,7 @@ class MediaMetadata {
     bool? burnedIn,
     String? sha256Hash,
     String? originalSha256,
+    String? watermarkSealCode,
     String? captureSealSha256,
     String? metadataSealSha256,
     String? deviceHmacSha256,
@@ -250,8 +269,10 @@ class MediaMetadata {
     String? coordinateFormat,
     String? satelliteSummary,
     String? originalPath,
+    Map<String, dynamic>? stampSnapshot,
     bool clearOriginalPath = false,
     bool clearOriginalSha256 = false,
+    bool clearWatermarkSealCode = false,
   }) {
     return MediaMetadata(
       timestamp: timestamp ?? this.timestamp,
@@ -271,6 +292,9 @@ class MediaMetadata {
       originalSha256: clearOriginalSha256
           ? null
           : (originalSha256 ?? this.originalSha256),
+      watermarkSealCode: clearWatermarkSealCode
+          ? null
+          : (watermarkSealCode ?? this.watermarkSealCode),
       captureSealSha256: captureSealSha256 ?? this.captureSealSha256,
       metadataSealSha256: metadataSealSha256 ?? this.metadataSealSha256,
       deviceHmacSha256: deviceHmacSha256 ?? this.deviceHmacSha256,
@@ -286,6 +310,7 @@ class MediaMetadata {
       satelliteSummary: satelliteSummary ?? this.satelliteSummary,
       originalPath:
           clearOriginalPath ? null : (originalPath ?? this.originalPath),
+      stampSnapshot: stampSnapshot ?? this.stampSnapshot,
     );
   }
 
@@ -306,6 +331,7 @@ class MediaMetadata {
       'burnedIn': burnedIn,
       'sha256Hash': sha256Hash,
       if (originalSha256 != null) 'originalSha256': originalSha256,
+      if (watermarkSealCode != null) 'watermarkSealCode': watermarkSealCode,
       if (captureSealSha256 != null) 'captureSealSha256': captureSealSha256,
       if (metadataSealSha256 != null) 'metadataSealSha256': metadataSealSha256,
       if (deviceHmacSha256 != null) 'deviceHmacSha256': deviceHmacSha256,
@@ -320,6 +346,8 @@ class MediaMetadata {
       'coordinateFormat': coordinateFormat,
       'satelliteSummary': satelliteSummary,
       'originalPath': originalPath,
+      if (stampSnapshot != null && stampSnapshot!.isNotEmpty)
+        'stampSnapshot': stampSnapshot,
     };
   }
 
@@ -376,7 +404,8 @@ class MediaMetadata {
       burnedIn: map['burnedIn'] is bool ? map['burnedIn'] as bool : false,
       sha256Hash:
           map['sha256Hash'] is String ? map['sha256Hash'] as String : null,
-      originalSha256: readOptStr('originalSha256'),
+      originalSha256: readOptStr('originalSha256') ?? readOptStr('rawSha256'),
+      watermarkSealCode: readOptStr('watermarkSealCode'),
       captureSealSha256: readOptStr('captureSealSha256'),
       metadataSealSha256: readOptStr('metadataSealSha256'),
       deviceHmacSha256: readOptStr('deviceHmacSha256'),
@@ -400,11 +429,42 @@ class MediaMetadata {
           : null,
       originalPath:
           map['originalPath'] is String ? map['originalPath'] as String : null,
+      stampSnapshot: map['stampSnapshot'] is Map
+          ? Map<String, dynamic>.from(map['stampSnapshot'] as Map)
+          : null,
     );
+  }
+
+  /// Extracts a restorable stamp & Mini-Map snapshot from this metadata.
+  /// Returns `null` if the photo was neither stamped nor recorded with a preset.
+  Map<String, dynamic>? extractStampAndMapSnapshot() {
+    if (stampSnapshot != null && stampSnapshot!.isNotEmpty) {
+      final hasAnyStampOrMap = stampSnapshot!['showWatermark'] != false ||
+          stampSnapshot!['showMiniMap'] == true;
+      return hasAnyStampOrMap ? stampSnapshot : null;
+    }
+    if (!burnedIn) return null;
+    return <String, dynamic>{
+      'showWatermark': true,
+      'watermarkStyle': watermarkStyle,
+      'watermarkPosition': watermarkPosition.name,
+      'aspectRatio': aspectRatio,
+      'showAppName': showAppName,
+      'coordinateFormat': coordinateFormat,
+      'showMiniMap': watermarkStyle == 4,
+      if (projectName.trim().isNotEmpty) 'showProject': true,
+      if (projectName.trim().isNotEmpty) 'projectName': projectName.trim(),
+      if (inspectorName.trim().isNotEmpty) 'showInspector': true,
+      if (inspectorName.trim().isNotEmpty)
+        'inspectorName': inspectorName.trim(),
+      'showCustomNote': showCustomNote && customNote.trim().isNotEmpty,
+      'customNote': customNote.trim(),
+    };
   }
 
   bool hasSameSeals(MediaMetadata other) =>
       originalSha256 == other.originalSha256 &&
+      watermarkSealCode == other.watermarkSealCode &&
       captureSealSha256 == other.captureSealSha256 &&
       metadataSealSha256 == other.metadataSealSha256 &&
       deviceHmacSha256 == other.deviceHmacSha256 &&
@@ -441,6 +501,7 @@ class MediaMetadata {
           watermarkPosition == other.watermarkPosition &&
           burnedIn == other.burnedIn &&
           sha256Hash == other.sha256Hash &&
+          watermarkSealCode == other.watermarkSealCode &&
           projectName == other.projectName &&
           inspectorName == other.inspectorName &&
           zoomLevel == other.zoomLevel &&
@@ -466,6 +527,7 @@ class MediaMetadata {
         watermarkPosition,
         burnedIn,
         sha256Hash,
+        watermarkSealCode,
         projectName,
         inspectorName,
         zoomLevel,
@@ -735,6 +797,7 @@ enum _PhotoTransformOp {
   rotate90,
   flipHorizontal,
   cropAspectRatio,
+  cropNormalizedRect,
   enhanceClarity,
 }
 
@@ -743,12 +806,14 @@ class _PhotoTransformRequest {
   final bool isPng;
   final _PhotoTransformOp op;
   final CameraAspectRatio? cropRatio;
+  final Rect? normalizedRect;
 
   const _PhotoTransformRequest(
     this.bytes, {
     required this.isPng,
     required this.op,
     this.cropRatio,
+    this.normalizedRect,
   });
 }
 
@@ -808,6 +873,26 @@ Uint8List? _transformPhotoIsolate(_PhotoTransformRequest req) {
         );
       }
       break;
+    case _PhotoTransformOp.cropNormalizedRect:
+      final r = req.normalizedRect;
+      if (r == null) {
+        transformed = baked;
+      } else {
+        final w = baked.width;
+        final h = baked.height;
+        final x1 = (r.left.clamp(0.0, 1.0) * w).round().clamp(0, w - 1);
+        final y1 = (r.top.clamp(0.0, 1.0) * h).round().clamp(0, h - 1);
+        final x2 = (r.right.clamp(0.0, 1.0) * w).round().clamp(x1 + 1, w);
+        final y2 = (r.bottom.clamp(0.0, 1.0) * h).round().clamp(y1 + 1, h);
+        transformed = img.copyCrop(
+          baked,
+          x: x1,
+          y: y1,
+          width: x2 - x1,
+          height: y2 - y1,
+        );
+      }
+      break;
     case _PhotoTransformOp.enhanceClarity:
       transformed = img.adjustColor(
         baked,
@@ -820,7 +905,7 @@ Uint8List? _transformPhotoIsolate(_PhotoTransformRequest req) {
   if (req.isPng) {
     return Uint8List.fromList(img.encodePng(transformed));
   }
-  return Uint8List.fromList(img.encodeJpg(transformed, quality: 92));
+  return Uint8List.fromList(img.encodeJpg(transformed, quality: 95));
 }
 
 class _StitchRequest {
@@ -839,7 +924,77 @@ Uint8List? _stitchBeforeAfterIsolate(_StitchRequest req) {
   final after = img.bakeOrientation(decodedAfter);
 
   const int maxTotalWidth = 1600;
-  const int dividerWidth = 8;
+  const int maxTotalHeight = 1600;
+  const int dividerSize = 8;
+
+  final bothLandscape =
+      before.width > before.height && after.width > after.height;
+
+  if (bothLandscape) {
+    int targetW = math.min(before.width, after.width);
+    if (targetW <= 0) return null;
+
+    int hBefore =
+        math.max(1, (before.height * (targetW / before.width)).round());
+    int hAfter = math.max(1, (after.height * (targetW / after.width)).round());
+
+    if (hBefore + dividerSize + hAfter > maxTotalHeight) {
+      const maxContentHeight = maxTotalHeight - dividerSize;
+      final sumInvAspect = (before.height / math.max(1, before.width)) +
+          (after.height / math.max(1, after.width));
+      targetW = math.max(1, (maxContentHeight / sumInvAspect).floor());
+      hBefore =
+          math.max(1, (before.height * (targetW / before.width)).round());
+      hAfter = math.max(1, (after.height * (targetW / after.width)).round());
+      final overflow = hBefore + dividerSize + hAfter - maxTotalHeight;
+      if (overflow > 0) {
+        if (hBefore >= hAfter && hBefore - overflow >= 1) {
+          hBefore -= overflow;
+        } else if (hAfter - overflow >= 1) {
+          hAfter -= overflow;
+        }
+      }
+    }
+
+    final resizedBefore = (before.width == targetW && before.height == hBefore)
+        ? before
+        : img.copyResize(
+            before,
+            width: targetW,
+            height: hBefore,
+            interpolation: img.Interpolation.linear,
+          );
+    final resizedAfter = (after.width == targetW && after.height == hAfter)
+        ? after
+        : img.copyResize(
+            after,
+            width: targetW,
+            height: hAfter,
+            interpolation: img.Interpolation.linear,
+          );
+
+    final canvas = img.Image(
+      width: targetW,
+      height: hBefore + dividerSize + hAfter,
+    );
+    img.fill(canvas, color: img.ColorRgba8(15, 23, 42, 255));
+    img.compositeImage(
+      canvas,
+      resizedBefore,
+      dstX: 0,
+      dstY: 0,
+      blend: img.BlendMode.alpha,
+    );
+    img.compositeImage(
+      canvas,
+      resizedAfter,
+      dstX: 0,
+      dstY: hBefore + dividerSize,
+      blend: img.BlendMode.alpha,
+    );
+
+    return Uint8List.fromList(img.encodeJpg(canvas, quality: 92));
+  }
 
   int targetH = math.min(before.height, after.height);
   if (targetH <= 0) return null;
@@ -848,14 +1003,14 @@ Uint8List? _stitchBeforeAfterIsolate(_StitchRequest req) {
       math.max(1, (before.width * (targetH / before.height)).round());
   int wAfter = math.max(1, (after.width * (targetH / after.height)).round());
 
-  if (wBefore + dividerWidth + wAfter > maxTotalWidth) {
-    const maxContentWidth = maxTotalWidth - dividerWidth;
+  if (wBefore + dividerSize + wAfter > maxTotalWidth) {
+    const maxContentWidth = maxTotalWidth - dividerSize;
     final sumAspect = (before.width / math.max(1, before.height)) +
         (after.width / math.max(1, after.height));
     targetH = math.max(1, (maxContentWidth / sumAspect).floor());
     wBefore = math.max(1, (before.width * (targetH / before.height)).round());
     wAfter = math.max(1, (after.width * (targetH / after.height)).round());
-    final overflow = wBefore + dividerWidth + wAfter - maxTotalWidth;
+    final overflow = wBefore + dividerSize + wAfter - maxTotalWidth;
     if (overflow > 0) {
       if (wBefore >= wAfter && wBefore - overflow >= 1) {
         wBefore -= overflow;
@@ -883,7 +1038,7 @@ Uint8List? _stitchBeforeAfterIsolate(_StitchRequest req) {
         );
 
   final canvas = img.Image(
-    width: wBefore + dividerWidth + wAfter,
+    width: wBefore + dividerSize + wAfter,
     height: targetH,
   );
   img.fill(canvas, color: img.ColorRgba8(15, 23, 42, 255));
@@ -897,26 +1052,12 @@ Uint8List? _stitchBeforeAfterIsolate(_StitchRequest req) {
   img.compositeImage(
     canvas,
     resizedAfter,
-    dstX: wBefore + dividerWidth,
+    dstX: wBefore + dividerSize,
     dstY: 0,
     blend: img.BlendMode.alpha,
   );
 
   return Uint8List.fromList(img.encodeJpg(canvas, quality: 92));
-}
-
-class _WebMediaEntry {
-  final File file;
-  Uint8List bytes;
-  MediaMetadata metadata;
-
-  _WebMediaEntry({
-    required this.file,
-    required this.bytes,
-    required this.metadata,
-  });
-
-  bool get isVideo => StorageService.isVideo(file.path);
 }
 
 /// Service responsible for local device storage, cryptographic SHA-256 seals,
@@ -941,11 +1082,25 @@ class StorageService {
 
   // In-memory index and metadata cache
   List<File>? _cachedPhotos;
+  bool _cachedPhotosIncludesDeviceFolders = false;
   StorageStats? _cachedStats;
   final Map<String, MediaMetadata> _metaMemoryCache = <String, MediaMetadata>{};
+  final Set<String> _embeddedRecoveredPaths = <String>{};
+
+  bool isRecoveredFromEmbeddedMetadata(String path) =>
+      _embeddedRecoveredPaths.contains(_cacheKey(path));
   bool _prewarmed = false;
   Future<void>? _prewarmInFlight;
   int _cacheMutationEpoch = 0;
+
+  /// Notifies listeners (e.g. [GalleryScreen]) whenever a photo/video is saved,
+  /// updated, or deleted so the gallery reloads automatically.
+  final ValueNotifier<int> mediaVersionNotifier = ValueNotifier<int>(0);
+
+  void _bumpMediaVersion() {
+    _cacheMutationEpoch++;
+    mediaVersionNotifier.value = _cacheMutationEpoch;
+  }
   int _tempFileSeq = 0;
   final Set<String> _reservedPaths = <String>{};
   Uint8List? _cachedHmacKeyBytes;
@@ -953,14 +1108,7 @@ class StorageService {
   int? _chainTipIndex;
   Future<void> _chainQueue = Future<void>.value();
 
-  // Pure-local in-memory Web store (`web://FUL_...jpg`)
-  final List<_WebMediaEntry> _webEntries = <_WebMediaEntry>[];
-  final Map<String, _WebMediaEntry> _webEntriesMap = <String, _WebMediaEntry>{};
-  int _webSequenceCounter = 0;
-
   static String _cacheKey(String path) => path.replaceAll('\\', '/');
-  static bool _isWebPath(String path) => path.startsWith('web://');
-  static bool _useWebStore(String path) => kIsWeb || _isWebPath(path);
 
   static bool _isPngBytes(Uint8List bytes, {String? path}) {
     if (bytes.length >= 4 &&
@@ -987,21 +1135,21 @@ class StorageService {
   MediaMetadata? peekCachedMetadata(String path) =>
       _metaMemoryCache[_cacheKey(path)];
 
-  /// Synchronous access to stored JPEG/PNG bytes for a Web memory photo (`null` if absent).
-  Uint8List? peekWebPhotoBytes(String path) =>
-      _webEntriesMap[_cacheKey(path)]?.bytes;
-
   void _putMetaCache(String path, MediaMetadata metadata) {
     final key = _cacheKey(path);
     _metaMemoryCache.remove(key);
     _metaMemoryCache[key] = metadata;
     while (_metaMemoryCache.length > _maxMetaMemoryCacheEntries) {
-      _metaMemoryCache.remove(_metaMemoryCache.keys.first);
+      final evicted = _metaMemoryCache.keys.first;
+      _metaMemoryCache.remove(evicted);
+      _embeddedRecoveredPaths.remove(evicted);
     }
   }
 
   void _removeMetaCache(String path) {
-    _metaMemoryCache.remove(_cacheKey(path));
+    final key = _cacheKey(path);
+    _metaMemoryCache.remove(key);
+    _embeddedRecoveredPaths.remove(key);
   }
 
   void _prependCachedPhoto(File file) {
@@ -1038,11 +1186,9 @@ class StorageService {
   @visibleForTesting
   void clearMemoryCacheForTest() {
     _cachedPhotos = null;
+    _cachedPhotosIncludesDeviceFolders = false;
     _cachedStats = null;
     _metaMemoryCache.clear();
-    _webEntries.clear();
-    _webEntriesMap.clear();
-    _webSequenceCounter = 0;
     _prewarmed = false;
     _prewarmInFlight = null;
     _cacheMutationEpoch = 0;
@@ -1079,7 +1225,12 @@ class StorageService {
 
   Future<void> _runPrewarmIndex() async {
     try {
-      final photos = await getSavedPhotos();
+      final photos = await getSavedPhotos(includeDeviceMediaFolders: false);
+      unawaited(
+        DailyReminderService.instance
+            .reconcileTodayCountFromFiles(photos, isVideoFile)
+            .catchError((Object _) {}),
+      );
       final topItems = photos.take(_prewarmMetadataLimit).toList();
       await Future.wait([
         for (final file in topItems)
@@ -1131,21 +1282,179 @@ class StorageService {
     return '$cleanHex  $baseName';
   }
 
-  /// Compact watermark display form: `SHA256:XXXXXXXX...YYYY`.
-  static String shortSha256(String fullHex) {
-    final clean = fullHex.trim().toUpperCase();
-    if (clean.length >= 12) {
-      return 'SHA256:${clean.substring(0, 8)}...${clean.substring(clean.length - 4)}';
+  static const String _crockfordAlphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  static final RegExp _hexPattern = RegExp(r'^[0-9A-F]+$');
+  static final List<int> _crockfordDecodeLut = _buildCrockfordDecodeLut();
+
+  static List<int> _buildCrockfordDecodeLut() {
+    final lut = List<int>.filled(128, -1);
+    for (int i = 0; i < _crockfordAlphabet.length; i++) {
+      final upper = _crockfordAlphabet.codeUnitAt(i);
+      lut[upper] = i;
+      if (upper >= 65 && upper <= 90) {
+        lut[upper + 32] = i;
+      }
     }
-    return 'SHA256:$clean';
+    // Crockford ambiguous-character normalization: O -> 0, I/L -> 1
+    lut['O'.codeUnitAt(0)] = 0;
+    lut['o'.codeUnitAt(0)] = 0;
+    lut['I'.codeUnitAt(0)] = 1;
+    lut['i'.codeUnitAt(0)] = 1;
+    lut['L'.codeUnitAt(0)] = 1;
+    lut['l'.codeUnitAt(0)] = 1;
+    return lut;
+  }
+
+  static String? _normalizeOptionalHex(String? rawHex) {
+    if (rawHex == null) return null;
+    final clean = rawHex.trim().toUpperCase();
+    if (clean.isEmpty || clean.length % 2 != 0 || !_hexPattern.hasMatch(clean)) {
+      return null;
+    }
+    return clean;
+  }
+
+  static String? _normalizeOptionalSealCode(String? rawCode) {
+    if (rawCode == null) return null;
+    final clean = rawCode.trim().toUpperCase();
+    return clean.isEmpty ? null : clean;
+  }
+
+  static Uint8List? _decodeHexPrefixBytes(String fullHex, int byteCount) {
+    if (byteCount <= 0) return null;
+    final clean = fullHex.trim().toUpperCase();
+    if (clean.length < byteCount * 2 ||
+        clean.length % 2 != 0 ||
+        !_hexPattern.hasMatch(clean)) {
+      return null;
+    }
+    final out = Uint8List(byteCount);
+    for (int i = 0; i < byteCount; i++) {
+      out[i] = int.parse(clean.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+    return out;
+  }
+
+  static String _encodeCrockfordBase32Grouped(Uint8List bytes) {
+    if (bytes.isEmpty) return '';
+    final raw = StringBuffer();
+    int buffer = 0;
+    int bitsLeft = 0;
+    for (final byte in bytes) {
+      buffer = (buffer << 8) | (byte & 0xFF);
+      bitsLeft += 8;
+      while (bitsLeft >= 5) {
+        bitsLeft -= 5;
+        raw.write(_crockfordAlphabet[(buffer >> bitsLeft) & 0x1F]);
+        buffer &= (1 << bitsLeft) - 1;
+      }
+    }
+    if (bitsLeft > 0) {
+      raw.write(_crockfordAlphabet[(buffer << (5 - bitsLeft)) & 0x1F]);
+    }
+    final ungrouped = raw.toString();
+    final grouped = StringBuffer();
+    for (int i = 0; i < ungrouped.length; i++) {
+      if (i > 0 && i % 4 == 0) grouped.write('-');
+      grouped.write(ungrouped[i]);
+    }
+    return grouped.toString();
+  }
+
+  static Uint8List? _decodeCrockfordBase32(
+    String compactCode, {
+    required int byteCount,
+  }) {
+    if (byteCount <= 0) return null;
+    var norm = compactCode.trim().toUpperCase();
+    if (norm.startsWith('SHA256:')) {
+      norm = norm.substring(7);
+    } else if (norm.startsWith('SHA-256:')) {
+      norm = norm.substring(8);
+    } else if (norm.startsWith('SHA:')) {
+      norm = norm.substring(4);
+    }
+    norm = norm.replaceAll(RegExp(r'[-\s]+'), '');
+    final expectedLen = (byteCount * 8 + 4) ~/ 5;
+    if (norm.length != expectedLen) return null;
+
+    final out = Uint8List(byteCount);
+    int outIdx = 0;
+    int buffer = 0;
+    int bitsLeft = 0;
+    for (int i = 0; i < norm.length; i++) {
+      final cu = norm.codeUnitAt(i);
+      if (cu >= 128) return null;
+      final val = _crockfordDecodeLut[cu];
+      if (val < 0) return null;
+      buffer = (buffer << 5) | val;
+      bitsLeft += 5;
+      if (bitsLeft >= 8) {
+        bitsLeft -= 8;
+        if (outIdx >= byteCount) return null;
+        out[outIdx++] = (buffer >> bitsLeft) & 0xFF;
+        buffer &= (1 << bitsLeft) - 1;
+      }
+    }
+    if (outIdx != byteCount) return null;
+    if (bitsLeft > 0 && buffer != 0) return null;
+    return out;
+  }
+
+  static bool _constantTimeBytesEquals(Uint8List a, Uint8List b) {
+    if (a.length != b.length || a.isEmpty) return false;
+    int diff = 0;
+    for (int i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+  }
+
+  /// Encode the leading [bits] (default 80-bit = 10-byte -> 16 Crockford Base32
+  /// chars grouped as `XXXX-XXXX-XXXX-XXXX`) of [fullHex] without ellipsis.
+  static String compactCodeFromSha256(String fullHex, {int bits = 80}) {
+    if (bits <= 0 || bits > 256 || bits % 8 != 0) return '';
+    final clean = fullHex.trim().toUpperCase();
+    if (clean.length < 2 || !_hexPattern.hasMatch(clean)) return '';
+    final targetBytes = bits ~/ 8;
+    final availableBytes = clean.length ~/ 2;
+    final byteCount = math.min(targetBytes, availableBytes);
+    final bytes = _decodeHexPrefixBytes(clean, byteCount);
+    if (bytes == null) return '';
+    return _encodeCrockfordBase32Grouped(bytes);
+  }
+
+  /// Compact cryptographic watermark display form using 80-bit Crockford Base32:
+  /// `SHA:XXXX-XXXX-XXXX-XXXX` (never uses `'…'` or `'...'`).
+  static String shortSha256(String fullHex) {
+    final code = compactCodeFromSha256(fullHex);
+    if (code.isNotEmpty) {
+      return 'SHA:$code';
+    }
+    final clean = fullHex.trim().toUpperCase();
+    return clean.isEmpty ? '' : 'SHA:$clean';
+  }
+
+  /// Constant-time verification of a Crockford Base32 [compactCode] (with
+  /// optional `SHA:` / `SHA256:` prefix, hyphens, spaces, and Crockford
+  /// `O->0` / `I,L->1` tolerance) against the leading [bits] of [fullSha256Hex].
+  static bool verifyCompactCode(
+    String compactCode,
+    String fullSha256Hex, {
+    int bits = 80,
+  }) {
+    if (bits <= 0 || bits > 256 || bits % 8 != 0) return false;
+    final byteCount = bits ~/ 8;
+    final actualBytes =
+        _decodeCrockfordBase32(compactCode, byteCount: byteCount);
+    final expectedBytes = _decodeHexPrefixBytes(fullSha256Hex, byteCount);
+    if (actualBytes == null || expectedBytes == null) return false;
+    return _constantTimeBytesEquals(actualBytes, expectedBytes);
   }
 
   /// True streaming FIPS 180-4 SHA-256 of every byte of [file] (safe for large
   /// videos in constant ~256 KB buffer memory, offloaded to an isolate above 256 KB).
   static Future<String> computeFileSha256(File file) async {
-    if (kIsWeb) {
-      throw UnsupportedError('computeFileSha256 requires a local File.');
-    }
     final fileLength = await file.length();
     if (fileLength <= 256 * 1024) {
       final bytes = await file.readAsBytes();
@@ -1198,6 +1507,9 @@ class StorageService {
       'sat': meta.satelliteSummary ?? '',
       'prevChain': (meta.prevChainSha256 ?? '').trim().toUpperCase(),
       'chainIdx': meta.chainIndex,
+      if (meta.watermarkSealCode != null &&
+          meta.watermarkSealCode!.trim().isNotEmpty)
+        'watermarkSealCode': meta.watermarkSealCode!.trim().toUpperCase(),
     });
   }
 
@@ -1232,8 +1544,10 @@ class StorageService {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final stored = prefs.getString(_keyDeviceHmacSecret);
-      if (stored != null && stored.length == 64) {
+      final stored = prefs.getString(_keyDeviceHmacSecret)?.trim().toUpperCase();
+      if (stored != null &&
+          stored.length == 64 &&
+          _hexPattern.hasMatch(stored)) {
         final decoded = Uint8List.fromList([
           for (int i = 0; i < 64; i += 2)
             int.parse(stored.substring(i, i + 2), radix: 16),
@@ -1253,13 +1567,13 @@ class StorageService {
       await prefs.setString(_keyDeviceHmacSecret, hex);
       _cachedHmacKeyBytes = fresh;
       return fresh;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('StorageService _getOrCreateDeviceHmacKey error: $e');
       final rng = math.Random.secure();
       final ephemeral = Uint8List(32);
       for (int i = 0; i < ephemeral.length; i++) {
         ephemeral[i] = rng.nextInt(256);
       }
-      _cachedHmacKeyBytes = ephemeral;
       return ephemeral;
     }
   }
@@ -1267,7 +1581,7 @@ class StorageService {
   Future<({String hmacHex, String provider})> _signHmacPayload(
     String payload,
   ) async {
-    if (!kIsWeb && Platform.isAndroid) {
+    if (Platform.isAndroid) {
       try {
         final nativeHmac = await _integrityChannel
             .invokeMethod<String>('signHmacSha256', {'message': payload})
@@ -1288,19 +1602,26 @@ class StorageService {
   Future<bool?> _verifyHmacPayload(
     String payload,
     String? storedHmac,
-    String? provider,
-  ) async {
+    String? provider, {
+    bool allowCompactPrefix = false,
+  }) async {
     final clean = storedHmac?.trim().toUpperCase();
     if (clean == null || clean.isEmpty) return null;
-    if (clean.length != 64) return false;
+    if (clean.length % 2 != 0 || !_hexPattern.hasMatch(clean)) return false;
+    if (allowCompactPrefix) {
+      if (clean.length < 20 || clean.length > 64) return false;
+    } else if (clean.length != 64) {
+      return false;
+    }
 
     if (provider == _hmacProviderKeystore) {
-      if (kIsWeb || !Platform.isAndroid) return null;
+      if (!Platform.isAndroid) return null;
       try {
         final verified = await _integrityChannel
             .invokeMethod<bool>('verifyHmacSha256', {
           'message': payload,
           'hmacHex': clean,
+          if (allowCompactPrefix) 'allowCompactPrefix': true,
         }).timeout(const Duration(milliseconds: 500));
         return verified;
       } catch (_) {
@@ -1310,7 +1631,9 @@ class StorageService {
 
     final key = await _getOrCreateDeviceHmacKey();
     final expected = computeHmacSha256Hex(key, utf8.encode(payload));
-    return _constantTimeHexEquals(expected, clean);
+    final expectedSlice =
+        clean.length == 64 ? expected : expected.substring(0, clean.length);
+    return _constantTimeHexEquals(expectedSlice, clean);
   }
 
   Future<T> _withChainLock<T>(Future<T> Function() action) {
@@ -1428,15 +1751,57 @@ class StorageService {
 
   /// Subdirectory for exported offline PDF field reports (`Fulook/Reports`).
   Future<Directory> getReportsDirectory() async {
-    if (kIsWeb) {
-      throw UnsupportedError('Local reports directory is unavailable on Web.');
-    }
     final base = await _photosDirectory;
     final dir = Directory('${base.path}/Reports');
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     return dir;
+  }
+
+  /// Lists saved PDF documents/reports in `Fulook/Reports`, newest first.
+  Future<List<File>> getSavedPdfs() async {
+    try {
+      final dir = await getReportsDirectory();
+      if (!await dir.exists()) return const <File>[];
+      final entities = await dir.list(followLinks: false).toList();
+      final pdfs = <File>[];
+      for (final entity in entities) {
+        if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
+          pdfs.add(entity);
+        }
+      }
+      pdfs.sort((a, b) {
+        try {
+          final ma = a.statSync().modified;
+          final mb = b.statSync().modified;
+          final cmp = mb.compareTo(ma);
+          if (cmp != 0) return cmp;
+        } catch (_) {}
+        return b.path.compareTo(a.path);
+      });
+      return pdfs;
+    } catch (e) {
+      debugPrint('StorageService getSavedPdfs error: $e');
+      return const <File>[];
+    }
+  }
+
+  /// Deletes a saved PDF file and its optional `.sha256` sidecar.
+  Future<bool> deleteSavedPdf(File pdfFile) async {
+    try {
+      if (await pdfFile.exists()) {
+        await pdfFile.delete();
+      }
+      final sidecar = File('${pdfFile.path}.sha256');
+      if (await sidecar.exists()) {
+        await sidecar.delete();
+      }
+      return true;
+    } catch (e) {
+      debugPrint('StorageService deleteSavedPdf error: $e');
+      return false;
+    }
   }
 
   /// Atomically persist [metadata] to `<metaFile.path>` via a temporary sibling
@@ -1460,13 +1825,70 @@ class StorageService {
     }
   }
 
-  /// Build a unique file path inside [dir] without colliding if two captures
-  /// finish within the same millisecond.
-  Future<String> _uniquePath(Directory dir, String prefix, String ext) async {
-    final now = DateTime.now();
-    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(now);
-    final millis = now.millisecond.toString().padLeft(3, '0');
-    var candidate = '${dir.path}/${prefix}_${timestamp}_$millis.$ext';
+  static const Map<String, String> _vietnameseAsciiMap = {
+    'à': 'a', 'á': 'a', 'ạ': 'a', 'ả': 'a', 'ã': 'a',
+    'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ậ': 'a', 'ẩ': 'a', 'ẫ': 'a',
+    'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ặ': 'a', 'ẳ': 'a', 'ẵ': 'a',
+    'è': 'e', 'é': 'e', 'ẹ': 'e', 'ẻ': 'e', 'ẽ': 'e',
+    'ê': 'e', 'ề': 'e', 'ế': 'e', 'ệ': 'e', 'ể': 'e', 'ễ': 'e',
+    'ì': 'i', 'í': 'i', 'ị': 'i', 'ỉ': 'i', 'ĩ': 'i',
+    'ò': 'o', 'ó': 'o', 'ọ': 'o', 'ỏ': 'o', 'õ': 'o',
+    'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ộ': 'o', 'ổ': 'o', 'ỗ': 'o',
+    'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ợ': 'o', 'ở': 'o', 'ỡ': 'o',
+    'ù': 'u', 'ú': 'u', 'ụ': 'u', 'ủ': 'u', 'ũ': 'u',
+    'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ự': 'u', 'ử': 'u', 'ữ': 'u',
+    'ỳ': 'y', 'ý': 'y', 'ỵ': 'y', 'ỷ': 'y', 'ỹ': 'y',
+    'đ': 'd',
+  };
+
+  /// Sanitize a project name into an uppercase ASCII alphanumeric/underscore
+  /// slug (max 10 characters), stripping Vietnamese diacritics and special
+  /// characters cleanly (e.g. `"Dự án 01"` -> `"DU_AN_01"`).
+  static String sanitizeProjectSlug(String raw) {
+    final trimmed = raw.trim().toLowerCase();
+    if (trimmed.isEmpty) return '';
+    final buffer = StringBuffer();
+    for (final rune in trimmed.runes) {
+      final ch = String.fromCharCode(rune);
+      buffer.write(_vietnameseAsciiMap[ch] ?? ch);
+    }
+    var slug = buffer
+        .toString()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[^A-Z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    if (slug.length > 10) {
+      slug = slug.substring(0, 10).replaceAll(RegExp(r'_+$'), '');
+    }
+    return slug;
+  }
+
+  String _resolveProjectSlug({
+    MediaMetadata? metadata,
+    String? projectSlug,
+  }) {
+    if (projectSlug != null && projectSlug.trim().isNotEmpty) {
+      return sanitizeProjectSlug(projectSlug);
+    }
+    final settings = SettingsController.instance.settings;
+    if (!settings.includeProjectInFilename) return '';
+    final metaProject = metadata?.projectName.trim() ?? '';
+    final effectiveName =
+        metaProject.isNotEmpty ? metaProject : settings.projectName;
+    return sanitizeProjectSlug(effectiveName);
+  }
+
+  /// Build a unique file path inside [dir] using a short, standard timestamp
+  /// (`<prefix>_YYYYMMDD_HHMMSS.<ext>`), appending `_1`, `_2`, ... only when
+  /// that filename already exists or is reserved in-flight.
+  Future<String> _uniquePath(
+    Directory dir,
+    String prefix,
+    String ext, {
+    DateTime? timestamp,
+  }) async {
+    final ts = DateFormat('yyyyMMdd_HHmmss').format(timestamp ?? DateTime.now());
+    var candidate = '${dir.path}/${prefix}_$ts.$ext';
     var counter = 1;
     while (true) {
       final key = _cacheKey(candidate);
@@ -1476,7 +1898,7 @@ class StorageService {
         }
         _reservedPaths.remove(key);
       }
-      candidate = '${dir.path}/${prefix}_${timestamp}_${millis}_$counter.$ext';
+      candidate = '${dir.path}/${prefix}_${ts}_$counter.$ext';
       counter++;
     }
   }
@@ -1505,109 +1927,251 @@ class StorageService {
     return imageFile.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
   }
 
-  String _uniqueWebPath(String ext) {
-    final now = DateTime.now();
-    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(now);
-    final millis = now.millisecond.toString().padLeft(3, '0');
-    var candidate = 'web://FUL_${timestamp}_$millis.$ext';
-    while (_webEntriesMap.containsKey(_cacheKey(candidate))) {
-      _webSequenceCounter++;
-      candidate = 'web://FUL_${timestamp}_${millis}_$_webSequenceCounter.$ext';
-    }
-    return candidate;
-  }
-
-  StorageStats _computeWebStorageStats() {
-    int totalBytes = 0;
-    int photoCount = 0;
-    int videoCount = 0;
-    for (final entry in _webEntries) {
-      totalBytes += entry.bytes.length;
-      if (entry.isVideo) {
-        videoCount++;
-      } else {
-        photoCount++;
-      }
-    }
-    return StorageStats(
-      totalBytes: totalBytes,
-      photoCount: photoCount,
-      videoCount: videoCount,
-    );
-  }
-
-  /// Store captured or imported Web photo bytes in the pure-local in-memory
-  /// store (`web://FUL_...jpg`), returning a synthetic [File] and updating the
-  /// memory list, stats, and metadata cache synchronously.
-  Future<File> savePhotoBytesForWeb(
-    Uint8List bytes, {
-    MediaMetadata? metadata,
-  }) async {
-    final storedBytes = Uint8List.fromList(bytes);
-    final ext = _isPngBytes(storedBytes) ? 'png' : 'jpg';
-    final virtualPath = _uniqueWebPath(ext);
-    final file = File(virtualPath);
-    final sha256 = await _hashBytesInMemory(storedBytes);
-    final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
-    final finalMeta = await _sealNewCaptureMetadata(
-      baseMeta.copyWith(sha256Hash: sha256),
-    );
-
-    final entry = _WebMediaEntry(
-      file: file,
-      bytes: storedBytes,
-      metadata: finalMeta,
-    );
-    _webEntries.insert(0, entry);
-    _webEntriesMap[_cacheKey(virtualPath)] = entry;
-    _putMetaCache(virtualPath, finalMeta);
-    _cacheMutationEpoch++;
-
-    if (kIsWeb && _cachedPhotos == null) {
-      _cachedPhotos = _webEntries.map((e) => e.file).toList();
-    } else {
-      _prependCachedPhoto(file);
-    }
-
-    if (kIsWeb && _cachedStats == null) {
-      _cachedStats = _computeWebStorageStats();
-    } else {
-      _adjustCachedStats(deltaBytes: storedBytes.length, deltaPhotos: 1);
-    }
-
-    return file;
-  }
-
   /// Save stamped photo file to local app storage with minimal I/O, compute
-  /// SHA-256 off-thread, optionally archive [originalRawFile], write sidecar
-  /// `.meta.json`, and sync to device album non-blocking.
+  /// SHA-256 off-thread, optionally archive [originalRawFile], persist
+  /// [rawSha256] / [watermarkSealCode] in sidecar `.meta.json` even when
+  /// [originalRawFile] is omitted, and sync to device album non-blocking.
   Future<File> savePhoto(
     File imageFile, {
     MediaMetadata? metadata,
     File? originalRawFile,
+    String? rawSha256,
+    String? watermarkSealCode,
+    String? projectSlug,
   }) async {
-    if (kIsWeb) return imageFile;
     final dir = await _photosDirectory;
     final fileLen = await imageFile.length();
+    final resolvedSlug = _resolveProjectSlug(
+      metadata: metadata,
+      projectSlug: projectSlug,
+    );
+    final photoPrefix = resolvedSlug.isEmpty ? 'FUL' : 'FUL_$resolvedSlug';
 
-    Future<({String? path, String? sha256})> archiveOriginal() async {
-      String? savedOriginalPath = metadata?.originalPath;
-      String? savedOriginalSha256 = metadata?.originalSha256;
-      if (originalRawFile == null) {
-        if (savedOriginalPath != null &&
-            savedOriginalSha256 == null &&
-            await File(savedOriginalPath).exists()) {
+    Future<({String? path, String? sha256})> archiveOriginal() =>
+        _archiveOriginalMedia(
+          metadata: metadata,
+          originalRawFile: originalRawFile,
+        );
+
+    final File savedFile;
+    final String sha256;
+    final String? savedOriginalPath;
+    final String? savedOriginalSha256;
+
+    if (fileLen <= _fullHashMaxBytes) {
+      // Single read in memory -> detect header + write + isolate hash + archive concurrently
+      final bytes = await imageFile.readAsBytes();
+      final ext = _isPngBytes(bytes, path: imageFile.path) ? 'png' : 'jpg';
+      final destinationPath = await _uniquePath(
+        dir,
+        photoPrefix,
+        ext,
+        timestamp: metadata?.timestamp,
+      );
+      savedFile = File(destinationPath);
+
+      try {
+        final writeFuture = savedFile.writeAsBytes(bytes, flush: true);
+        final hashFuture = _hashBytesInMemory(bytes);
+        final origFuture = archiveOriginal();
+
+        final results = await Future.wait([writeFuture, hashFuture, origFuture]);
+        sha256 = results[1] as String;
+        final origRes = results[2] as ({String? path, String? sha256});
+        savedOriginalPath = origRes.path;
+        savedOriginalSha256 = origRes.sha256;
+      } catch (e) {
+        try {
+          if (await savedFile.exists()) await savedFile.delete();
+        } catch (_) {}
+        rethrow;
+      } finally {
+        _reservedPaths.remove(_cacheKey(destinationPath));
+      }
+    } else {
+      final ext = await _detectImageExtension(imageFile);
+      final destinationPath = await _uniquePath(
+        dir,
+        photoPrefix,
+        ext,
+        timestamp: metadata?.timestamp,
+      );
+      File? copiedFile;
+      try {
+        copiedFile = await imageFile.copy(destinationPath);
+        savedFile = copiedFile;
+        final results = await Future.wait([
+          computeFileSha256(savedFile),
+          archiveOriginal(),
+        ]);
+        sha256 = results[0] as String;
+        final origRes = results[1] as ({String? path, String? sha256});
+        savedOriginalPath = origRes.path;
+        savedOriginalSha256 = origRes.sha256;
+      } catch (e) {
+        if (copiedFile != null) {
           try {
-            savedOriginalSha256 =
-                await computeFileSha256(File(savedOriginalPath));
+            if (await copiedFile.exists()) await copiedFile.delete();
           } catch (_) {}
         }
-        return (path: savedOriginalPath, sha256: savedOriginalSha256);
+        rethrow;
+      } finally {
+        _reservedPaths.remove(_cacheKey(destinationPath));
       }
+    }
+
+    final effectiveOriginalSha256 = savedOriginalSha256 ??
+        _normalizeOptionalHex(rawSha256) ??
+        metadata?.originalSha256;
+    final effectiveWatermarkSealCode =
+        _normalizeOptionalSealCode(watermarkSealCode) ??
+            _normalizeOptionalSealCode(metadata?.watermarkSealCode);
+
+    await _finalizeAndIndexSavedPhoto(
+      savedFile: savedFile,
+      sha256: sha256,
+      metadata: metadata,
+      savedOriginalPath: savedOriginalPath,
+      savedOriginalSha256: effectiveOriginalSha256,
+      watermarkSealCode: effectiveWatermarkSealCode,
+      fallbackBytesLength: fileLen,
+      syncToGallery: true,
+    );
+
+    unawaited(
+      DailyReminderService.instance
+          .recordCapture(isVideo: false)
+          .catchError((Object _) {}),
+    );
+
+    return savedFile;
+  }
+
+  /// Save scanned document image bytes directly to local app storage with full
+  /// SHA-256 digest, optional archived pre-stamp/original backup,
+  /// tamper-evident capture/metadata seals, and device HMAC.
+  Future<File> saveScannedPhotoBytes(
+    Uint8List bytes, {
+    MediaMetadata? metadata,
+    Uint8List? originalRawBytes,
+    File? originalRawFile,
+    String? rawSha256,
+    String? watermarkSealCode,
+    bool syncToGallery = true,
+    @visibleForTesting Directory? targetDirectory,
+  }) async {
+    if (bytes.isEmpty) {
+      throw ArgumentError(
+        AppStrings.t(
+          'Dữ liệu ảnh quét không được rỗng.',
+          'Scan image data cannot be empty.',
+        ),
+      );
+    }
+
+    final dir = targetDirectory ?? await _photosDirectory;
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final ext = _isPngBytes(bytes) ? 'png' : 'jpg';
+    final destinationPath = await _uniquePath(dir, 'SCAN', ext);
+    final savedFile = File(destinationPath);
+
+    final String sha256;
+    final String? savedOriginalPath;
+    final String? savedOriginalSha256;
+
+    try {
+      final results = await Future.wait([
+        savedFile.writeAsBytes(bytes, flush: true),
+        _hashBytesInMemory(bytes),
+        _archiveOriginalMedia(
+          metadata: metadata,
+          originalRawBytes: originalRawBytes,
+          originalRawFile: originalRawFile,
+          targetDirectory: targetDirectory,
+        ),
+      ]);
+      sha256 = results[1] as String;
+      final origRes = results[2] as ({String? path, String? sha256});
+      savedOriginalPath = origRes.path;
+      savedOriginalSha256 = origRes.sha256;
+    } catch (e) {
+      try {
+        if (await savedFile.exists()) await savedFile.delete();
+      } catch (_) {}
+      rethrow;
+    } finally {
+      _reservedPaths.remove(_cacheKey(destinationPath));
+    }
+
+    final effectiveOriginalSha256 = savedOriginalSha256 ??
+        _normalizeOptionalHex(rawSha256) ??
+        metadata?.originalSha256;
+    final effectiveWatermarkSealCode =
+        _normalizeOptionalSealCode(watermarkSealCode) ??
+            _normalizeOptionalSealCode(metadata?.watermarkSealCode);
+
+    await _finalizeAndIndexSavedPhoto(
+      savedFile: savedFile,
+      sha256: sha256,
+      metadata: metadata,
+      savedOriginalPath: savedOriginalPath,
+      savedOriginalSha256: effectiveOriginalSha256,
+      watermarkSealCode: effectiveWatermarkSealCode,
+      fallbackBytesLength: bytes.length,
+      syncToGallery: syncToGallery,
+    );
+
+    return savedFile;
+  }
+
+  Future<({String? path, String? sha256})> _archiveOriginalMedia({
+    required MediaMetadata? metadata,
+    Uint8List? originalRawBytes,
+    File? originalRawFile,
+    Directory? targetDirectory,
+  }) async {
+    final String? savedOriginalPath = metadata?.originalPath;
+    String? savedOriginalSha256 = metadata?.originalSha256;
+
+    Future<Directory> resolveOrigDir() async {
+      final origDir = targetDirectory != null
+          ? Directory('${targetDirectory.path}/Originals')
+          : await _originalsDirectory;
+      if (!await origDir.exists()) {
+        await origDir.create(recursive: true);
+      }
+      return origDir;
+    }
+
+    if (originalRawBytes != null && originalRawBytes.isNotEmpty) {
+      String? reservedOrigDest;
+      try {
+        final origDir = await resolveOrigDir();
+        final origExt = _isPngBytes(originalRawBytes) ? 'png' : 'jpg';
+        final origDest = await _uniquePath(origDir, 'ORIG', origExt);
+        reservedOrigDest = origDest;
+        final origFile = File(origDest);
+        final results = await Future.wait([
+          origFile.writeAsBytes(originalRawBytes, flush: false),
+          _hashBytesInMemory(originalRawBytes),
+        ]);
+        return (path: origFile.path, sha256: results[1] as String);
+      } catch (e) {
+        debugPrint('StorageService: original raw bytes archive warning: $e');
+      } finally {
+        if (reservedOrigDest != null) {
+          _reservedPaths.remove(_cacheKey(reservedOrigDest));
+        }
+      }
+    }
+
+    if (originalRawFile != null) {
       String? reservedOrigDest;
       try {
         if (await originalRawFile.exists()) {
-          final origDir = await _originalsDirectory;
+          final origDir = await resolveOrigDir();
           final origExt = await _detectImageExtension(originalRawFile);
           final origDest = await _uniquePath(origDir, 'ORIG', origExt);
           reservedOrigDest = origDest;
@@ -1622,180 +2186,15 @@ class StorageService {
           _reservedPaths.remove(_cacheKey(reservedOrigDest));
         }
       }
-      return (path: savedOriginalPath, sha256: savedOriginalSha256);
-    }
-
-    final File savedFile;
-    final String sha256;
-    final String? savedOriginalPath;
-    final String? savedOriginalSha256;
-
-    if (fileLen <= _fullHashMaxBytes) {
-      // Single read in memory -> detect header + write + isolate hash + archive concurrently
-      final bytes = await imageFile.readAsBytes();
-      final ext = _isPngBytes(bytes, path: imageFile.path) ? 'png' : 'jpg';
-      final destinationPath = await _uniquePath(dir, 'FUL', ext);
-      savedFile = File(destinationPath);
-
+    } else if (savedOriginalPath != null &&
+        savedOriginalSha256 == null &&
+        await File(savedOriginalPath).exists()) {
       try {
-        final writeFuture = savedFile.writeAsBytes(bytes, flush: false);
-        final hashFuture = _hashBytesInMemory(bytes);
-        final origFuture = archiveOriginal();
-
-        final results = await Future.wait([writeFuture, hashFuture, origFuture]);
-        sha256 = results[1] as String;
-        final origRes = results[2] as ({String? path, String? sha256});
-        savedOriginalPath = origRes.path;
-        savedOriginalSha256 = origRes.sha256;
-      } finally {
-        _reservedPaths.remove(_cacheKey(destinationPath));
-      }
-    } else {
-      final ext = await _detectImageExtension(imageFile);
-      final destinationPath = await _uniquePath(dir, 'FUL', ext);
-      try {
-        savedFile = await imageFile.copy(destinationPath);
-        final results = await Future.wait([
-          computeFileSha256(savedFile),
-          archiveOriginal(),
-        ]);
-        sha256 = results[0] as String;
-        final origRes = results[1] as ({String? path, String? sha256});
-        savedOriginalPath = origRes.path;
-        savedOriginalSha256 = origRes.sha256;
-      } finally {
-        _reservedPaths.remove(_cacheKey(destinationPath));
-      }
+        savedOriginalSha256 = await computeFileSha256(File(savedOriginalPath));
+      } catch (_) {}
     }
 
-    await _finalizeAndIndexSavedPhoto(
-      savedFile: savedFile,
-      sha256: sha256,
-      metadata: metadata,
-      savedOriginalPath: savedOriginalPath,
-      savedOriginalSha256: savedOriginalSha256,
-      fallbackBytesLength: fileLen,
-      syncToGallery: true,
-    );
-
-    return savedFile;
-  }
-
-  /// Save scanned document image bytes directly to local app storage with full
-  /// SHA-256 digest, optional archived pre-stamp/original backup,
-  /// tamper-evident capture/metadata seals, and device HMAC.
-  Future<File> saveScannedPhotoBytes(
-    Uint8List bytes, {
-    MediaMetadata? metadata,
-    Uint8List? originalRawBytes,
-    File? originalRawFile,
-    bool syncToGallery = true,
-    @visibleForTesting Directory? targetDirectory,
-  }) async {
-    if (bytes.isEmpty) {
-      throw ArgumentError('Dữ liệu ảnh quét không được rỗng.');
-    }
-    if (kIsWeb) {
-      return savePhotoBytesForWeb(bytes, metadata: metadata);
-    }
-
-    final dir = targetDirectory ?? await _photosDirectory;
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    final ext = _isPngBytes(bytes) ? 'png' : 'jpg';
-    final destinationPath = await _uniquePath(dir, 'SCAN', ext);
-    final savedFile = File(destinationPath);
-
-    Future<({String? path, String? sha256})> archiveScanOriginal() async {
-      String? savedOriginalPath = metadata?.originalPath;
-      String? savedOriginalSha256 = metadata?.originalSha256;
-
-      if (originalRawBytes != null && originalRawBytes.isNotEmpty) {
-        String? reservedOrigDest;
-        try {
-          final origDir = targetDirectory != null
-              ? Directory('${targetDirectory.path}/Originals')
-              : await _originalsDirectory;
-          if (!await origDir.exists()) {
-            await origDir.create(recursive: true);
-          }
-          final origExt = _isPngBytes(originalRawBytes) ? 'png' : 'jpg';
-          final origDest = await _uniquePath(origDir, 'ORIG', origExt);
-          reservedOrigDest = origDest;
-          final origFile = File(origDest);
-          final origHash = await Future.wait([
-            origFile.writeAsBytes(originalRawBytes, flush: false),
-            _hashBytesInMemory(originalRawBytes),
-          ]);
-          return (path: origFile.path, sha256: origHash[1] as String);
-        } catch (e) {
-          debugPrint('StorageService: scan original bytes archive warning: $e');
-        } finally {
-          if (reservedOrigDest != null) {
-            _reservedPaths.remove(_cacheKey(reservedOrigDest));
-          }
-        }
-      }
-
-      if (originalRawFile != null) {
-        String? reservedOrigDest;
-        try {
-          if (await originalRawFile.exists()) {
-            final origDir = targetDirectory != null
-                ? Directory('${targetDirectory.path}/Originals')
-                : await _originalsDirectory;
-            if (!await origDir.exists()) {
-              await origDir.create(recursive: true);
-            }
-            final origExt = await _detectImageExtension(originalRawFile);
-            final origDest = await _uniquePath(origDir, 'ORIG', origExt);
-            reservedOrigDest = origDest;
-            final copiedOrig = await originalRawFile.copy(origDest);
-            final origHash = await computeFileSha256(copiedOrig);
-            return (path: copiedOrig.path, sha256: origHash);
-          }
-        } catch (e) {
-          debugPrint('StorageService: scan original file archive warning: $e');
-        } finally {
-          if (reservedOrigDest != null) {
-            _reservedPaths.remove(_cacheKey(reservedOrigDest));
-          }
-        }
-      }
-
-      return (path: savedOriginalPath, sha256: savedOriginalSha256);
-    }
-
-    final String sha256;
-    final String? savedOriginalPath;
-    final String? savedOriginalSha256;
-
-    try {
-      final results = await Future.wait([
-        savedFile.writeAsBytes(bytes, flush: false),
-        _hashBytesInMemory(bytes),
-        archiveScanOriginal(),
-      ]);
-      sha256 = results[1] as String;
-      final origRes = results[2] as ({String? path, String? sha256});
-      savedOriginalPath = origRes.path;
-      savedOriginalSha256 = origRes.sha256;
-    } finally {
-      _reservedPaths.remove(_cacheKey(destinationPath));
-    }
-
-    await _finalizeAndIndexSavedPhoto(
-      savedFile: savedFile,
-      sha256: sha256,
-      metadata: metadata,
-      savedOriginalPath: savedOriginalPath,
-      savedOriginalSha256: savedOriginalSha256,
-      fallbackBytesLength: bytes.length,
-      syncToGallery: syncToGallery,
-    );
-
-    return savedFile;
+    return (path: savedOriginalPath, sha256: savedOriginalSha256);
   }
 
   Future<void> _finalizeAndIndexSavedPhoto({
@@ -1804,16 +2203,19 @@ class StorageService {
     required MediaMetadata? metadata,
     required String? savedOriginalPath,
     required String? savedOriginalSha256,
+    String? watermarkSealCode,
     required int fallbackBytesLength,
     required bool syncToGallery,
   }) async {
+    MediaMetadata? finalMeta;
     try {
       final baseMeta = metadata ?? MediaMetadata(timestamp: DateTime.now());
-      final finalMeta = await _sealNewCaptureMetadata(
+      finalMeta = await _sealNewCaptureMetadata(
         baseMeta.copyWith(
           sha256Hash: sha256,
           originalPath: savedOriginalPath,
           originalSha256: savedOriginalSha256,
+          watermarkSealCode: watermarkSealCode,
         ),
       );
       await _writeMetadataAtomically(
@@ -1825,7 +2227,7 @@ class StorageService {
       debugPrint('StorageService: Failed to write photo metadata sidecar: $e');
     }
 
-    _cacheMutationEpoch++;
+    _bumpMediaVersion();
     _prependCachedPhoto(savedFile);
     if (_cachedStats != null) {
       int addedBytes = fallbackBytesLength;
@@ -1841,17 +2243,104 @@ class StorageService {
     }
 
     if (syncToGallery) {
-      // Non-blocking native device album sync
-      try {
-        unawaited(
-          Gal.putImage(savedFile.path, album: albumName).catchError((Object e) {
-            debugPrint(
-              'StorageService: Gal.putImage warning (offline save persisted): $e',
-            );
-          }),
+      _syncMediaToGallery(
+        savedFile.path,
+        isVideo: false,
+        portableMetadata: finalMeta ?? metadata,
+      );
+      if (savedOriginalPath != null && savedOriginalPath.isNotEmpty) {
+        _syncMediaToGallery(
+          savedOriginalPath,
+          isVideo: false,
+          targetAlbumName: '${albumName}_Originals',
         );
+      }
+    }
+  }
+
+  static const MethodChannel _dcimSyncCh =
+      MethodChannel('com.fulook.fulook/camera_lens');
+
+  void _syncMediaToGallery(
+    String filePath, {
+    required bool isVideo,
+    MediaMetadata? portableMetadata,
+    String? targetAlbumName,
+  }) {
+    unawaited(
+      _syncMediaToGalleryAsync(
+        filePath,
+        isVideo: isVideo,
+        portableMetadata: portableMetadata,
+        targetAlbumName: targetAlbumName,
+      ),
+    );
+  }
+
+  Future<void> _syncMediaToGalleryAsync(
+    String filePath, {
+    required bool isVideo,
+    MediaMetadata? portableMetadata,
+    String? targetAlbumName,
+  }) async {
+    final resolvedAlbum =
+        (targetAlbumName != null && targetAlbumName.trim().isNotEmpty)
+            ? targetAlbumName.trim()
+            : albumName;
+    String syncPath = filePath;
+    File? tempEmbeddedFile;
+    if (!isVideo && portableMetadata != null) {
+      try {
+        final raw = await File(filePath).readAsBytes();
+        final embedded = embedFulookMetadataInImageBytes(raw, portableMetadata);
+        if (!identical(embedded, raw) && embedded.length != raw.length) {
+          final tmpDir = await getTemporaryDirectory();
+          final syncDir = Directory('${tmpDir.path}/fulook_sync');
+          if (!await syncDir.exists()) {
+            await syncDir.create(recursive: true);
+          }
+          final baseName = filePath.split(RegExp(r'[/\\]')).last;
+          tempEmbeddedFile = File('${syncDir.path}/$baseName');
+          await tempEmbeddedFile.writeAsBytes(embedded, flush: false);
+          syncPath = tempEmbeddedFile.path;
+        }
+      } catch (_) {}
+    }
+    try {
+      if (Platform.isAndroid) {
+        try {
+          final ok = await _dcimSyncCh.invokeMethod<bool>('saveToDcimAlbum', {
+            'path': syncPath,
+            'album': resolvedAlbum,
+            'isVideo': isVideo,
+          });
+          if (ok == true) return;
+        } on MissingPluginException {
+          // Fall through to Gal in unit-test environments or if channel is absent.
+        } catch (e) {
+          debugPrint('StorageService: saveToDcimAlbum warning: $e');
+        }
+      }
+      // Non-blocking native device album sync fallback (iOS & legacy Android).
+      final String? targetAlbum =
+          (isVideo && Platform.isAndroid) ? null : resolvedAlbum;
+      try {
+        await (isVideo
+            ? Gal.putVideo(syncPath, album: targetAlbum)
+            : Gal.putImage(syncPath, album: targetAlbum));
       } catch (e) {
-        debugPrint('StorageService: Gal.putImage sync warning: $e');
+        final op = isVideo ? 'Gal.putVideo' : 'Gal.putImage';
+        debugPrint(
+          'StorageService: $op warning (offline save persisted): $e',
+        );
+      }
+    } finally {
+      if (tempEmbeddedFile != null) {
+        try {
+          if (await tempEmbeddedFile.exists()) {
+            await tempEmbeddedFile.delete();
+          }
+        } catch (_) {}
       }
     }
   }
@@ -1859,12 +2348,22 @@ class StorageService {
   /// Save recorded video file to app directory, compute SHA-256 digest,
   /// persist sidecar `<savedPath>.meta.json`, and sync to device album non-blocking.
   Future<File> saveVideo(File videoFile, {MediaMetadata? metadata}) async {
-    if (kIsWeb) return videoFile;
     final dir = await _photosDirectory;
-    final destinationPath = await _uniquePath(dir, 'VID', 'mp4');
+    final destinationPath = await _uniquePath(
+      dir,
+      'VID',
+      'mp4',
+      timestamp: metadata?.timestamp,
+    );
     final File savedFile;
     try {
       savedFile = await videoFile.copy(destinationPath);
+    } catch (e) {
+      final partial = File(destinationPath);
+      try {
+        if (await partial.exists()) await partial.delete();
+      } catch (_) {}
+      rethrow;
     } finally {
       _reservedPaths.remove(_cacheKey(destinationPath));
     }
@@ -1884,7 +2383,7 @@ class StorageService {
       debugPrint('StorageService: Failed to write video metadata sidecar: $e');
     }
 
-    _cacheMutationEpoch++;
+    _bumpMediaVersion();
     _prependCachedPhoto(savedFile);
     if (_cachedStats != null) {
       int addedBytes = 0;
@@ -1894,40 +2393,145 @@ class StorageService {
       _adjustCachedStats(deltaBytes: addedBytes, deltaVideos: 1);
     }
 
-    // Non-blocking native device album sync
-    try {
-      unawaited(
-        Gal.putVideo(savedFile.path, album: albumName).catchError((Object e) {
-          debugPrint(
-            'StorageService: Gal.putVideo warning (offline save persisted): $e',
-          );
-        }),
-      );
-    } catch (e) {
-      debugPrint('StorageService: Gal.putVideo sync warning: $e');
-    }
+    _syncMediaToGallery(savedFile.path, isVideo: true);
+
+    unawaited(
+      DailyReminderService.instance
+          .recordCapture(isVideo: true)
+          .catchError((Object _) {}),
+    );
 
     return savedFile;
   }
 
-  /// Load sidecar [MediaMetadata] from `<file.path>.meta.json` (or Web memory
-  /// store) if present.
-  Future<MediaMetadata?> loadMediaMetadata(File file) async {
-    if (_useWebStore(file.path)) {
-      final entry = _webEntriesMap[_cacheKey(file.path)];
-      if (entry == null) {
-        _removeMetaCache(file.path);
+  static const String _pendingVideoDraftFilename =
+      '_pending_video_draft.meta.json';
+
+  Future<File> _pendingVideoDraftFile() async {
+    final dir = await _photosDirectory;
+    return File('${dir.path}${Platform.pathSeparator}$_pendingVideoDraftFilename');
+  }
+
+  /// Persist a video's start metadata immediately when recording begins so
+  /// long recordings interrupted by battery loss or OS kill keep field data.
+  Future<void> savePendingVideoDraftMetadata(MediaMetadata metadata) async {
+    try {
+      final draftFile = await _pendingVideoDraftFile();
+      await _writeMetadataAtomically(draftFile, metadata);
+    } catch (e) {
+      debugPrint('StorageService savePendingVideoDraftMetadata error: $e');
+    }
+  }
+
+  /// Remove the pending video draft once normal video saving completes.
+  Future<void> clearPendingVideoDraftMetadata() async {
+    try {
+      final draftFile = await _pendingVideoDraftFile();
+      if (await draftFile.exists()) {
+        await draftFile.delete();
+      }
+    } catch (_) {}
+  }
+
+  /// Recover an interrupted recording's cached `.mp4` (if any) using the saved
+  /// draft metadata, returning the saved [File] or null.
+  Future<File?> recoverPendingVideoDraftIfNeeded() async {
+    try {
+      final draftFile = await _pendingVideoDraftFile();
+      if (!await draftFile.exists()) return null;
+
+      MediaMetadata? draftMeta;
+      try {
+        final raw = await draftFile.readAsString();
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<String, dynamic>) {
+            draftMeta = MediaMetadata.fromMap(decoded);
+          }
+        }
+      } catch (_) {}
+
+      if (draftMeta == null) {
+        await clearPendingVideoDraftMetadata();
         return null;
       }
-      _putMetaCache(file.path, entry.metadata);
-      return entry.metadata;
+
+      final minModified = draftMeta.timestamp.subtract(
+        const Duration(seconds: 5),
+      );
+      final searchDirs = <Directory>[];
+      try {
+        searchDirs.add(await getTemporaryDirectory());
+      } catch (_) {
+        searchDirs.add(Directory.systemTemp);
+      }
+
+      File? newestMp4;
+      DateTime? newestMod;
+      for (final dir in searchDirs) {
+        try {
+          if (!await dir.exists()) continue;
+          await for (final entity in dir.list(followLinks: false)) {
+            if (entity is! File) continue;
+            if (!entity.path.toLowerCase().endsWith('.mp4')) continue;
+            try {
+              final stat = await entity.stat();
+              if (stat.size <= 16 * 1024) continue;
+              if (stat.modified.isBefore(minModified)) continue;
+              if (newestMod == null || stat.modified.isAfter(newestMod)) {
+                newestMod = stat.modified;
+                newestMp4 = entity;
+              }
+            } catch (_) {}
+          }
+        } catch (_) {}
+      }
+
+      if (newestMp4 == null) {
+        await clearPendingVideoDraftMetadata();
+        return null;
+      }
+
+      final recovered = await saveVideo(newestMp4, metadata: draftMeta);
+      try {
+        if (newestMp4.path != recovered.path && await newestMp4.exists()) {
+          await newestMp4.delete();
+        }
+      } catch (_) {}
+      await clearPendingVideoDraftMetadata();
+      return recovered;
+    } catch (e) {
+      debugPrint('StorageService recoverPendingVideoDraftIfNeeded error: $e');
+      await clearPendingVideoDraftMetadata();
+      return null;
+    }
+  }
+
+  /// Load sidecar [MediaMetadata] from in-memory cache first, then `<file.path>.meta.json`
+  /// (or Web memory store) if present. Set [bypassCache] when performing
+  /// cryptographic verification against disk.
+  Future<MediaMetadata?> loadMediaMetadata(
+    File file, {
+    bool bypassCache = false,
+  }) async {
+    if (!bypassCache) {
+      final cached = _metaMemoryCache[_cacheKey(file.path)];
+      if (cached != null) return cached;
     }
     try {
       final metaFile = File(metadataPathFor(file.path));
       if (!await metaFile.exists()) {
+        final embedded = await extractFulookMetadataFromFile(file);
+        if (embedded != null) {
+          _embeddedRecoveredPaths.add(_cacheKey(file.path));
+          _putMetaCache(file.path, embedded);
+          return embedded;
+        }
+        _embeddedRecoveredPaths.remove(_cacheKey(file.path));
         _removeMetaCache(file.path);
         return null;
       }
+      _embeddedRecoveredPaths.remove(_cacheKey(file.path));
       final raw = await metaFile.readAsString();
       if (raw.trim().isEmpty) return null;
       final decoded = jsonDecode(raw);
@@ -1952,46 +2556,36 @@ class StorageService {
   /// and return a detailed [MediaIntegrityReport].
   Future<MediaIntegrityReport> verifyMediaIntegrity(File file) async {
     final checkedAt = DateTime.now();
-    if (_useWebStore(file.path)) {
-      final entry = _webEntriesMap[_cacheKey(file.path)];
-      if (entry == null) {
-        return MediaIntegrityReport(
-          status: IntegrityStatus.missingFile,
-          checkedAt: checkedAt,
-          detail: 'Không tìm thấy tệp trong bộ nhớ cục bộ.',
-        );
-      }
-      final liveSha = await _hashBytesInMemory(entry.bytes);
-      return _evaluateMetadataAgainstLiveHash(
-        meta: entry.metadata,
-        liveSha256: liveSha,
-        checkedAt: checkedAt,
-        checkOriginalFile: false,
-      );
-    }
 
     try {
       if (!await file.exists()) {
         return MediaIntegrityReport(
           status: IntegrityStatus.missingFile,
           checkedAt: checkedAt,
-          detail: 'Tệp không tồn tại trên thiết bị.',
+          detail: AppStrings.t(
+            'Tệp không tồn tại trên thiết bị.',
+            'File does not exist on device.',
+          ),
         );
       }
-      final meta = await loadMediaMetadata(file);
+      final meta = await loadMediaMetadata(file, bypassCache: true);
       final liveSha = await computeFileSha256(file);
       return await _evaluateMetadataAgainstLiveHash(
         meta: meta,
         liveSha256: liveSha,
         checkedAt: checkedAt,
         checkOriginalFile: true,
+        mediaFile: file,
       );
     } catch (e) {
       debugPrint('StorageService verifyMediaIntegrity error: $e');
       return MediaIntegrityReport(
         status: IntegrityStatus.unsealed,
         checkedAt: checkedAt,
-        detail: 'Lỗi kiểm tra toàn vẹn: $e',
+        detail: AppStrings.t(
+          'Không thể đọc hoặc kiểm tra tệp này.',
+          'Unable to read or verify this file.',
+        ),
       );
     }
   }
@@ -2001,6 +2595,7 @@ class StorageService {
     required String liveSha256,
     required DateTime checkedAt,
     required bool checkOriginalFile,
+    File? mediaFile,
   }) async {
     final storedSha = meta?.sha256Hash?.trim().toUpperCase();
     if (meta == null || storedSha == null || storedSha.isEmpty) {
@@ -2009,18 +2604,39 @@ class StorageService {
         liveSha256: liveSha256,
         storedSha256: storedSha,
         checkedAt: checkedAt,
-        detail: 'Tệp chưa có dữ liệu niêm phong SHA-256.',
+        detail: AppStrings.t(
+          'Tệp chưa có dữ liệu niêm phong SHA-256.',
+          'File does not have a SHA-256 seal yet.',
+        ),
       );
     }
 
-    if (!_constantTimeHexEquals(storedSha, liveSha256)) {
+    bool liveMatchesStored = _constantTimeHexEquals(storedSha, liveSha256);
+    if (!liveMatchesStored && mediaFile != null && !isVideoFile(mediaFile)) {
+      try {
+        final rawBytes = await mediaFile.readAsBytes();
+        final stripped = stripFulookEmbeddedMetadataFromBytes(rawBytes);
+        if (stripped != null) {
+          final strippedSha = computeBytesSha256(stripped);
+          if (_constantTimeHexEquals(storedSha, strippedSha)) {
+            liveMatchesStored = true;
+            liveSha256 = strippedSha;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!liveMatchesStored) {
       return MediaIntegrityReport(
         status: IntegrityStatus.fileTampered,
         liveSha256: liveSha256,
         storedSha256: storedSha,
         originalStoredSha256: meta.originalSha256,
         checkedAt: checkedAt,
-        detail: 'SHA-256 tệp thực tế không khớp dấu vân tay đã lưu.',
+        detail: AppStrings.t(
+          'SHA-256 tệp thực tế không khớp dấu vân tay đã lưu.',
+          'Live file SHA-256 does not match the stored fingerprint.',
+        ),
       );
     }
 
@@ -2046,7 +2662,10 @@ class StorageService {
             originalStoredSha256: origStoredSha,
             originalValid: false,
             checkedAt: checkedAt,
-            detail: 'Tệp ảnh gốc lưu trữ đã bị sửa đổi.',
+            detail: AppStrings.t(
+              'Tệp ảnh gốc lưu trữ đã bị sửa đổi.',
+              'Archived original photo file was modified.',
+            ),
           );
         }
       }
@@ -2056,19 +2675,23 @@ class StorageService {
     final storedMetaSeal = meta.metadataSealSha256?.trim().toUpperCase();
     final storedHmac = meta.deviceHmacSha256?.trim().toUpperCase();
 
-    // Legacy hash-only sidecar (created before seals existed).
+    // Legacy hash-only sidecar (created before seals existed) lacks
+    // cryptographic seals/HMAC, so report as unsealed rather than verified.
     if (storedCaptureSeal == null &&
         storedMetaSeal == null &&
         storedHmac == null) {
       return MediaIntegrityReport(
-        status: IntegrityStatus.verified,
+        status: IntegrityStatus.unsealed,
         liveSha256: liveSha256,
         storedSha256: storedSha,
         originalLiveSha256: origLiveSha,
         originalStoredSha256: origStoredSha,
         originalValid: origValid,
         checkedAt: checkedAt,
-        detail: 'Khớp SHA-256 tệp (chế độ chỉ mục cũ).',
+        detail: AppStrings.t(
+          'Tệp chỉ có mã SHA-256 cũ, chưa có niêm phong HMAC.',
+          'File only has a legacy SHA-256 hash without an HMAC seal.',
+        ),
       );
     }
 
@@ -2086,7 +2709,10 @@ class StorageService {
         captureSealValid: false,
         metadataSealValid: false,
         checkedAt: checkedAt,
-        detail: 'Thiếu trường niêm phong metadata bắt buộc.',
+        detail: AppStrings.t(
+          'Thiếu trường niêm phong metadata bắt buộc.',
+          'Required metadata seal fields are missing.',
+        ),
       );
     }
 
@@ -2110,10 +2736,26 @@ class StorageService {
         storedHmac,
         meta.hmacProvider,
       );
+    } else {
+      hmacOk = false;
     }
 
-    final tamperedMetadata = !captureOk || !metaOk || (hmacOk == false);
-    if (tamperedMetadata) {
+    final storedWatermarkSeal = meta.watermarkSealCode?.trim().toUpperCase();
+    bool? watermarkSealOk;
+    if (storedWatermarkSeal != null && storedWatermarkSeal.isNotEmpty) {
+      final sealAnchorHex =
+          (origStoredSha != null && origStoredSha.isNotEmpty)
+              ? origStoredSha
+              : storedSha;
+      watermarkSealOk =
+          verifyCompactCode(storedWatermarkSeal, sealAnchorHex) ||
+              verifyCompactCode(storedWatermarkSeal, storedSha);
+    }
+
+    final sealsBroken = !captureOk ||
+        !metaOk ||
+        (watermarkSealOk == false);
+    if (sealsBroken) {
       return MediaIntegrityReport(
         status: IntegrityStatus.metadataTampered,
         liveSha256: liveSha256,
@@ -2124,8 +2766,32 @@ class StorageService {
         captureSealValid: captureOk,
         metadataSealValid: metaOk,
         hmacValid: hmacOk,
+        watermarkSealValid: watermarkSealOk,
         checkedAt: checkedAt,
-        detail: 'Metadata hoặc niêm phong HMAC không khớp.',
+        detail: AppStrings.t(
+          'Metadata hoặc niêm phong không khớp.',
+          'Metadata or seal does not match.',
+        ),
+      );
+    }
+
+    if (hmacOk != true) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.unsealed,
+        liveSha256: liveSha256,
+        storedSha256: storedSha,
+        originalLiveSha256: origLiveSha,
+        originalStoredSha256: origStoredSha,
+        originalValid: origValid,
+        captureSealValid: captureOk,
+        metadataSealValid: metaOk,
+        hmacValid: hmacOk,
+        watermarkSealValid: watermarkSealOk,
+        checkedAt: checkedAt,
+        detail: AppStrings.t(
+          'Tệp và thông số nguyên vẹn, nhưng khóa thiết bị đã đổi (do cài lại app).',
+          'File and metadata are intact, but the device key changed (e.g. after reinstalling the app).',
+        ),
       );
     }
 
@@ -2140,8 +2806,119 @@ class StorageService {
       metadataSealValid: metaOk,
       hmacValid: hmacOk,
       chainValid: meta.prevChainSha256 != null,
+      watermarkSealValid: watermarkSealOk,
       checkedAt: checkedAt,
-      detail: 'Toàn vẹn tệp và niêm phong metadata hợp lệ.',
+      detail: AppStrings.t(
+        'Toàn vẹn tệp và niêm phong metadata hợp lệ.',
+        'File integrity and metadata seal are valid.',
+      ),
+    );
+  }
+
+  /// Verify a saved media file's cryptographic integrity AND check that a
+  /// user-supplied or OCR-read [compactCode] (e.g. `SHA:XXXX-XXXX-XXXX-XXXX`)
+  /// matches the file's sealed SHA-256, pre-watermark raw SHA-256, capture
+  /// seal, or device HMAC prefix.
+  Future<MediaIntegrityReport> verifyMediaWithCompactCode(
+    File file,
+    String compactCode, {
+    int bits = 80,
+  }) async {
+    final baseReport = await verifyMediaIntegrity(file);
+    if (baseReport.status != IntegrityStatus.verified) {
+      return baseReport;
+    }
+
+    final cleanCode = compactCode.trim();
+    if (cleanCode.isEmpty) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.metadataTampered,
+        liveSha256: baseReport.liveSha256,
+        storedSha256: baseReport.storedSha256,
+        originalLiveSha256: baseReport.originalLiveSha256,
+        originalStoredSha256: baseReport.originalStoredSha256,
+        originalValid: baseReport.originalValid,
+        captureSealValid: baseReport.captureSealValid,
+        metadataSealValid: baseReport.metadataSealValid,
+        hmacValid: baseReport.hmacValid,
+        chainValid: baseReport.chainValid,
+        watermarkSealValid: false,
+        checkedAt: DateTime.now(),
+        detail: AppStrings.t(
+          'Mã xác thực rút gọn rỗng.',
+          'Verification code is empty.',
+        ),
+      );
+    }
+
+    final meta = await loadMediaMetadata(file, bypassCache: true);
+    final candidates = <String>[
+      if (baseReport.liveSha256 != null) baseReport.liveSha256!,
+      if (baseReport.storedSha256 != null) baseReport.storedSha256!,
+      if (meta?.originalSha256 != null) meta!.originalSha256!,
+      if (meta?.captureSealSha256 != null) meta!.captureSealSha256!,
+      if (meta?.deviceHmacSha256 != null) meta!.deviceHmacSha256!,
+    ];
+
+    var matched = candidates.any(
+      (hex) => verifyCompactCode(cleanCode, hex, bits: bits),
+    );
+
+    if (!matched &&
+        meta?.captureSealSha256 != null &&
+        meta?.metadataSealSha256 != null &&
+        _hexPattern.hasMatch(cleanCode.toUpperCase())) {
+      final hmacMatch = await _verifyHmacPayload(
+        _hmacPayloadFor(
+          meta!.captureSealSha256!,
+          meta.metadataSealSha256!,
+          baseReport.storedSha256,
+        ),
+        cleanCode,
+        meta.hmacProvider,
+        allowCompactPrefix: true,
+      );
+      matched = hmacMatch == true;
+    }
+
+    if (!matched) {
+      return MediaIntegrityReport(
+        status: IntegrityStatus.metadataTampered,
+        liveSha256: baseReport.liveSha256,
+        storedSha256: baseReport.storedSha256,
+        originalLiveSha256: baseReport.originalLiveSha256,
+        originalStoredSha256: baseReport.originalStoredSha256,
+        originalValid: baseReport.originalValid,
+        captureSealValid: baseReport.captureSealValid,
+        metadataSealValid: baseReport.metadataSealValid,
+        hmacValid: baseReport.hmacValid,
+        chainValid: baseReport.chainValid,
+        watermarkSealValid: false,
+        checkedAt: DateTime.now(),
+        detail: AppStrings.t(
+          'Mã xác thực rút gọn không khớp dấu vân tay SHA-256 của tệp.',
+          'Verification code does not match the file SHA-256 fingerprint.',
+        ),
+      );
+    }
+
+    return MediaIntegrityReport(
+      status: IntegrityStatus.verified,
+      liveSha256: baseReport.liveSha256,
+      storedSha256: baseReport.storedSha256,
+      originalLiveSha256: baseReport.originalLiveSha256,
+      originalStoredSha256: baseReport.originalStoredSha256,
+      originalValid: baseReport.originalValid,
+      captureSealValid: baseReport.captureSealValid,
+      metadataSealValid: baseReport.metadataSealValid,
+      hmacValid: baseReport.hmacValid,
+      chainValid: baseReport.chainValid,
+      watermarkSealValid: true,
+      checkedAt: DateTime.now(),
+      detail: AppStrings.t(
+        'Toàn vẹn tệp và mã xác thực rút gọn hợp lệ.',
+        'File integrity and verification code are valid.',
+      ),
     );
   }
 
@@ -2149,7 +2926,8 @@ class StorageService {
   Future<BatchIntegritySummary> verifyAllMediaIntegrity({
     List<File>? files,
   }) async {
-    final targetFiles = files ?? await getSavedPhotos();
+    final targetFiles =
+        files ?? await getSavedPhotos(includeDeviceMediaFolders: false);
     final checkedAt = DateTime.now();
     final results = <BatchIntegrityItem>[];
 
@@ -2216,18 +2994,6 @@ class StorageService {
   /// Seal an existing unsealed or legacy media file with full SHA-256 + HMAC
   /// seals without altering pixel bytes.
   Future<MediaMetadata?> sealExistingMedia(File file) async {
-    if (_useWebStore(file.path)) {
-      final entry = _webEntriesMap[_cacheKey(file.path)];
-      if (entry == null) return null;
-      final sha = await _hashBytesInMemory(entry.bytes);
-      final sealed = await _sealNewCaptureMetadata(
-        entry.metadata.copyWith(sha256Hash: sha),
-      );
-      entry.metadata = sealed;
-      _putMetaCache(file.path, sealed);
-      return sealed;
-    }
-
     if (!await file.exists()) return null;
     final sha = await computeFileSha256(file);
     final existing = await loadMediaMetadata(file) ??
@@ -2267,6 +3033,8 @@ class StorageService {
       if (effectiveSha != null && effectiveSha.isNotEmpty)
         'sha256sum': formatSha256SumLine(effectiveSha, fileName),
       'originalSha256': meta?.originalSha256 ?? report.originalStoredSha256,
+      'watermarkSealCode': meta?.watermarkSealCode,
+      'watermarkSealValid': report.watermarkSealValid,
       'captureSealSha256': meta?.captureSealSha256,
       'metadataSealSha256': meta?.metadataSealSha256,
       'deviceHmacSha256': meta?.deviceHmacSha256,
@@ -2303,18 +3071,6 @@ class StorageService {
   /// [MediaMetadata.captureSealSha256] remain locked.
   Future<MediaMetadata?> updateMediaNote(File file, String newNote) async {
     final trimmed = newNote.trim();
-    if (_useWebStore(file.path)) {
-      final entry = _webEntriesMap[_cacheKey(file.path)];
-      if (entry == null) return null;
-      final edited = entry.metadata.copyWith(
-        customNote: trimmed,
-        showCustomNote: trimmed.isNotEmpty,
-      );
-      final updated = await _resealMetadataAfterNoteEdit(edited);
-      entry.metadata = updated;
-      _putMetaCache(file.path, updated);
-      return updated;
-    }
     try {
       if (!await file.exists()) return null;
       final existing = await loadMediaMetadata(file);
@@ -2355,14 +3111,18 @@ class StorageService {
   /// Atomically persist an updated [MediaMetadata] sidecar (or Web memory
   /// entry), refreshing metadata seal & HMAC, and update the memory cache.
   Future<bool> savePhotoMetadataUpdate(File file, MediaMetadata updated) async {
-    final sealed = await _resealMetadataAfterNoteEdit(updated);
-    if (_useWebStore(file.path)) {
-      final entry = _webEntriesMap[_cacheKey(file.path)];
-      if (entry == null) return false;
-      entry.metadata = sealed;
-      _putMetaCache(file.path, sealed);
-      return true;
+    MediaMetadata candidate = updated;
+    if (candidate.captureSealSha256 == null ||
+        candidate.captureSealSha256!.trim().isEmpty) {
+      final existing = await loadMediaMetadata(file, bypassCache: true);
+      if (existing?.captureSealSha256 != null &&
+          existing!.captureSealSha256!.trim().isNotEmpty) {
+        candidate = candidate.copyWith(
+          captureSealSha256: existing.captureSealSha256,
+        );
+      }
     }
+    final sealed = await _resealMetadataAfterNoteEdit(candidate);
     try {
       if (!await file.exists()) return false;
       final metaFile = File(metadataPathFor(file.path));
@@ -2378,11 +3138,6 @@ class StorageService {
   /// Calculate real local storage usage across Fulook offline storage (or Web
   /// in-memory store).
   Future<StorageStats> getLocalStorageStats() async {
-    if (kIsWeb) {
-      final stats = _computeWebStorageStats();
-      _cachedStats = stats;
-      return stats;
-    }
     try {
       final startEpoch = _cacheMutationEpoch;
       final dir = await _photosDirectory;
@@ -2403,24 +3158,13 @@ class StorageService {
           totalBytes += fileLen;
         } catch (_) {}
 
-        // Count non-empty user-visible photos & videos in top-level Fulook/ directory only
         final parentNorm = entity.parent.path.replaceAll('\\', '/');
-        if (parentNorm == rootNormalized && fileLen > 0) {
-          final lower = entity.path.toLowerCase();
-          final fileName = lower.split(RegExp(r'[/\\]')).last;
-          if (fileName.startsWith('.') ||
-              lower.endsWith('.tmp') ||
-              lower.endsWith('.part') ||
-              lower.endsWith('.meta.json') ||
-              lower.endsWith('.json') ||
-              lower.endsWith('.pdf')) {
-            continue;
-          }
-          if (isVideo(lower)) {
+        if (parentNorm == rootNormalized &&
+            fileLen > 0 &&
+            _isUserVisibleMediaPath(entity.path)) {
+          if (isVideo(entity.path)) {
             videoCount++;
-          } else if (lower.endsWith('.jpg') ||
-              lower.endsWith('.jpeg') ||
-              lower.endsWith('.png')) {
+          } else {
             photoCount++;
           }
         }
@@ -2441,10 +3185,38 @@ class StorageService {
     }
   }
 
+  static bool _isUserVisibleMediaPath(String path) {
+    final lower = path.toLowerCase();
+    final slash = math.max(lower.lastIndexOf('/'), lower.lastIndexOf('\\'));
+    final fileName = slash >= 0 ? lower.substring(slash + 1) : lower;
+    if (fileName.startsWith('.') ||
+        lower.endsWith('.tmp') ||
+        lower.endsWith('.part') ||
+        lower.endsWith('.meta.json') ||
+        lower.endsWith('.json') ||
+        lower.endsWith('.pdf')) {
+      return false;
+    }
+    return lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.mp4') ||
+        lower.endsWith('.mov');
+  }
+
   /// Helper to check if a file path is a video (.mp4 or .mov).
   static bool isVideo(String path) {
     final lower = path.toLowerCase();
     return lower.endsWith('.mp4') || lower.endsWith('.mov');
+  }
+
+  /// Returns true if [path] belongs to Fulook's own captures (app sandbox or
+  /// Fulook public album folders / IMG_ / VID_ naming).
+  static bool isFulookCapturedPath(String path) {
+    final lower = path.toLowerCase();
+    return lower.contains('fulook_photos') ||
+        lower.contains('/fulook/') ||
+        lower.contains('\\fulook\\');
   }
 
   /// Helper to check if a file is a video.
@@ -2453,12 +3225,9 @@ class StorageService {
   /// List all saved photos and videos from top-level local storage (or Web
   /// memory store), sorted newest first. Strictly skips `Originals/` &
   /// `Reports/` subdirectories and `.meta.json`/`.pdf` files.
-  Future<List<File>> getSavedPhotos() async {
-    if (kIsWeb) {
-      final result = _webEntries.map((e) => e.file).toList();
-      _cachedPhotos = List<File>.of(result);
-      return result;
-    }
+  Future<List<File>> getSavedPhotos({
+    bool includeDeviceMediaFolders = true,
+  }) async {
     try {
       final dir = await _photosDirectory;
       if (!await dir.exists()) return [];
@@ -2467,23 +3236,73 @@ class StorageService {
         final startEpoch = _cacheMutationEpoch;
         final entities =
             await dir.list(recursive: false, followLinks: false).toList();
-        final candidateFiles = entities.whereType<File>().where((f) {
-          final lower = f.path.toLowerCase();
-          final fileName = lower.split(RegExp(r'[/\\]')).last;
-          if (fileName.startsWith('.') ||
-              lower.endsWith('.tmp') ||
-              lower.endsWith('.part') ||
-              lower.endsWith('.meta.json') ||
-              lower.endsWith('.json') ||
-              lower.endsWith('.pdf')) {
-            return false;
+        final candidateFiles = entities
+            .whereType<File>()
+            .where((f) => _isUserVisibleMediaPath(f.path))
+            .toList();
+
+        // Also recover photos/videos saved in public Android album folders
+        // (survives app uninstall/reinstall when media permission is granted).
+        if (Platform.isAndroid) {
+          final seenNames = candidateFiles
+              .map((f) {
+                final b = f.path.split(RegExp(r'[/\\]')).last.toLowerCase();
+                return b.startsWith('sync_') ? b.substring(5) : b;
+              })
+              .toSet();
+          final publicDirs = <String>[
+            '/storage/emulated/0/Pictures/$albumName',
+            '/storage/emulated/0/DCIM/$albumName',
+            '/storage/emulated/0/Movies/$albumName',
+            if (includeDeviceMediaFolders) ...[
+              '/storage/emulated/0/DCIM/Camera',
+              '/storage/emulated/0/Pictures',
+            ],
+          ];
+          for (final publicDirPath in publicDirs) {
+            try {
+              final pubDir = Directory(publicDirPath);
+              if (!await pubDir.exists()) continue;
+              int scannedInDir = 0;
+              await for (final entity in pubDir.list(
+                recursive: false,
+                followLinks: false,
+              )) {
+                if (entity is! File) continue;
+                if (!_isUserVisibleMediaPath(entity.path)) continue;
+                final rawName =
+                    entity.path.split(RegExp(r'[/\\]')).last.toLowerCase();
+                final name =
+                    rawName.startsWith('sync_') ? rawName.substring(5) : rawName;
+                if (seenNames.add(name)) {
+                  candidateFiles.add(entity);
+                  scannedInDir++;
+                  if (scannedInDir >= 200) break;
+                }
+              }
+            } catch (_) {
+              // Ignore if scoped storage denies access without media permission.
+            }
           }
-          return lower.endsWith('.jpg') ||
-              lower.endsWith('.jpeg') ||
-              lower.endsWith('.png') ||
-              lower.endsWith('.mp4') ||
-              lower.endsWith('.mov');
-        }).toList();
+          try {
+            final msPaths = await _dcimSyncCh.invokeListMethod<String>(
+              'listDcimAlbumPaths',
+              {'album': albumName},
+            );
+            if (msPaths != null) {
+              for (final p in msPaths) {
+                if (!_isUserVisibleMediaPath(p)) continue;
+                final f = File(p);
+                final rawBase = p.split(RegExp(r'[/\\]')).last.toLowerCase();
+                final base =
+                    rawBase.startsWith('sync_') ? rawBase.substring(5) : rawBase;
+                if (seenNames.add(base) && await f.exists()) {
+                  candidateFiles.add(f);
+                }
+              }
+            }
+          } catch (_) {}
+        }
 
         // Pre-fetch length & modified timestamps once per file (excludes 0-byte corrupt files)
         final entries = (await Future.wait(
@@ -2511,10 +3330,13 @@ class StorageService {
         final result = entries.map((e) => e.file).toList();
         if (_cacheMutationEpoch == startEpoch) {
           _cachedPhotos = List<File>.of(result);
+          _cachedPhotosIncludesDeviceFolders = includeDeviceMediaFolders;
           return result;
         }
         if (attempt == 1) {
-          return _cachedPhotos != null
+          return (_cachedPhotos != null &&
+                  (!includeDeviceMediaFolders ||
+                      _cachedPhotosIncludesDeviceFolders))
               ? List<File>.of(_cachedPhotos!)
               : result;
         }
@@ -2552,7 +3374,7 @@ class StorageService {
   }
 
   Future<String> _hashBytesInMemory(Uint8List bytes) async {
-    if (bytes.length > 256 * 1024 && !kIsWeb) {
+    if (bytes.length > 256 * 1024) {
       return compute(_computeSha256Isolate, bytes);
     }
     return computeSha256Hex(bytes);
@@ -2566,19 +3388,12 @@ class StorageService {
   }
 
   Future<Uint8List?> _readPhotoBytes(File file) async {
-    if (_useWebStore(file.path)) {
-      return _webEntriesMap[_cacheKey(file.path)]?.bytes;
-    }
     if (!await file.exists()) return null;
     final bytes = await file.readAsBytes();
     return bytes.isEmpty ? null : bytes;
   }
 
   Future<DateTime> _resolveFallbackTimestamp(File file) async {
-    if (_useWebStore(file.path)) {
-      return _webEntriesMap[_cacheKey(file.path)]?.metadata.timestamp ??
-          DateTime.now();
-    }
     try {
       return await file.lastModified();
     } catch (_) {
@@ -2590,14 +3405,11 @@ class StorageService {
     File file,
     _PhotoTransformOp op, {
     CameraAspectRatio? cropRatio,
+    Rect? normalizedRect,
     bool createSidecarIfMissing = false,
   }) async {
-    final isWebEntry = _useWebStore(file.path);
     if (op == _PhotoTransformOp.cropAspectRatio &&
         cropRatio == CameraAspectRatio.ratioFull) {
-      if (isWebEntry) {
-        return _webEntriesMap.containsKey(_cacheKey(file.path)) ? file : null;
-      }
       return await file.exists() ? file : null;
     }
 
@@ -2612,33 +3424,13 @@ class StorageService {
         isPng: isPng,
         op: op,
         cropRatio: cropRatio,
+        normalizedRect: normalizedRect,
       ),
     );
     if (outBytes == null || outBytes.isEmpty) return null;
 
-    if (isWebEntry) {
-      final entry = _webEntriesMap[_cacheKey(file.path)];
-      if (entry == null) return null;
-      final oldLen = entry.bytes.length;
-      entry.bytes = outBytes;
-      _adjustCachedStats(deltaBytes: outBytes.length - oldLen);
-      final newHash = await _hashBytesInMemory(outBytes);
-      final updatedMeta = await _sealNewCaptureMetadata(
-        entry.metadata.copyWith(
-          sha256Hash: newHash,
-          aspectRatio:
-              (op == _PhotoTransformOp.cropAspectRatio && cropRatio != null)
-                  ? cropRatio.displayName
-                  : null,
-        ),
-      );
-      entry.metadata = updatedMeta;
-      _putMetaCache(file.path, updatedMeta);
-      return file;
-    }
-
     await _writeBytesAtomically(file, outBytes);
-    _cacheMutationEpoch++;
+    _bumpMediaVersion();
     _adjustCachedStats(deltaBytes: outBytes.length - bytes.length);
 
     final metaFile = File(metadataPathFor(file.path));
@@ -2667,6 +3459,7 @@ class StorageService {
                     isPng: _isPngBytes(origBytes, path: origPath),
                     op: op,
                     cropRatio: cropRatio,
+                    normalizedRect: normalizedRect,
                   ),
                 );
                 if (origOutBytes != null && origOutBytes.isNotEmpty) {
@@ -2753,6 +3546,22 @@ class StorageService {
     }
   }
 
+  /// Crop a saved photo to an exact normalized `[0..1]` rectangle chosen by
+  /// the user in the interactive crop editor.
+  Future<File?> cropPhotoNormalizedRect(File file, Rect normalizedRect) async {
+    try {
+      return await _applyPhotoTransform(
+        file,
+        _PhotoTransformOp.cropNormalizedRect,
+        normalizedRect: normalizedRect,
+        createSidecarIfMissing: true,
+      );
+    } catch (e) {
+      debugPrint('StorageService cropPhotoNormalizedRect error: $e');
+      return null;
+    }
+  }
+
   /// Enhance photo clarity off-thread (`contrast: 1.16, brightness: 1.04,
   /// saturation: 1.08`), overwrite atomically, and update `.meta.json` +
   /// memory cache (or Web store).
@@ -2815,9 +3624,12 @@ class StorageService {
         accuracy: afterMeta?.accuracy ?? beforeMeta?.accuracy,
         heading: afterMeta?.heading ?? beforeMeta?.heading,
         address: pickNonEmpty(afterMeta?.address, beforeMeta?.address),
-        appName: pickNonEmpty(baseMeta?.appName, beforeMeta?.appName) ?? 'FULOOK',
+        appName: 'FULOOK',
         showAppName: baseMeta?.showAppName ?? true,
-        customNote: 'Đối chiếu Trước – Sau',
+        customNote: AppStrings.t(
+          'Đối chiếu Trước – Sau',
+          'Before – After Comparison',
+        ),
         showCustomNote: true,
         watermarkPosition:
             baseMeta?.watermarkPosition ?? WatermarkPosition.bottomLeft,
@@ -2835,12 +3647,6 @@ class StorageService {
           beforeMeta?.satelliteSummary,
         ),
       );
-
-      if (kIsWeb ||
-          _isWebPath(beforeFile.path) ||
-          _isWebPath(afterFile.path)) {
-        return await savePhotoBytesForWeb(stitchedBytes, metadata: mergedMeta);
-      }
 
       final dir = await _photosDirectory;
       final tmpFile = File(
@@ -2924,39 +3730,28 @@ class StorageService {
     File photoFile,
     SettingsModel settings,
   ) async {
-    final isWebEntry = _useWebStore(photoFile.path);
     try {
-      final _WebMediaEntry? webEntry;
       final MediaMetadata? existing;
       final int oldLen;
       Uint8List? sourceBytes;
       bool usedOriginalFile = false;
 
-      if (isWebEntry) {
-        webEntry = _webEntriesMap[_cacheKey(photoFile.path)];
-        if (webEntry == null || webEntry.bytes.isEmpty) return null;
-        existing = webEntry.metadata;
-        oldLen = webEntry.bytes.length;
-        sourceBytes = webEntry.bytes;
-      } else {
-        webEntry = null;
-        if (!await photoFile.exists()) return null;
-        oldLen = await photoFile.length();
-        existing = await loadMediaMetadata(photoFile);
+      if (!await photoFile.exists()) return null;
+      oldLen = await photoFile.length();
+      existing = await loadMediaMetadata(photoFile);
 
-        final origPath = existing?.originalPath;
-        if (origPath != null && origPath.isNotEmpty) {
-          final origFile = File(origPath);
-          if (await origFile.exists()) {
-            final raw = await origFile.readAsBytes();
-            if (raw.isNotEmpty) {
-              sourceBytes = raw;
-              usedOriginalFile = true;
-            }
+      final origPath = existing?.originalPath;
+      if (origPath != null && origPath.isNotEmpty) {
+        final origFile = File(origPath);
+        if (await origFile.exists()) {
+          final raw = await origFile.readAsBytes();
+          if (raw.isNotEmpty) {
+            sourceBytes = raw;
+            usedOriginalFile = true;
           }
         }
-        sourceBytes ??= await photoFile.readAsBytes();
       }
+      sourceBytes ??= await photoFile.readAsBytes();
       if (sourceBytes.isEmpty) return null;
 
       final DateTime timestamp =
@@ -2966,9 +3761,9 @@ class StorageService {
       final lat = existing?.latitude;
       final lng = existing?.longitude;
       if (lat != null && lng != null && lat.isFinite && lng.isFinite) {
-        final needsGeoidOffset = kIsWeb ||
-            (defaultTargetPlatform != TargetPlatform.iOS &&
-                defaultTargetPlatform != TargetPlatform.macOS);
+        final needsGeoidOffset =
+            defaultTargetPlatform != TargetPlatform.iOS &&
+            defaultTargetPlatform != TargetPlatform.macOS;
         final hasValidAlt =
             existing?.altitude != null && existing!.altitude!.isFinite;
         final rawWgsAlt = hasValidAlt
@@ -2984,7 +3779,7 @@ class StorageService {
           accuracy: existing?.accuracy ?? 0.0,
           altitude: rawWgsAlt,
           altitudeAccuracy: hasValidAlt ? 5.0 : 0.0,
-          heading: -1.0,
+          heading: existing?.heading ?? -1.0,
           headingAccuracy: 0.0,
           speed: 0.0,
           speedAccuracy: 0.0,
@@ -3004,15 +3799,16 @@ class StorageService {
         }
       }
 
+      final String canonicalSourceSha =
+          _normalizeOptionalHex(existing?.originalSha256) ??
+              await _hashBytesInMemory(sourceBytes);
+
       String? shortHash;
-      if (settings.showHash) {
-        final rawHash = existing?.sha256Hash;
-        if (rawHash != null && rawHash.isNotEmpty) {
-          shortHash = shortSha256(rawHash);
-        } else {
-          shortHash = shortSha256(await _hashBytesInMemory(sourceBytes));
-        }
+      if (settings.showWatermark && settings.showHash) {
+        shortHash = shortSha256(canonicalSourceSha);
       }
+      final shouldClearSealCode =
+          usedOriginalFile && (!settings.showWatermark || !settings.showHash);
 
       final preservedNote = (settings.showCustomNote &&
               settings.customNote.trim().isEmpty &&
@@ -3055,26 +3851,8 @@ class StorageService {
       final nextBurnedIn = settings.showWatermark ||
           (!usedOriginalFile && (existing?.burnedIn ?? false));
 
-      if (webEntry != null) {
-        webEntry.bytes = stampedBytes;
-        _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
-        final newHash = await _hashBytesInMemory(stampedBytes);
-        final updatedMeta = await _sealNewCaptureMetadata(
-          webEntry.metadata.copyWith(
-            burnedIn: nextBurnedIn,
-            sha256Hash: newHash,
-            watermarkPosition: settings.watermarkPosition,
-            watermarkStyle: settings.watermarkStyle,
-            coordinateFormat: settings.coordinateFormat.name,
-          ),
-        );
-        webEntry.metadata = updatedMeta;
-        _putMetaCache(photoFile.path, updatedMeta);
-        return photoFile;
-      }
-
       await _writeBytesAtomically(photoFile, stampedBytes);
-      _cacheMutationEpoch++;
+      _bumpMediaVersion();
       _adjustCachedStats(deltaBytes: stampedBytes.length - oldLen);
 
       final newHash = await _hashBytes(photoFile, stampedBytes);
@@ -3082,6 +3860,9 @@ class StorageService {
         (existing ?? MediaMetadata(timestamp: timestamp)).copyWith(
           burnedIn: nextBurnedIn,
           sha256Hash: newHash,
+          originalSha256: canonicalSourceSha,
+          watermarkSealCode: shortHash,
+          clearWatermarkSealCode: shouldClearSealCode,
           watermarkPosition: settings.watermarkPosition,
           watermarkStyle: settings.watermarkStyle,
           coordinateFormat: settings.coordinateFormat.name,
@@ -3102,21 +3883,10 @@ class StorageService {
 
   /// Delete a photo or video from local app storage (or Web memory store),
   /// along with its `.meta.json` sidecar file if present so no orphan files remain.
-  Future<bool> deletePhoto(File photoFile) async {
-    if (_useWebStore(photoFile.path)) {
-      final key = _cacheKey(photoFile.path);
-      final removed = _webEntriesMap.remove(key);
-      _webEntries.removeWhere((e) => _cacheKey(e.file.path) == key);
-      _removeCachedPhoto(photoFile.path);
-      _removeMetaCache(photoFile.path);
-      if (removed == null) return false;
-      _adjustCachedStats(
-        deltaBytes: -removed.bytes.length,
-        deltaPhotos: removed.isVideo ? 0 : -1,
-        deltaVideos: removed.isVideo ? -1 : 0,
-      );
-      return true;
-    }
+  Future<bool> deletePhoto(
+    File photoFile, {
+    bool syncDcimDelete = true,
+  }) async {
     int removedBytes = 0;
     final wasVideo = isVideoFile(photoFile);
     final cachedOrDiskMeta =
@@ -3137,6 +3907,10 @@ class StorageService {
       }
     } catch (e) {
       debugPrint('StorageService deletePhoto error: $e');
+    }
+
+    if (deleted) {
+      unawaited(GalleryAlbumService.instance.removePathEverywhere(photoFile.path));
     }
 
     // Clean up archived unwatermarked original if stored under Fulook/Originals
@@ -3173,22 +3947,523 @@ class StorageService {
     final key = _cacheKey(photoFile.path);
     final wasInCache = _cachedPhotos?.any((f) => _cacheKey(f.path) == key) ?? false;
 
-    _cacheMutationEpoch++;
-    _removeCachedPhoto(photoFile.path);
-    _removeMetaCache(photoFile.path);
-    if (deleted || wasInCache) {
-      _adjustCachedStats(
-        deltaBytes: -removedBytes,
-        deltaPhotos: wasVideo ? 0 : -1,
-        deltaVideos: wasVideo ? -1 : 0,
+    if (deleted) {
+      _bumpMediaVersion();
+      _removeCachedPhoto(photoFile.path);
+      _removeMetaCache(photoFile.path);
+      _embeddedRecoveredPaths.remove(key);
+      if (wasInCache || removedBytes > 0) {
+        _adjustCachedStats(
+          deltaBytes: -removedBytes,
+          deltaPhotos: wasVideo ? 0 : -1,
+          deltaVideos: wasVideo ? -1 : 0,
+        );
+      }
+      unawaited(
+        getSavedPhotos(includeDeviceMediaFolders: false)
+            .then(
+              (files) => DailyReminderService.instance
+                  .reconcileTodayCountFromFiles(files, isVideoFile),
+            )
+            .then((_) => DailyReminderService.instance.refreshAndReschedule())
+            .catchError((Object _) {}),
       );
+    }
+
+    if (syncDcimDelete && Platform.isAndroid) {
+      final sepIdx = math.max(
+        photoFile.path.lastIndexOf('/'),
+        photoFile.path.lastIndexOf('\\'),
+      );
+      final fileName = sepIdx >= 0
+          ? photoFile.path.substring(sepIdx + 1)
+          : photoFile.path;
+      if (fileName.isNotEmpty) {
+        unawaited(
+          _dcimSyncCh
+              .invokeMethod<int>('deleteFromDcimAlbum', {
+                'fileNames': [fileName, 'sync_$fileName'],
+                'album': 'Fulook',
+              })
+              .then((_) {})
+              .catchError((_) {}),
+        );
+      }
     }
 
     return deleted;
   }
 
+  /// Batch-deletes multiple media files and consolidates Android MediaStore
+  /// DCIM deletion into ONE request so Android 11+ system dialogs never collide.
+  Future<List<File>> deletePhotos(List<File> files) async {
+    final deletedFiles = <File>[];
+    final dcimNames = <String>{};
+    for (final file in files) {
+      final ok = await deletePhoto(file, syncDcimDelete: false);
+      if (!ok) continue;
+      deletedFiles.add(file);
+      if (Platform.isAndroid) {
+        final sepIdx = math.max(
+          file.path.lastIndexOf('/'),
+          file.path.lastIndexOf('\\'),
+        );
+        final fileName =
+            sepIdx >= 0 ? file.path.substring(sepIdx + 1) : file.path;
+        if (fileName.isNotEmpty) {
+          dcimNames.add(fileName);
+          dcimNames.add('sync_$fileName');
+        }
+      }
+    }
+    if (Platform.isAndroid && dcimNames.isNotEmpty) {
+      unawaited(
+        _dcimSyncCh
+            .invokeMethod<int>('deleteFromDcimAlbum', {
+              'fileNames': dcimNames.toList(),
+              'album': 'Fulook',
+            })
+            .then((_) {})
+            .catchError((_) {}),
+      );
+    }
+    return deletedFiles;
+  }
+
+  /// Save raw image bytes (Web or IO) with optional [metadata].
+  Future<File> savePhotoBytes(
+    Uint8List bytes, {
+    MediaMetadata? metadata,
+    File? originalRawFile,
+  }) async {
+    final tmpDir = await getTemporaryDirectory();
+    final tmpFile = File(
+      '${tmpDir.path}${Platform.pathSeparator}fulook_frame_${DateTime.now().microsecondsSinceEpoch}.jpg',
+    );
+    await tmpFile.writeAsBytes(bytes, flush: true);
+    try {
+      return await savePhoto(
+        tmpFile,
+        metadata: metadata,
+        originalRawFile: originalRawFile,
+      );
+    } finally {
+      try {
+        if (await tmpFile.exists()) await tmpFile.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// Extract a JPEG frame from [videoPath] at [positionMs] using Android's
+  /// native MediaMetadataRetriever.
+  Future<Uint8List?> extractVideoFrame(
+    String videoPath,
+    int positionMs, {
+    int? maxWidth,
+  }) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _dcimSyncCh.invokeMethod<Uint8List>('extractVideoFrame', {
+        'videoPath': videoPath,
+        'positionMs': positionMs,
+        'maxWidth': ?maxWidth,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Return count and total bytes of unwatermarked originals in `Fulook/Originals`.
+  Future<({int count, int bytes})> getOriginalsStats() async {
+    try {
+      final origDir = await _originalsDirectory;
+      if (!await origDir.exists()) return (count: 0, bytes: 0);
+      int count = 0;
+      int bytes = 0;
+      await for (final entity in origDir.list(followLinks: false)) {
+        if (entity is File) {
+          count += 1;
+          try {
+            bytes += await entity.length();
+          } catch (_) {}
+        }
+      }
+      return (count: count, bytes: bytes);
+    } catch (_) {
+      return (count: 0, bytes: 0);
+    }
+  }
+
+  /// Delete all archived raw originals in `Fulook/Originals` while preserving
+  /// stamped photos, videos, and `.meta.json` sidecars.
+  Future<({int count, int bytes})> purgeAllOriginals() async {
+    int removedCount = 0;
+    int removedBytes = 0;
+    try {
+      final origDir = await _originalsDirectory;
+      if (!await origDir.exists()) return (count: 0, bytes: 0);
+      await for (final entity in origDir.list(followLinks: false)) {
+        if (entity is File) {
+          int len = 0;
+          try {
+            len = await entity.length();
+          } catch (_) {}
+          try {
+            await entity.delete();
+            removedCount += 1;
+            removedBytes += len;
+          } catch (_) {}
+        }
+      }
+      if (removedBytes > 0) {
+        _adjustCachedStats(deltaBytes: -removedBytes);
+      }
+    } catch (_) {}
+    return (count: removedCount, bytes: removedBytes);
+  }
+
   /// Delete a photo or video by file path.
   Future<bool> deletePhotoByPath(String path) async {
     return deletePhoto(File(path));
+  }
+
+  static const String _portableMetaPrefix = 'FULOOK1:';
+
+  /// Embeds [metadata] as a portable UTF-8 JSON payload inside JPEG `COM`
+  /// (`0xFF 0xFE`) or PNG `tEXt` chunk so details survive uninstall/reinstall
+  /// and cross-device file transfers.
+  static Uint8List embedFulookMetadataInImageBytes(
+    Uint8List bytes,
+    MediaMetadata metadata,
+  ) {
+    try {
+      final jsonStr = jsonEncode(metadata.toMap());
+      final payload = utf8.encode('$_portableMetaPrefix$jsonStr');
+      if (bytes.length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+        if (payload.length + 2 > 0xFFFF) return bytes;
+        final segLen = payload.length + 2;
+        final out = BytesBuilder(copy: false);
+        out.addByte(0xFF);
+        out.addByte(0xD8);
+        out.addByte(0xFF);
+        out.addByte(0xFE);
+        out.addByte((segLen >> 8) & 0xFF);
+        out.addByte(segLen & 0xFF);
+        out.add(payload);
+        out.add(bytes.sublist(2));
+        return out.toBytes();
+      }
+      if (bytes.length >= 16 &&
+          bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4E &&
+          bytes[3] == 0x47) {
+        int iendOffset = -1;
+        int offset = 8;
+        while (offset + 12 <= bytes.length) {
+          final len = (bytes[offset] << 24) |
+              (bytes[offset + 1] << 16) |
+              (bytes[offset + 2] << 8) |
+              bytes[offset + 3];
+          final isIend = bytes[offset + 4] == 0x49 &&
+              bytes[offset + 5] == 0x45 &&
+              bytes[offset + 6] == 0x4E &&
+              bytes[offset + 7] == 0x44;
+          if (isIend) {
+            iendOffset = offset;
+            break;
+          }
+          if (len < 0 || offset + 12 + len > bytes.length) break;
+          offset += 12 + len;
+        }
+        if (iendOffset > 8) {
+          final chunkData = utf8.encode('FULOOK1\x00$jsonStr');
+          final typeBytes = const [0x74, 0x45, 0x58, 0x74];
+          final crc = _pngCrc32([...typeBytes, ...chunkData]);
+          final out = BytesBuilder(copy: false);
+          out.add(bytes.sublist(0, iendOffset));
+          final dLen = chunkData.length;
+          out.add([
+            (dLen >> 24) & 0xFF,
+            (dLen >> 16) & 0xFF,
+            (dLen >> 8) & 0xFF,
+            dLen & 0xFF,
+          ]);
+          out.add(typeBytes);
+          out.add(chunkData);
+          out.add([
+            (crc >> 24) & 0xFF,
+            (crc >> 16) & 0xFF,
+            (crc >> 8) & 0xFF,
+            crc & 0xFF,
+          ]);
+          out.add(bytes.sublist(iendOffset));
+          return out.toBytes();
+        }
+      }
+    } catch (_) {}
+    return bytes;
+  }
+
+  static int _pngCrc32(List<int> data) {
+    int crc = 0xFFFFFFFF;
+    for (final b in data) {
+      crc ^= b;
+      for (int i = 0; i < 8; i++) {
+        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
+      }
+    }
+    return crc ^ 0xFFFFFFFF;
+  }
+
+  /// Strips the embedded `FULOOK1:` JPEG `COM` or PNG `tEXt` metadata chunk
+  /// if present so integrity verification can compare against the pre-embed hash.
+  static Uint8List? stripFulookEmbeddedMetadataFromBytes(Uint8List bytes) {
+    try {
+      if (bytes.length >= 6 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+        int i = 2;
+        while (i + 3 < bytes.length) {
+          if (bytes[i] != 0xFF) {
+            i++;
+            continue;
+          }
+          final segStart = i;
+          while (i < bytes.length && bytes[i] == 0xFF) {
+            i++;
+          }
+          if (i >= bytes.length) break;
+          final marker = bytes[i];
+          i++;
+          if (marker == 0xD9 || marker == 0xDA) break;
+          if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+          if (i + 1 >= bytes.length) break;
+          final segLen = (bytes[i] << 8) | bytes[i + 1];
+          if (segLen < 2 || i + segLen > bytes.length) break;
+          if (marker == 0xFE) {
+            final payload = bytes.sublist(i + 2, i + segLen);
+            final text = utf8.decode(payload, allowMalformed: true);
+            if (text.startsWith(_portableMetaPrefix)) {
+              final out = BytesBuilder(copy: false);
+              out.add(bytes.sublist(0, segStart));
+              out.add(bytes.sublist(i + segLen));
+              return out.toBytes();
+            }
+          }
+          i += segLen;
+        }
+      } else if (bytes.length >= 16 &&
+          bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4E &&
+          bytes[3] == 0x47) {
+        int offset = 8;
+        while (offset + 12 <= bytes.length) {
+          final len = (bytes[offset] << 24) |
+              (bytes[offset + 1] << 16) |
+              (bytes[offset + 2] << 8) |
+              bytes[offset + 3];
+          if (len < 0 || offset + 12 + len > bytes.length) break;
+          final isText = bytes[offset + 4] == 0x74 &&
+              bytes[offset + 5] == 0x45 &&
+              bytes[offset + 6] == 0x58 &&
+              bytes[offset + 7] == 0x74;
+          if (isText && len >= 8) {
+            final chunkData = bytes.sublist(offset + 8, offset + 8 + len);
+            final nulIdx = chunkData.indexOf(0);
+            if (nulIdx > 0 &&
+                utf8.decode(chunkData.sublist(0, nulIdx), allowMalformed: true) ==
+                    'FULOOK1') {
+              final out = BytesBuilder(copy: false);
+              out.add(bytes.sublist(0, offset));
+              out.add(bytes.sublist(offset + 12 + len));
+              return out.toBytes();
+            }
+          }
+          offset += 12 + len;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Extracts portable [MediaMetadata] embedded in JPEG `COM` or PNG `tEXt`.
+  static MediaMetadata? extractFulookMetadataFromImageBytes(Uint8List bytes) {
+    try {
+      if (bytes.length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+        int i = 2;
+        while (i + 3 < bytes.length) {
+          if (bytes[i] != 0xFF) {
+            i++;
+            continue;
+          }
+          while (i < bytes.length && bytes[i] == 0xFF) {
+            i++;
+          }
+          if (i >= bytes.length) break;
+          final marker = bytes[i++];
+          if (marker == 0xD9 || marker == 0xDA) break;
+          if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+          if (i + 1 >= bytes.length) break;
+          final segLen = (bytes[i] << 8) | bytes[i + 1];
+          if (segLen < 2 || i + segLen > bytes.length) break;
+          if (marker == 0xFE) {
+            final payload = utf8.decode(
+              bytes.sublist(i + 2, i + segLen),
+              allowMalformed: true,
+            );
+            if (payload.startsWith(_portableMetaPrefix)) {
+              final rawJson = payload.substring(_portableMetaPrefix.length);
+              final decoded = jsonDecode(rawJson);
+              if (decoded is Map<String, dynamic>) {
+                return MediaMetadata.fromMap(decoded);
+              }
+            }
+          }
+          i += segLen;
+        }
+      } else if (bytes.length >= 16 &&
+          bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4E &&
+          bytes[3] == 0x47) {
+        int offset = 8;
+        while (offset + 12 <= bytes.length) {
+          final len = (bytes[offset] << 24) |
+              (bytes[offset + 1] << 16) |
+              (bytes[offset + 2] << 8) |
+              bytes[offset + 3];
+          if (len < 0 || offset + 12 + len > bytes.length) break;
+          final isText = bytes[offset + 4] == 0x74 &&
+              bytes[offset + 5] == 0x45 &&
+              bytes[offset + 6] == 0x58 &&
+              bytes[offset + 7] == 0x74;
+          if (isText) {
+            final text = utf8.decode(
+              bytes.sublist(offset + 8, offset + 8 + len),
+              allowMalformed: true,
+            );
+            const pngPrefix = 'FULOOK1\x00';
+            if (text.startsWith(pngPrefix)) {
+              final decoded = jsonDecode(text.substring(pngPrefix.length));
+              if (decoded is Map<String, dynamic>) {
+                return MediaMetadata.fromMap(decoded);
+              }
+            }
+          }
+          offset += 12 + len;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Reads portable embedded [MediaMetadata] directly from [file].
+  static Future<MediaMetadata?> extractFulookMetadataFromFile(File file) async {
+    try {
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return extractFulookMetadataFromImageBytes(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Removes stale temporary capture/render files (`fulook_*`) older than 24h
+  /// from the system temp/cache directory so low-storage devices stay clean.
+  Future<int> cleanupStaleTempFiles({
+    Duration maxAge = const Duration(hours: 24),
+  }) async {
+    int removed = 0;
+    try {
+      final tmp = await getTemporaryDirectory();
+      if (!await tmp.exists()) return 0;
+      final cutoff = DateTime.now().subtract(maxAge);
+      await for (final entity in tmp.list(recursive: false, followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.path.split(RegExp(r'[/\\]')).last;
+        if (!name.startsWith('fulook_cap_') &&
+            !name.startsWith('fulook_stamped_') &&
+            !name.startsWith('fulook_compare_') &&
+            !name.startsWith('fulook_vid_')) {
+          continue;
+        }
+        try {
+          final modified = await entity.lastModified();
+          if (modified.isBefore(cutoff)) {
+            await entity.delete();
+            removed++;
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return removed;
+  }
+
+  Future<File> _pendingCapturesFile() async {
+    final base = await _photosDirectory;
+    return File('${base.path}/pending_captures.json');
+  }
+
+  Future<void> _pendingCapturesLock = Future<void>.value();
+
+  Future<T> _withPendingCapturesLock<T>(Future<T> Function() action) {
+    final next = _pendingCapturesLock.then((_) => action(), onError: (_) => action());
+    _pendingCapturesLock = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
+  Future<void> _writePendingCapturesAtomically(
+    File f,
+    List<Map<String, dynamic>> list,
+  ) async {
+    final tmp = File('${f.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
+    await tmp.writeAsString(jsonEncode(list), flush: true);
+    await tmp.rename(f.path);
+  }
+
+  Future<void> enqueuePendingCapture(Map<String, dynamic> entry) {
+    return _withPendingCapturesLock(() async {
+      try {
+        final f = await _pendingCapturesFile();
+        final list = await getPendingCaptures();
+        final rawPath = entry['rawFilePath']?.toString();
+        if (rawPath == null || rawPath.isEmpty) return;
+        list.removeWhere((e) => e['rawFilePath'] == rawPath);
+        list.add(entry);
+        await _writePendingCapturesAtomically(f, list);
+      } catch (_) {}
+    });
+  }
+
+  Future<void> dequeuePendingCapture(String rawFilePath) {
+    return _withPendingCapturesLock(() async {
+      try {
+        final f = await _pendingCapturesFile();
+        if (!await f.exists()) return;
+        final list = await getPendingCaptures();
+        list.removeWhere((e) => e['rawFilePath'] == rawFilePath);
+        if (list.isEmpty) {
+          await f.delete();
+        } else {
+          await _writePendingCapturesAtomically(f, list);
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> getPendingCaptures() async {
+    try {
+      final f = await _pendingCapturesFile();
+      if (!await f.exists()) return [];
+      final raw = await f.readAsString();
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return [];
+    }
   }
 }

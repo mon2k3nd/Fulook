@@ -5,25 +5,44 @@ import 'dart:ui' as ui;
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
+import '../l10n/app_strings.dart';
 import '../models/settings_model.dart';
 import '../services/location_service.dart';
+import '../services/map_tile_cache_service.dart';
+import '../services/seasonal_icon_service.dart';
 
 /// Shared date/telemetry formatting helpers used by both [FulookWatermarkWidget]
 /// and [WatermarkService] for 1:1 preview-to-export parity.
 class FulookWatermarkFormatter {
   static const double referenceShortEdge = 390.0;
-  static const double marginFraction = 0.036;
-  static const double maxWidthFraction = 0.88;
+  static const double marginFraction = 0.014;
+  static const double maxWidthFraction = 0.972;
 
-  static const List<String> _shortDays = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
-  static const List<String> _fullDays = [
-    'Thứ Hai',
-    'Thứ Ba',
-    'Thứ Tư',
-    'Thứ Năm',
-    'Thứ Sáu',
-    'Thứ Bảy',
-    'Chủ Nhật',
+  static List<String> get _shortDays => AppStrings.isVietnamese
+      ? const ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
+      : const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static List<String> get _fullDays => AppStrings.isVietnamese
+      ? const [
+          'Thứ Hai',
+          'Thứ Ba',
+          'Thứ Tư',
+          'Thứ Năm',
+          'Thứ Sáu',
+          'Thứ Bảy',
+          'Chủ Nhật',
+        ]
+      : const [
+          'Monday',
+          'Tuesday',
+          'Wednesday',
+          'Thursday',
+          'Friday',
+          'Saturday',
+          'Sunday',
+        ];
+  static const List<String> _enMonths = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
   ];
 
   static String weekdayVi(DateTime dt, {bool short = false}) {
@@ -41,7 +60,9 @@ class FulookWatermarkFormatter {
   static String formatEditorialDate(DateTime dt) {
     final dd = dt.day.toString().padLeft(2, '0');
     final mm = dt.month.toString().padLeft(2, '0');
-    return '$dd Tháng $mm, ${dt.year}';
+    return AppStrings.isVietnamese
+        ? '$dd Tháng $mm, ${dt.year}'
+        : '${_enMonths[(dt.month - 1).clamp(0, 11)]} $dd, ${dt.year}';
   }
 
   static String formatShortDate(DateTime dt, {String sep = '/'}) {
@@ -60,6 +81,24 @@ class FulookWatermarkFormatter {
   /// Resolves the automatic GPS address line when [SettingsModel.showAddress] is active:
   /// automatic GPS address -> offline place/region lookup -> live searching state.
   /// Manual [SettingsModel.customAddress] is strictly ignored for anti-tamper integrity.
+  /// Splits a full street-level address (`Số nhà + Tên đường, Phường/Xã, Quận, Tỉnh`)
+  /// into 2 clean lines:
+  ///   Line 1: `Số nhà + Tên đường`
+  ///   Line 2: `Phường/Xã, Quận/Huyện, Tỉnh/TP`
+  static String formatAddressForWatermark(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed.contains('\n')) return trimmed;
+    final parts = trimmed
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (parts.length >= 3) {
+      return '${parts.first}\n${parts.sublist(1).join(', ')}';
+    }
+    return trimmed;
+  }
+
   static ({String text, bool isPending}) resolveDisplayAddress({
     required SettingsModel settings,
     required Position? position,
@@ -71,19 +110,25 @@ class FulookWatermarkFormatter {
     }
     final cleanAddress = (address ?? '').trim();
     if (cleanAddress.isNotEmpty) {
-      return (text: cleanAddress, isPending: false);
-    }
-    if (_isValidPosition(position)) {
-      final placeLabel = LocationService.lookupOfflineAddressLabel(
-        position!.latitude,
-        position.longitude,
+      return (
+        text: formatAddressForWatermark(cleanAddress),
+        isPending: false,
       );
-      if (placeLabel != null && placeLabel.isNotEmpty) {
-        return (text: placeLabel, isPending: false);
-      }
     }
     if (includePendingPlaceholder) {
-      return (text: 'Đang định vị GPS...', isPending: true);
+      return (
+        text: _isValidPosition(position)
+            ? AppStrings.t('Đang xác định địa chỉ...', 'Resolving address...')
+            : AppStrings.t('Đang định vị GPS...', 'Acquiring GPS...'),
+        isPending: true,
+      );
+    }
+    if (_isValidPosition(position)) {
+      return (
+        text:
+            '${position!.latitude.toStringAsFixed(6)}, ${position.longitude.toStringAsFixed(6)}',
+        isPending: false,
+      );
     }
     return (text: '', isPending: false);
   }
@@ -94,16 +139,10 @@ class FulookWatermarkFormatter {
     double? compassHeading,
     GnssSnapshot? gnss,
     EnvironmentData? env,
-    int? photoNumber,
     AltitudeReading? altitudeReading,
     bool isCapture = false,
   }) {
     final items = <String>[];
-
-    if (settings.showCounter) {
-      final number = (photoNumber ?? settings.photoCounter).clamp(1, 999999);
-      items.add('#${number.toString().padLeft(3, '0')}');
-    }
 
     if (settings.showCoordinates &&
         position != null &&
@@ -126,7 +165,10 @@ class FulookWatermarkFormatter {
           altReading.meters != null &&
           altReading.meters!.isFinite) {
         final datumTag = altReading.datum == AltitudeDatum.msl ? ' MSL' : '';
-        items.add('Cao độ: ${altReading.meters!.round()}m$datumTag');
+        items.add(AppStrings.t(
+          'Cao độ: ${altReading.meters!.round()}m$datumTag',
+          'Alt: ${altReading.meters!.round()}m$datumTag',
+        ));
       }
     }
 
@@ -134,7 +176,10 @@ class FulookWatermarkFormatter {
         position != null &&
         position.accuracy.isFinite &&
         position.accuracy > 0) {
-      items.add('Sai số: ${LocationService.formatAccuracy(position.accuracy)}');
+      items.add(AppStrings.t(
+        'Sai số: ${LocationService.formatAccuracy(position.accuracy)}',
+        'Accuracy: ${LocationService.formatAccuracy(position.accuracy)}',
+      ));
     }
 
     if (settings.showHeading) {
@@ -146,7 +191,10 @@ class FulookWatermarkFormatter {
       if (resolvedHeading != null) {
         final headingStr = LocationService.formatHeading(resolvedHeading);
         if (headingStr.isNotEmpty) {
-          items.add('Hướng: $headingStr');
+          items.add(AppStrings.t(
+            'Hướng: $headingStr',
+            'Heading: $headingStr',
+          ));
         }
       }
     }
@@ -178,16 +226,16 @@ class FulookWatermarkFormatter {
     final parts = <String>[];
     if (env.hasTemperature) {
       final src = switch (env.temperatureSource) {
-        EnvironmentSource.weatherApi => ' (thời tiết)',
-        EnvironmentSource.hardwareSensor => ' (cảm biến)',
+        EnvironmentSource.weatherApi => AppStrings.t(' (thời tiết)', ' (weather)'),
+        EnvironmentSource.hardwareSensor => AppStrings.t(' (cảm biến)', ' (sensor)'),
         EnvironmentSource.none => '',
       };
       parts.add('${env.formattedTemperature}$src');
     }
     if (env.hasPressure) {
       final src = switch (env.pressureSource) {
-        EnvironmentSource.weatherApi => ' (thời tiết)',
-        EnvironmentSource.hardwareSensor => ' (áp kế)',
+        EnvironmentSource.weatherApi => AppStrings.t(' (thời tiết)', ' (weather)'),
+        EnvironmentSource.hardwareSensor => AppStrings.t(' (áp kế)', ' (barometer)'),
         EnvironmentSource.none => '',
       };
       parts.add('${env.formattedPressure}$src');
@@ -198,7 +246,10 @@ class FulookWatermarkFormatter {
   static String formatAltitudeSummary(AltitudeReading reading) {
     if (!reading.isValid) {
       return reading.unavailableReason ??
-          'Chưa có cao độ GPS chuẩn (ra nơi thoáng để khóa vệ tinh)';
+          AppStrings.t(
+            'Chưa có cao độ GPS chuẩn (ra nơi thoáng để khóa vệ tinh)',
+            'No valid GPS altitude yet (move to open sky for satellite lock)',
+          );
     }
     final datumLabel = switch (reading.datum) {
       AltitudeDatum.msl => 'MSL',
@@ -232,6 +283,57 @@ class FulookWatermarkFormatter {
       ),
     ];
   }
+
+  /// Consistent pixel size for standalone Mini-Map shapes (`circle`,
+  /// `roundedSquare`, `square`) across Preview, Stamp Studio, Photo, and Video.
+  static double computeStandaloneMiniMapSize({
+    required double frameScale,
+    required double shortEdge,
+    required double sizePercent,
+  }) {
+    final safeScale = (frameScale.isFinite ? frameScale : 1.0).clamp(0.25, 24.0);
+    final safeShort =
+        (shortEdge.isFinite && shortEdge > 0) ? shortEdge : referenceShortEdge;
+    final mapScale = sizePercent.clamp(60.0, 150.0) / 100.0;
+    final raw = 96.0 * safeScale * mapScale;
+    final minSz = math.min(44.0, safeShort * 0.22);
+    final maxSz = math.max(minSz, safeShort * 0.44);
+    return raw.clamp(minSz, maxSz).toDouble();
+  }
+
+  /// Picks the cleanest unoccupied corner for the Compass HUD so it never
+  /// collides with the live/burned watermark OR any Mini-Map shape.
+  static WatermarkPosition resolveCompassPosition(SettingsModel settings) {
+    final occupied = <WatermarkPosition>{};
+    if (settings.showWatermark) {
+      occupied.add(settings.watermarkPosition);
+      if (settings.isAttachedMistyMiniMap) {
+        occupied.add(settings.watermarkPosition.oppositeHorizontal);
+      } else if (settings.isStandaloneMiniMap) {
+        occupied.add(settings.effectiveMiniMapPosition);
+      }
+    }
+    final bool wmIsTop = settings.showWatermark &&
+        (settings.watermarkPosition == WatermarkPosition.topLeft ||
+            settings.watermarkPosition == WatermarkPosition.topRight);
+    final preferredOrder = wmIsTop
+        ? const [
+            WatermarkPosition.bottomRight,
+            WatermarkPosition.bottomLeft,
+            WatermarkPosition.topRight,
+            WatermarkPosition.topLeft,
+          ]
+        : const [
+            WatermarkPosition.topRight,
+            WatermarkPosition.topLeft,
+            WatermarkPosition.bottomRight,
+            WatermarkPosition.bottomLeft,
+          ];
+    for (final corner in preferredOrder) {
+      if (!occupied.contains(corner)) return corner;
+    }
+    return preferredOrder.first;
+  }
 }
 
 /// 5-style live Flutter watermark widget matching [WatermarkService] Skia output 1:1.
@@ -239,8 +341,6 @@ class FulookWatermarkWidget extends StatelessWidget {
   static String _cachedRawLogoB64 = '';
   static String _cachedCustomLogoB64 = '';
   static Uint8List? _cachedCustomLogoBytes;
-  static final ui.ImageFilter _stampBlurFilter =
-      ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10);
 
   static Uint8List? _decodeCustomLogo(String rawB64) {
     if (identical(rawB64, _cachedRawLogoB64)) return _cachedCustomLogoBytes;
@@ -276,10 +376,12 @@ class FulookWatermarkWidget extends StatelessWidget {
   final GnssSnapshot? gnss;
   final EnvironmentData? env;
   final String? shortHash;
-  final int? photoNumber;
   final double previewScale;
   final bool rightAligned;
   final double maxWidth;
+  /// When true (e.g. Stamp Studio preview), shows the tactical grid fallback
+  /// for same-corner standalone Mini-Map even before GPS locks.
+  final bool showStandaloneMapOfflineFallback;
 
   const FulookWatermarkWidget({
     super.key,
@@ -291,10 +393,10 @@ class FulookWatermarkWidget extends StatelessWidget {
     this.gnss,
     this.env,
     this.shortHash,
-    this.photoNumber,
     this.previewScale = 1.0,
     this.rightAligned = false,
     this.maxWidth = 340,
+    this.showStandaloneMapOfflineFallback = false,
   });
 
   @override
@@ -322,12 +424,24 @@ class FulookWatermarkWidget extends StatelessWidget {
         (rawBgOpacity.isFinite ? rawBgOpacity : 0.0).clamp(0.0, 0.65);
     final padX = bgOpacity > 0.005 ? 12.0 * s : 0.0;
     final innerMaxW = math.max(40.0, maxWidth - padX * 2);
-    final miniMapSize = styleIndex == 4
-        ? math.min(64.0 * s, math.max(24.0, innerMaxW * 0.38))
+    final mapCoords = settings.effectiveMiniMapCoords(
+      gpsLat: position?.latitude,
+      gpsLng: position?.longitude,
+    );
+    final hasValidCoords = mapCoords != null;
+    final hasAttachedMistyMap =
+        settings.isAttachedMistyMiniMap && hasValidCoords;
+    final hasSameCornerStandaloneMap = settings.isStandaloneMiniMap &&
+        settings.effectiveMiniMapPosition == settings.watermarkPosition &&
+        (hasValidCoords || showStandaloneMapOfflineFallback);
+    final miniMapScale =
+        settings.miniMapSizePercent.clamp(60.0, 150.0) / 100.0;
+    final miniMapSize = hasAttachedMistyMap
+        ? (math.min(196.0 * s, math.max(88.0, innerMaxW * 0.52)) * miniMapScale)
+            .clamp(64.0, innerMaxW * 0.68)
         : 0.0;
-    final miniMapGap = styleIndex == 4 ? 10.0 * s : 0.0;
-    final textColumnMaxW = styleIndex == 4
-        ? math.max(40.0, innerMaxW - miniMapSize - miniMapGap)
+    final textColumnMaxW = hasAttachedMistyMap
+        ? math.max(40.0, innerMaxW - miniMapSize * 0.58)
         : innerMaxW;
 
     final timeStr = FulookWatermarkFormatter.formatTime(timestamp, settings);
@@ -337,9 +451,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       compassHeading: compassHeading,
       gnss: gnss,
       env: env,
-      photoNumber: photoNumber,
     );
-    final cleanBrand = settings.appName.trim().toUpperCase();
     final resolvedAddress = FulookWatermarkFormatter.resolveDisplayAddress(
       settings: settings,
       position: position,
@@ -352,9 +464,7 @@ class FulookWatermarkWidget extends StatelessWidget {
     final cleanNote = settings.customNote.trim();
     final cleanHash = shortHash?.trim() ?? '';
 
-    final hasCustomLogo = settings.customLogoBase64.trim().isNotEmpty;
-    final showBrand =
-        settings.showAppName && (cleanBrand.isNotEmpty || hasCustomLogo);
+    final showBrand = settings.showAppName;
     final showProject = settings.showProject && cleanProject.isNotEmpty;
     final showInspector = settings.showInspector && cleanInspector.isNotEmpty;
     final showAddress = settings.showAddress && cleanAddress.isNotEmpty;
@@ -385,7 +495,6 @@ class FulookWatermarkWidget extends StatelessWidget {
       crossAlign: crossAlign,
       timeStr: timeStr,
       telemetryItems: telemetryItems,
-      cleanBrand: cleanBrand,
       cleanAddress: cleanAddress,
       isPendingAddress: resolvedAddress.isPending,
       cleanProject: cleanProject,
@@ -400,40 +509,81 @@ class FulookWatermarkWidget extends StatelessWidget {
       showHashRow: showHashRow,
     );
 
-    final Widget content = styleIndex == 4
+    final Widget content = hasAttachedMistyMap
         ? _wrapMiniMap(
             s: s,
             mapSize: miniMapSize,
+            textColumnMaxW: textColumnMaxW,
             accentColor: accentColor,
             infoColumn: infoColumn,
+            latitude: mapCoords.latitude,
+            longitude: mapCoords.longitude,
           )
         : infoColumn;
 
-    final Widget card = bgOpacity <= 0.005
+    final Widget textCard = bgOpacity <= 0.005
         ? ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxWidth),
             child: content,
           )
         : ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxWidth),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12.0 * s),
-              child: BackdropFilter(
-                filter: _stampBlurFilter,
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 12.0 * s,
-                    vertical: 10.0 * s,
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: 12.0 * s,
+                vertical: 10.0 * s,
+              ),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A).withValues(alpha: bgOpacity),
+                borderRadius: BorderRadius.circular(12.0 * s),
+                border: Border.all(
+                  color: Colors.white.withValues(
+                    alpha: (bgOpacity * 0.22).clamp(0.06, 0.16),
                   ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A).withValues(alpha: bgOpacity),
-                    borderRadius: BorderRadius.circular(12.0 * s),
-                  ),
-                  child: content,
+                  width: 0.75 * s,
                 ),
               ),
+              child: content,
             ),
           );
+
+    final Widget card;
+    if (hasSameCornerStandaloneMap) {
+      final refShortEdge =
+          safePreviewScale * FulookWatermarkFormatter.referenceShortEdge;
+      final standaloneSize = FulookWatermarkFormatter.computeStandaloneMiniMapSize(
+        frameScale: safePreviewScale,
+        shortEdge: refShortEdge,
+        sizePercent: settings.miniMapSizePercent,
+      );
+      final standaloneGap = math.max(6.0, 8.0 * safePreviewScale);
+      final standaloneWidget = FulookStandaloneMiniMapWidget(
+        latitude: mapCoords?.latitude,
+        longitude: mapCoords?.longitude,
+        shape: settings.miniMapShape,
+        size: standaloneSize,
+        scale: safePreviewScale,
+        opacity: settings.miniMapOpacity,
+        showOfflineGridFallback: showStandaloneMapOfflineFallback || hasValidCoords,
+      );
+      card = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: crossAlign,
+        children: _isTopAligned
+            ? [
+                textCard,
+                SizedBox(height: standaloneGap),
+                standaloneWidget,
+              ]
+            : [
+                standaloneWidget,
+                SizedBox(height: standaloneGap),
+                textCard,
+              ],
+      );
+    } else {
+      card = textCard;
+    }
 
     // Lock text scaling to 1.0 so live stamp layout matches WatermarkService's
     // Skia TextPainter (TextScaler.noScaling) 1:1 across all OS font sizes.
@@ -444,56 +594,61 @@ class FulookWatermarkWidget extends StatelessWidget {
     );
   }
 
+  bool get _isTopAligned =>
+      settings.watermarkPosition == WatermarkPosition.topLeft ||
+      settings.watermarkPosition == WatermarkPosition.topRight;
+
   Widget _wrapMiniMap({
     required double s,
     required double mapSize,
+    required double textColumnMaxW,
     required Color accentColor,
     required Widget infoColumn,
+    required double? latitude,
+    required double? longitude,
   }) {
-    final miniMap = Container(
-      width: mapSize,
-      height: mapSize,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12 * s),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.72),
-          width: 1.2 * s,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 6 * s,
-            offset: Offset(0, 2 * s),
+    final isTop = _isTopAligned;
+    final miniMap = _RealWatermarkMiniMap(
+      latitude: latitude,
+      longitude: longitude,
+      size: mapSize,
+      scale: s,
+      accentColor: accentColor,
+      gap: 10.0 * s,
+      mapOnLeft: rightAligned,
+      mapOnTop: isTop,
+      mapOpacity: settings.miniMapOpacity,
+    );
+
+    return SizedBox(
+      width: double.infinity,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: isTop
+            ? (rightAligned ? Alignment.topRight : Alignment.topLeft)
+            : (rightAligned ? Alignment.bottomRight : Alignment.bottomLeft),
+        children: [
+          Positioned(
+            top: isTop ? 0 : null,
+            bottom: isTop ? null : 0,
+            left: rightAligned ? 0 : null,
+            right: rightAligned ? null : 0,
+            child: miniMap,
+          ),
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: mapSize),
+            child: Align(
+              alignment: isTop
+                  ? (rightAligned ? Alignment.topRight : Alignment.topLeft)
+                  : (rightAligned ? Alignment.bottomRight : Alignment.bottomLeft),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: textColumnMaxW),
+                child: infoColumn,
+              ),
+            ),
           ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(11 * s),
-        child: CustomPaint(
-          size: Size(mapSize, mapSize),
-          painter: _MiniVectorMapPainter(
-            latitude: position?.latitude ?? 21.0361,
-            longitude: position?.longitude ?? 105.7908,
-            accentColor: accentColor,
-          ),
-        ),
-      ),
-    );
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: rightAligned
-          ? [
-              Flexible(child: infoColumn),
-              SizedBox(width: 10 * s),
-              miniMap,
-            ]
-          : [
-              miniMap,
-              SizedBox(width: 10 * s),
-              Flexible(child: infoColumn),
-            ],
     );
   }
 
@@ -508,7 +663,6 @@ class FulookWatermarkWidget extends StatelessWidget {
     required CrossAxisAlignment crossAlign,
     required String timeStr,
     required List<String> telemetryItems,
-    required String cleanBrand,
     required String cleanAddress,
     bool isPendingAddress = false,
     required String cleanProject,
@@ -522,15 +676,16 @@ class FulookWatermarkWidget extends StatelessWidget {
     required bool showNote,
     required bool showHashRow,
   }) {
+    final isMinimalStyle = styleIndex == 1;
     final isTelemetryStyle = styleIndex == 2;
 
     final addressWidget = showAddress
         ? Padding(
-            padding: EdgeInsets.only(bottom: 2.5 * s),
+            padding: EdgeInsets.only(bottom: (isMinimalStyle ? 1.5 : 2.5) * s),
             child: Text(
               cleanAddress,
               textAlign: textAlign,
-              maxLines: 3,
+              maxLines: isMinimalStyle ? 2 : 3,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: isPendingAddress
@@ -538,10 +693,13 @@ class FulookWatermarkWidget extends StatelessWidget {
                     : Colors.white,
                 fontSize: (styleIndex == 0
                         ? 13.0
-                        : (styleIndex == 4 ? 12.0 : (isTelemetryStyle ? 12.2 : 12.5))) *
+                        : (isMinimalStyle
+                            ? 11.2
+                            : (isTelemetryStyle ? 11.8 : 12.2))) *
                     fs,
+                fontFamily: isTelemetryStyle ? 'monospace' : null,
                 fontWeight: isPendingAddress ? FontWeight.w600 : FontWeight.w700,
-                height: 1.3,
+                height: isMinimalStyle ? 1.22 : 1.3,
                 shadows: shadows,
               ),
             ),
@@ -550,7 +708,7 @@ class FulookWatermarkWidget extends StatelessWidget {
 
     final telemetryWidget = telemetryItems.isNotEmpty
         ? Padding(
-            padding: EdgeInsets.only(bottom: 2.5 * s),
+            padding: EdgeInsets.only(bottom: (isMinimalStyle ? 1.5 : 2.5) * s),
             child: Text(
               telemetryItems.join(isTelemetryStyle ? ' | ' : ' • '),
               textAlign: textAlign,
@@ -558,9 +716,12 @@ class FulookWatermarkWidget extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: isTelemetryStyle
-                    ? Colors.white
+                    ? const Color(0xFFBAE6FD)
                     : const Color(0xFFF8FAFC),
-                fontSize: (styleIndex == 0 ? 11.2 : 10.8) * fs,
+                fontSize: (styleIndex == 0
+                        ? 11.2
+                        : (isMinimalStyle ? 10.0 : 10.8)) *
+                    fs,
                 fontFamily: isTelemetryStyle ? 'monospace' : null,
                 fontWeight: FontWeight.w600,
                 height: 1.28,
@@ -578,11 +739,9 @@ class FulookWatermarkWidget extends StatelessWidget {
           Padding(
             padding: EdgeInsets.only(bottom: 4.0 * s),
             child: _buildBrandBadge(
-              cleanBrand,
               s,
-              fs,
               maxBadgeWidth,
-              shadows,
+              styleIndex: styleIndex,
             ),
           ),
         if (settings.showDateTime)
@@ -638,18 +797,23 @@ class FulookWatermarkWidget extends StatelessWidget {
             ),
           ),
         if (showHashRow)
-          Text(
-            cleanHash,
-            textAlign: textAlign,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: const Color(0xFFF8FAFC),
-              fontSize: 9.8 * fs,
-              fontWeight: FontWeight.w600,
-              fontFamily: 'monospace',
-              letterSpacing: 0.2 * fs,
-              shadows: shadows,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment:
+                rightAligned ? Alignment.centerRight : Alignment.centerLeft,
+            child: Text(
+              cleanHash,
+              textAlign: textAlign,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                color: const Color(0xFFF8FAFC),
+                fontSize: 8.8 * fs,
+                fontWeight: FontWeight.w600,
+                fontFamily: 'monospace',
+                letterSpacing: 0.1 * fs,
+                shadows: shadows,
+              ),
             ),
           ),
       ],
@@ -697,16 +861,29 @@ class FulookWatermarkWidget extends StatelessWidget {
     } else if (styleIndex == 1) {
       inspectorLabel = cleanInspector;
     } else if (styleIndex == 3) {
-      inspectorLabel = settings.showDateTime ? null : 'Kiểm định: $cleanInspector';
+      inspectorLabel = settings.showDateTime
+          ? null
+          : AppStrings.t(
+              'Kiểm định: $cleanInspector',
+              'Inspector: $cleanInspector',
+            );
     } else if (isTelemetryStyle) {
-      inspectorLabel = 'NV: $cleanInspector';
+      inspectorLabel = AppStrings.t(
+        'NV: $cleanInspector',
+        'ID: $cleanInspector',
+      );
     } else {
-      inspectorLabel = 'Người chụp: $cleanInspector';
+      inspectorLabel = AppStrings.t(
+        'Người chụp: $cleanInspector',
+        'By: $cleanInspector',
+      );
     }
 
     final String? projectLabel = !showProject
         ? null
-        : (styleIndex == 1 ? cleanProject : 'Dự án: $cleanProject');
+        : (styleIndex == 1
+            ? cleanProject
+            : AppStrings.t('Dự án: $cleanProject', 'Project: $cleanProject'));
 
     return [
       if (inspectorLabel != null)
@@ -719,24 +896,23 @@ class FulookWatermarkWidget extends StatelessWidget {
   }
 
   Widget _buildBrandBadge(
-    String name,
     double s,
-    double fs,
-    double maxBadgeWidth,
-    List<Shadow> shadows,
-  ) {
+    double maxBadgeWidth, {
+    int styleIndex = 0,
+  }) {
     final rawLogoPercent = settings.logoSizePercent;
     final logoScale =
         (rawLogoPercent.isFinite ? rawLogoPercent : 100.0).clamp(40.0, 300.0) /
             100.0;
-    final rawLogoSide = 18.0 * s * logoScale;
-    final maxLogoSide = name.isEmpty
-        ? maxBadgeWidth
-        : math.max(12.0 * s, maxBadgeWidth - 6.0 * s - 24.0 * fs);
-    final logoSide = math.min(rawLogoSide, maxLogoSide);
+    final baseLogoSide = settings.hasMiniMapEnabled
+        ? 40.0
+        : (styleIndex == 1 ? 30.0 : (styleIndex == 0 ? 52.0 : 36.0));
+    final rawLogoSide = baseLogoSide * s * logoScale;
+    final logoSide = math.min(rawLogoSide, maxBadgeWidth);
     final customBytes = _decodeCustomLogo(settings.customLogoBase64);
-    final Widget logoWidget = ClipRRect(
-      borderRadius: BorderRadius.circular(4 * s),
+    final cornerRadius = (logoSide * 0.20).clamp(3.0, 28.0);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(cornerRadius),
       child: customBytes != null
           ? Image.memory(
               customBytes,
@@ -746,50 +922,25 @@ class FulookWatermarkWidget extends StatelessWidget {
               filterQuality: FilterQuality.medium,
               gaplessPlayback: true,
               errorBuilder: (_, _, _) => Image.asset(
-                'assets/images/fulook_icon.png',
+                SeasonalIconService.instance.activeInAppAssetPath,
                 width: logoSide,
                 height: logoSide,
                 fit: BoxFit.contain,
+                filterQuality: FilterQuality.medium,
               ),
             )
           : Image.asset(
-              'assets/images/fulook_icon.png',
+              SeasonalIconService.instance.activeInAppAssetPath,
               width: logoSide,
               height: logoSide,
               fit: BoxFit.contain,
+              filterQuality: FilterQuality.medium,
               errorBuilder: (_, _, _) => Icon(
                 Icons.location_on_outlined,
                 size: logoSide * 0.9,
                 color: Colors.white,
               ),
             ),
-    );
-
-    if (name.isEmpty) {
-      return logoWidget;
-    }
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        logoWidget,
-        SizedBox(width: 6 * s),
-        Flexible(
-          child: Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 11 * fs,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.0 * fs,
-              height: 1.1,
-              shadows: shadows,
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -810,7 +961,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       final dayShort = FulookWatermarkFormatter.weekdayVi(timestamp, short: true);
       final dateMeta = settings.showWeekday ? '$shortDate · $dayShort' : shortDate;
       return Wrap(
-        spacing: 7 * s,
+        spacing: 6 * s,
         crossAxisAlignment: WrapCrossAlignment.center,
         alignment: rightAligned ? WrapAlignment.end : WrapAlignment.start,
         children: [
@@ -818,19 +969,47 @@ class FulookWatermarkWidget extends StatelessWidget {
             timeStr,
             style: TextStyle(
               color: Colors.white,
-              fontSize: (styleIndex == 1 ? 30 : 26) * fs,
-              fontWeight: FontWeight.w700,
+              fontSize: (styleIndex == 1 ? 17.0 : 26.0) * fs,
+              fontWeight: FontWeight.w800,
               height: 1.05,
               fontFeatures: const [ui.FontFeature.tabularFigures()],
               shadows: shadows,
             ),
           ),
           Text(
-            dateMeta,
+            '•  $dateMeta',
             style: TextStyle(
-              color: Colors.white,
-              fontSize: (styleIndex == 1 ? 12.0 : 11.2) * fs,
-              fontWeight: FontWeight.w700,
+              color: Colors.white.withValues(alpha: 0.92),
+              fontSize: (styleIndex == 1 ? 11.2 : 11.2) * fs,
+              fontWeight: FontWeight.w600,
+              shadows: shadows,
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (styleIndex == 3) {
+      final shortDate = FulookWatermarkFormatter.formatShortDate(timestamp);
+      final weekdayStr = FulookWatermarkFormatter.weekdayVi(timestamp);
+      final metaParts = <String>[
+        shortDate,
+        if (settings.showWeekday) weekdayStr,
+        if (showInspector) cleanInspector,
+      ];
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: crossAlign,
+        children: [
+          Text(
+            '$timeStr  ·  ${metaParts.join(' · ')}',
+            textAlign: textAlign,
+            style: TextStyle(
+              color: const Color(0xFFF8FAFC),
+              fontSize: 18.0 * fs,
+              fontWeight: FontWeight.w600,
+              height: 1.12,
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
               shadows: shadows,
             ),
           ),
@@ -842,7 +1021,7 @@ class FulookWatermarkWidget extends StatelessWidget {
       timeStr,
       style: TextStyle(
         color: Colors.white,
-        fontSize: (styleIndex == 0 ? 38 : (styleIndex == 3 ? 32 : 26)) * fs,
+        fontSize: (styleIndex == 0 ? 38 : 24) * fs,
         fontWeight: FontWeight.w700,
         fontFamily: styleIndex == 2 ? 'monospace' : null,
         height: 1.0,
@@ -975,135 +1154,645 @@ class FulookWatermarkWidget extends StatelessWidget {
   }
 }
 
-class _MiniVectorMapPainter extends CustomPainter {
-  final double latitude;
-  final double longitude;
-  final Color accentColor;
+/// Zoom level used for the real OpenStreetMap watermark mini-map.
+const int kWatermarkMiniMapZoom = 16;
 
-  const _MiniVectorMapPainter({
+/// Fractional `[0.12..0.88]` position of `(lat, lng)` within its slippy tile.
+Offset computeMiniMapPinFraction(
+  double latitude,
+  double longitude,
+  MapTileCoord coord,
+) {
+  final n = 1 << coord.z;
+  final frac = MapTileCacheService.latLngToWorldFraction(latitude, longitude);
+  final fx = ((frac.dx * n) - coord.x).clamp(0.12, 0.88);
+  final fy = ((frac.dy * n) - coord.y).clamp(0.12, 0.88);
+  return Offset(fx, fy);
+}
+
+/// Real OpenStreetMap mini-map widget for Watermark Style 4.
+/// Shows a loading indicator while fetching the real tile, displays the real
+/// OSM tile + GPS pin once loaded, and hides completely if unavailable offline.
+/// Never draws a fake/synthetic map.
+class _RealWatermarkMiniMap extends StatefulWidget {
+  final double? latitude;
+  final double? longitude;
+  final double size;
+  final double scale;
+  final Color accentColor;
+  final double gap;
+  final bool mapOnLeft;
+  final bool mapOnTop;
+  final double mapOpacity;
+
+  const _RealWatermarkMiniMap({
     required this.latitude,
     required this.longitude,
+    required this.size,
+    required this.scale,
     required this.accentColor,
+    required this.gap,
+    required this.mapOnLeft,
+    required this.mapOnTop,
+    this.mapOpacity = 0.62,
   });
 
   @override
-  void paint(Canvas canvas, Size size) {
-    paintOfflineMiniVectorMap(
-      canvas: canvas,
-      rect: Offset.zero & size,
-      latitude: latitude,
-      longitude: longitude,
-      accentColor: accentColor,
-    );
+  State<_RealWatermarkMiniMap> createState() => _RealWatermarkMiniMapState();
+}
+
+class _RealWatermarkMiniMapState extends State<_RealWatermarkMiniMap> {
+  MapTileCoord? _centerCoord;
+  final Map<MapTileCoord, Uint8List> _tiles = {};
+  bool _isLoading = false;
+  int _requestId = 0;
+
+  bool get _hasValidCoords =>
+      widget.latitude != null &&
+      widget.longitude != null &&
+      widget.latitude!.isFinite &&
+      widget.longitude!.isFinite;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTiles();
   }
 
   @override
-  bool shouldRepaint(covariant _MiniVectorMapPainter oldDelegate) =>
-      oldDelegate.latitude != latitude ||
-      oldDelegate.longitude != longitude ||
-      oldDelegate.accentColor != accentColor;
-}
-
-/// Pure-Canvas offline mini-map renderer shared between [FulookWatermarkWidget]
-/// (Style 4) and [WatermarkService].
-void paintOfflineMiniVectorMap({
-  required Canvas canvas,
-  required Rect rect,
-  required double latitude,
-  required double longitude,
-  required Color accentColor,
-}) {
-  final w = rect.width;
-  final h = rect.height;
-
-  canvas.save();
-  canvas.translate(rect.left, rect.top);
-
-  canvas.drawRect(
-    Rect.fromLTWH(0, 0, w, h),
-    Paint()..color = const Color(0xFFF4F4F5),
-  );
-
-  final safeLat = latitude.isFinite ? latitude : 21.0361;
-  final safeLng = longitude.isFinite ? longitude : 105.7908;
-  final phaseX = ((safeLng * 1000.0) % 1.0) - 0.5;
-  final phaseY = ((safeLat * 1000.0) % 1.0) - 0.5;
-
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(
-      Rect.fromLTWH(w * 0.58, h * 0.10, w * 0.32, h * 0.28),
-      Radius.circular(w * 0.06),
-    ),
-    Paint()..color = const Color(0xFFD1FAE5),
-  );
-
-  final riverPath = Path()
-    ..moveTo(-w * 0.05, h * (0.76 + phaseY * 0.08))
-    ..quadraticBezierTo(w * 0.45, h * 0.56, w * 1.05, h * (0.82 - phaseY * 0.08));
-  canvas.drawPath(
-    riverPath,
-    Paint()
-      ..color = const Color(0xFFE2E8F0)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = math.max(3.0, w * 0.09)
-      ..strokeCap = StrokeCap.round,
-  );
-
-  final gridPaint = Paint()
-    ..color = const Color(0x1F0F172A)
-    ..strokeWidth = math.max(0.6, w * 0.012);
-  for (final frac in [0.25, 0.5, 0.75]) {
-    canvas.drawLine(Offset(w * frac, 0), Offset(w * frac, h), gridPaint);
-    canvas.drawLine(Offset(0, h * frac), Offset(w, h * frac), gridPaint);
+  void didUpdateWidget(covariant _RealWatermarkMiniMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.latitude != widget.latitude ||
+        oldWidget.longitude != widget.longitude) {
+      _syncTiles();
+    }
   }
 
-  final roadCasing = Paint()
-    ..color = const Color(0xFFCBD5E1)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = math.max(2.6, w * 0.08)
-    ..strokeCap = StrokeCap.round;
-  final roadFill = Paint()
-    ..color = Colors.white
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = math.max(1.8, w * 0.055)
-    ..strokeCap = StrokeCap.round;
+  List<MapTileCoord> _neededTiles(double lat, double lng) {
+    final c = MapTileCacheService.latLngToTile(lat, lng, kWatermarkMiniMapZoom);
+    final n = 1 << c.z;
+    final frac = MapTileCacheService.latLngToWorldFraction(lat, lng);
+    final fx = (frac.dx * n) - c.x;
+    final fy = (frac.dy * n) - c.y;
+    final dx = fx < 0.5 ? -1 : 1;
+    final dy = fy < 0.5 ? -1 : 1;
+    final xs = [c.x, ((c.x + dx) % n + n) % n];
+    final ys = [c.y, (c.y + dy).clamp(0, n - 1)];
+    final coords = <MapTileCoord>[];
+    for (final y in ys) {
+      for (final x in xs) {
+        final coord = MapTileCoord(c.z, x, y);
+        if (!coords.contains(coord)) coords.add(coord);
+      }
+    }
+    return coords;
+  }
 
-  final road1 = Path()
-    ..moveTo(0, h * (0.36 + phaseY * 0.1))
-    ..lineTo(w * 0.55, h * 0.48)
-    ..lineTo(w, h * (0.30 - phaseY * 0.08));
-  final road2 = Path()
-    ..moveTo(w * (0.38 + phaseX * 0.12), 0)
-    ..lineTo(w * 0.52, h * 0.52)
-    ..lineTo(w * (0.64 - phaseX * 0.1), h);
+  void _syncTiles() {
+    if (!_hasValidCoords) {
+      _requestId++;
+      _centerCoord = null;
+      _tiles.clear();
+      _isLoading = false;
+      return;
+    }
 
-  canvas.drawPath(road1, roadCasing);
-  canvas.drawPath(road2, roadCasing);
-  canvas.drawPath(road1, roadFill);
-  canvas.drawPath(road2, roadFill);
+    final lat = widget.latitude!;
+    final lng = widget.longitude!;
+    final nextCenter =
+        MapTileCacheService.latLngToTile(lat, lng, kWatermarkMiniMapZoom);
+    final needed = _neededTiles(lat, lng);
+    _tiles.removeWhere((k, _) => !needed.contains(k));
 
-  final pinCenter = Offset(w / 2.0, h / 2.0);
-  canvas.drawCircle(
-    pinCenter,
-    w * 0.18,
-    Paint()..color = accentColor.withValues(alpha: 0.25),
-  );
-  canvas.drawCircle(
-    pinCenter,
-    math.max(3.5, w * 0.095),
-    Paint()..color = Colors.white,
-  );
-  canvas.drawCircle(
-    pinCenter,
-    math.max(2.5, w * 0.068),
-    Paint()..color = const Color(0xFF0F172A),
-  );
+    if (_centerCoord == nextCenter &&
+        needed.every((c) => _tiles.containsKey(c))) {
+      return;
+    }
 
-  canvas.drawCircle(
-    Offset(w / 2.0, h * 0.12),
-    math.max(1.2, w * 0.025),
-    Paint()..color = const Color(0xFF475569),
-  );
+    _centerCoord = nextCenter;
+    final cache = MapTileCacheService.instance;
+    final missing = <MapTileCoord>[];
+    for (final coord in needed) {
+      final mem = cache.peekMemoryTile(coord.z, coord.x, coord.y);
+      if (mem != null && mem.isNotEmpty) {
+        _tiles[coord] = mem;
+      } else {
+        missing.add(coord);
+      }
+    }
 
-  canvas.restore();
+    if (missing.isEmpty) {
+      _isLoading = false;
+      return;
+    }
+
+    final req = ++_requestId;
+    _isLoading = !_tiles.containsKey(nextCenter);
+
+    Future.wait(
+      missing.map((coord) async {
+        final bytes = await cache.getTileBytes(coord.z, coord.x, coord.y);
+        return (coord, bytes);
+      }),
+    ).then((results) {
+      if (!mounted || req != _requestId) return;
+      setState(() {
+        for (final (coord, bytes) in results) {
+          if (bytes != null && bytes.isNotEmpty) {
+            _tiles[coord] = bytes;
+          }
+        }
+        _isLoading = false;
+      });
+    }).catchError((Object _) {
+      if (!mounted || req != _requestId) return;
+      setState(() => _isLoading = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final centerTileBytes =
+        _centerCoord != null ? _tiles[_centerCoord!] : null;
+    // If fetch completed with no tile (e.g. offline & uncached), hide cleanly.
+    if (!_isLoading && centerTileBytes == null) {
+      return const SizedBox.shrink();
+    }
+
+    final s = widget.scale;
+    final mapSize = widget.size;
+
+    Widget inner;
+    if (centerTileBytes != null && _centerCoord != null && _hasValidCoords) {
+      final lat = widget.latitude!;
+      final lng = widget.longitude!;
+      final n = 1 << _centerCoord!.z;
+      final frac = MapTileCacheService.latLngToWorldFraction(lat, lng);
+      final worldTileX = frac.dx * n;
+      final worldTileY = frac.dy * n;
+
+      // Place pin in the clearest outer corner and align the exact GPS pixel right under it
+      final pinAnchorX = (widget.mapOnLeft ? 0.26 : 0.74) * mapSize;
+      final pinAnchorY = (widget.mapOnTop ? 0.26 : 0.74) * mapSize;
+      final tilePx = mapSize * 1.15;
+      final pinSize = math.max(14.0, mapSize * 0.16);
+      final needed = _neededTiles(lat, lng);
+
+      inner = Stack(
+        fit: StackFit.expand,
+        children: [
+          // Corner-anchored misty radial dissolve:
+          // crystal clear at outer+vertical corner & around exact GPS pin, fading softly inward.
+          ShaderMask(
+            shaderCallback: (bounds) {
+              final op = widget.mapOpacity.clamp(0.25, 1.0);
+              return RadialGradient(
+                center: widget.mapOnTop
+                    ? (widget.mapOnLeft
+                        ? Alignment.topLeft
+                        : Alignment.topRight)
+                    : (widget.mapOnLeft
+                        ? Alignment.bottomLeft
+                        : Alignment.bottomRight),
+                radius: 0.76,
+                colors: [
+                  Colors.white.withValues(alpha: op),
+                  Colors.white.withValues(alpha: op),
+                  Colors.white.withValues(alpha: op * 0.28),
+                  Colors.transparent,
+                ],
+                stops: const [0.0, 0.36, 0.66, 0.84],
+              ).createShader(bounds);
+            },
+            blendMode: BlendMode.dstIn,
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: widget.mapOnLeft ? 0.0 : 2.0,
+                right: widget.mapOnLeft ? 2.0 : 0.0,
+                top: widget.mapOnTop ? 0.0 : 2.0,
+                bottom: widget.mapOnTop ? 2.0 : 0.0,
+              ),
+              child: ClipRect(
+                child: Stack(
+                  clipBehavior: Clip.hardEdge,
+                  children: [
+                    for (final coord in needed)
+                      if (_tiles[coord] != null)
+                        Positioned(
+                          left: (pinAnchorX + (coord.x - worldTileX) * tilePx) -
+                              (widget.mapOnLeft ? 0.0 : 2.0),
+                          top: (pinAnchorY + (coord.y - worldTileY) * tilePx) -
+                              (widget.mapOnTop ? 0.0 : 2.0),
+                          width: tilePx + 0.5,
+                          height: tilePx + 0.5,
+                          child: Image.memory(
+                            _tiles[coord]!,
+                            fit: BoxFit.fill,
+                            gaplessPlayback: true,
+                            filterQuality: FilterQuality.medium,
+                            errorBuilder: (context, error, stackTrace) =>
+                                const SizedBox.shrink(),
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          // Small, crisp red location pin anchored to the EXACT GPS house/street point
+          Positioned(
+            left: pinAnchorX - pinSize / 2,
+            top: pinAnchorY - pinSize * 0.88,
+            child: IgnorePointer(
+              child: Icon(
+                Icons.location_on_rounded,
+                size: pinSize,
+                color: const Color(0xFFEF4444),
+                shadows: [
+                  Shadow(
+                    color: Colors.white.withValues(alpha: 0.95),
+                    blurRadius: 2.5 * s,
+                  ),
+                  Shadow(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    blurRadius: 4 * s,
+                    offset: Offset(0, 1.2 * s),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    } else {
+      // Loading real map tile (never show a fake map).
+      inner = Container(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: const Color(0xFF0F172A).withValues(alpha: 0.45),
+        ),
+        alignment: Alignment.center,
+        child: SizedBox(
+          width: math.max(16.0, mapSize * 0.28),
+          height: math.max(16.0, mapSize * 0.28),
+          child: CircularProgressIndicator(
+            strokeWidth: math.max(1.8, 2.0 * s),
+            valueColor: AlwaysStoppedAnimation<Color>(
+              Colors.white.withValues(alpha: 0.85),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: widget.mapOnLeft ? 0.0 : widget.gap,
+        right: widget.mapOnLeft ? widget.gap : 0.0,
+      ),
+      child: Transform.translate(
+        offset: Offset(
+          widget.mapOnLeft ? -5.5 * s : 5.5 * s,
+          widget.mapOnTop ? -5.5 * s : 5.5 * s,
+        ),
+        child: SizedBox(
+          width: mapSize,
+          height: mapSize,
+          child: inner,
+        ),
+      ),
+    );
+  }
+}
+
+/// Independently framed GPS Mini-Map widget (`circle`, `roundedSquare`,
+/// `square`) used in live camera preview, Stamp Studio preview, and
+/// same-corner watermark stacks. Matches [WatermarkService] Skia output 1:1.
+class FulookStandaloneMiniMapWidget extends StatefulWidget {
+  final double? latitude;
+  final double? longitude;
+  final MiniMapShape shape;
+  final double size;
+  final double scale;
+  final double opacity;
+  final bool showOfflineGridFallback;
+
+  const FulookStandaloneMiniMapWidget({
+    super.key,
+    required this.latitude,
+    required this.longitude,
+    required this.shape,
+    required this.size,
+    required this.scale,
+    this.opacity = 0.62,
+    this.showOfflineGridFallback = true,
+  });
+
+  @override
+  State<FulookStandaloneMiniMapWidget> createState() =>
+      _FulookStandaloneMiniMapWidgetState();
+}
+
+class _FulookStandaloneMiniMapWidgetState
+    extends State<FulookStandaloneMiniMapWidget> {
+  MapTileCoord? _centerCoord;
+  final Map<MapTileCoord, Uint8List> _tiles = {};
+  bool _isLoading = false;
+  int _requestId = 0;
+
+  bool get _hasValidCoords =>
+      widget.latitude != null &&
+      widget.longitude != null &&
+      widget.latitude!.isFinite &&
+      widget.longitude!.isFinite &&
+      (widget.latitude != 0.0 || widget.longitude != 0.0);
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTiles();
+  }
+
+  @override
+  void didUpdateWidget(covariant FulookStandaloneMiniMapWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.latitude != widget.latitude ||
+        oldWidget.longitude != widget.longitude) {
+      _syncTiles();
+    }
+  }
+
+  List<MapTileCoord> _neededTiles(double lat, double lng) {
+    final c = MapTileCacheService.latLngToTile(lat, lng, kWatermarkMiniMapZoom);
+    final n = 1 << c.z;
+    final frac = MapTileCacheService.latLngToWorldFraction(lat, lng);
+    final fx = (frac.dx * n) - c.x;
+    final fy = (frac.dy * n) - c.y;
+    final dx = fx < 0.5 ? -1 : 1;
+    final dy = fy < 0.5 ? -1 : 1;
+    final xs = [c.x, ((c.x + dx) % n + n) % n];
+    final ys = [c.y, (c.y + dy).clamp(0, n - 1)];
+    final coords = <MapTileCoord>[];
+    for (final y in ys) {
+      for (final x in xs) {
+        final coord = MapTileCoord(c.z, x, y);
+        if (!coords.contains(coord)) coords.add(coord);
+      }
+    }
+    return coords;
+  }
+
+  void _syncTiles() {
+    if (!_hasValidCoords) {
+      _requestId++;
+      _centerCoord = null;
+      _tiles.clear();
+      _isLoading = false;
+      return;
+    }
+
+    final lat = widget.latitude!;
+    final lng = widget.longitude!;
+    final nextCenter =
+        MapTileCacheService.latLngToTile(lat, lng, kWatermarkMiniMapZoom);
+    final needed = _neededTiles(lat, lng);
+    _tiles.removeWhere((k, _) => !needed.contains(k));
+
+    if (_centerCoord == nextCenter &&
+        needed.every((c) => _tiles.containsKey(c))) {
+      return;
+    }
+
+    _centerCoord = nextCenter;
+    final cache = MapTileCacheService.instance;
+    final missing = <MapTileCoord>[];
+    for (final coord in needed) {
+      final mem = cache.peekMemoryTile(coord.z, coord.x, coord.y);
+      if (mem != null && mem.isNotEmpty) {
+        _tiles[coord] = mem;
+      } else {
+        missing.add(coord);
+      }
+    }
+
+    if (missing.isEmpty) {
+      _isLoading = false;
+      return;
+    }
+
+    final req = ++_requestId;
+    _isLoading = !_tiles.containsKey(nextCenter);
+
+    Future.wait(
+      missing.map((coord) async {
+        final bytes = await cache.getTileBytes(coord.z, coord.x, coord.y);
+        return (coord, bytes);
+      }),
+    ).then((results) {
+      if (!mounted || req != _requestId) return;
+      setState(() {
+        for (final (coord, bytes) in results) {
+          if (bytes != null && bytes.isNotEmpty) {
+            _tiles[coord] = bytes;
+          }
+        }
+        _isLoading = false;
+      });
+    }).catchError((Object _) {
+      if (!mounted || req != _requestId) return;
+      setState(() => _isLoading = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final centerTileBytes =
+        _centerCoord != null ? _tiles[_centerCoord!] : null;
+    if (!_hasValidCoords && !widget.showOfflineGridFallback) {
+      return const SizedBox.shrink();
+    }
+    if (_hasValidCoords &&
+        !_isLoading &&
+        centerTileBytes == null &&
+        !widget.showOfflineGridFallback) {
+      return const SizedBox.shrink();
+    }
+
+    final s = widget.scale.clamp(0.35, 24.0);
+    final mapSize = widget.size;
+    final op = widget.opacity.clamp(0.25, 1.0);
+    final bool isCircle = widget.shape == MiniMapShape.circle;
+    final double cornerRadius = switch (widget.shape) {
+      MiniMapShape.circle => mapSize / 2.0,
+      MiniMapShape.roundedSquare => mapSize * 0.18,
+      MiniMapShape.square => math.max(1.5, 2.0 * s),
+      MiniMapShape.mistyCorner => mapSize * 0.18,
+    };
+    final double borderW = math.max(1.2, 1.8 * s);
+    final double pinSize = math.max(15.0, mapSize * 0.24);
+    final double centerPt = mapSize / 2.0;
+
+    Widget mapLayer;
+    if (centerTileBytes != null && _centerCoord != null && _hasValidCoords) {
+      final lat = widget.latitude!;
+      final lng = widget.longitude!;
+      final n = 1 << _centerCoord!.z;
+      final frac = MapTileCacheService.latLngToWorldFraction(lat, lng);
+      final worldTileX = frac.dx * n;
+      final worldTileY = frac.dy * n;
+      final tilePx = mapSize * 1.35;
+      final needed = _neededTiles(lat, lng);
+
+      mapLayer = Stack(
+        fit: StackFit.expand,
+        children: [
+          for (final coord in needed)
+            if (_tiles[coord] != null)
+              Positioned(
+                left: centerPt + (coord.x - worldTileX) * tilePx,
+                top: centerPt + (coord.y - worldTileY) * tilePx,
+                width: tilePx + 0.5,
+                height: tilePx + 0.5,
+                child: Image.memory(
+                  _tiles[coord]!,
+                  fit: BoxFit.fill,
+                  gaplessPlayback: true,
+                  filterQuality: FilterQuality.medium,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+              ),
+        ],
+      );
+    } else if (_isLoading && _hasValidCoords) {
+      mapLayer = ColoredBox(
+        color: const Color(0xFF0F172A),
+        child: Center(
+          child: SizedBox(
+            width: math.max(14.0, mapSize * 0.26),
+            height: math.max(14.0, mapSize * 0.26),
+            child: CircularProgressIndicator(
+              strokeWidth: math.max(1.6, 2.0 * s),
+              valueColor: AlwaysStoppedAnimation<Color>(
+                Colors.white.withValues(alpha: 0.85),
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      mapLayer = CustomPaint(
+        painter: _OfflineMiniMapGridPainter(scale: s),
+      );
+    }
+
+    final Widget clippedContent = Stack(
+      fit: StackFit.expand,
+      children: [
+        Opacity(opacity: op, child: mapLayer),
+        Positioned(
+          left: centerPt - pinSize / 2.0,
+          top: centerPt - pinSize * 0.88,
+          child: IgnorePointer(
+            child: Icon(
+              Icons.location_on_rounded,
+              size: pinSize,
+              color: const Color(0xFFEF4444),
+              shadows: [
+                Shadow(
+                  color: Colors.white.withValues(alpha: 0.95),
+                  blurRadius: 2.5 * s,
+                ),
+                Shadow(
+                  color: Colors.black.withValues(alpha: 0.48),
+                  blurRadius: 4.0 * s,
+                  offset: Offset(0, 1.2 * s),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    return RepaintBoundary(
+      child: Container(
+        width: mapSize,
+        height: mapSize,
+        decoration: BoxDecoration(
+          shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
+          borderRadius: isCircle ? null : BorderRadius.circular(cornerRadius),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.36 * op),
+              blurRadius: 8.0 * s,
+              offset: Offset(0, 2.0 * s),
+            ),
+          ],
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            isCircle
+                ? ClipOval(child: clippedContent)
+                : ClipRRect(
+                    borderRadius: BorderRadius.circular(cornerRadius),
+                    child: clippedContent,
+                  ),
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
+                  borderRadius:
+                      isCircle ? null : BorderRadius.circular(cornerRadius),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: (0.88 * op).clamp(0.45, 0.92)),
+                    width: borderW,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OfflineMiniMapGridPainter extends CustomPainter {
+  final double scale;
+
+  const _OfflineMiniMapGridPainter({required this.scale});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(rect, Paint()..color = const Color(0xFF0F172A));
+    final minorPaint = Paint()
+      ..color = const Color(0xFF94A3B8).withValues(alpha: 0.24)
+      ..strokeWidth = math.max(0.7, 0.8 * scale);
+    const divs = 6;
+    for (int i = 1; i < divs; i++) {
+      final t = i / divs;
+      final gx = size.width * t;
+      final gy = size.height * t;
+      canvas.drawLine(Offset(gx, 0), Offset(gx, size.height), minorPaint);
+      canvas.drawLine(Offset(0, gy), Offset(size.width, gy), minorPaint);
+    }
+    final center = Offset(size.width / 2.0, size.height / 2.0);
+    final crossPaint = Paint()
+      ..color = const Color(0xFF38BDF8).withValues(alpha: 0.42)
+      ..strokeWidth = math.max(0.9, 1.0 * scale);
+    canvas.drawLine(Offset(center.dx, 0), Offset(center.dx, size.height), crossPaint);
+    canvas.drawLine(Offset(0, center.dy), Offset(size.width, center.dy), crossPaint);
+    final ringPaint = Paint()
+      ..color = const Color(0xFF38BDF8).withValues(alpha: 0.30)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(0.85, 0.95 * scale);
+    canvas.drawCircle(center, size.shortestSide * 0.18, ringPaint);
+    canvas.drawCircle(center, size.shortestSide * 0.35, ringPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _OfflineMiniMapGridPainter oldDelegate) =>
+      oldDelegate.scale != scale;
 }

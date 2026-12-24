@@ -7,11 +7,13 @@ import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:material_ui/material_ui.dart';
 
+import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/map_tile_cache_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/fulook_feedback.dart';
 
 /// Interactive Offline GPS Map View displaying cached OpenStreetMap tiles
 /// underneath clustered media pins, seamlessly falling back to a topographic
@@ -51,6 +53,9 @@ class OfflineMapView extends StatefulWidget {
 }
 
 class _OfflineMapViewState extends State<OfflineMapView> {
+  static const double _minScale = 0.5;
+  static const double _maxScale = 8.0;
+
   final TransformationController _mapTransformController =
       TransformationController();
   final Set<String> _attemptedTileKeys = {};
@@ -58,6 +63,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   String? _selectedMapPinPath;
   int _selectedClusterIndex = 0;
   bool _isRefreshingMap = false;
+  bool _wasInCooldown = false;
 
   @override
   void didUpdateWidget(covariant OfflineMapView oldWidget) {
@@ -79,6 +85,12 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     List<({MapTileCoord coord, Rect rect})> visibleTiles,
   ) {
     final cache = MapTileCacheService.instance;
+    final inCooldown = cache.isKnownOffline;
+    if (_wasInCooldown && !inCooldown) {
+      _attemptedTileKeys.clear();
+    }
+    _wasInCooldown = inCooldown;
+
     for (final tile in visibleTiles) {
       final key = tile.coord.cacheKey;
       if (_attemptedTileKeys.contains(key)) continue;
@@ -89,12 +101,20 @@ class _OfflineMapViewState extends State<OfflineMapView> {
       }
       _attemptedTileKeys.add(key);
       unawaited(
-        cache.getTileBytes(tile.coord.z, tile.coord.x, tile.coord.y).then((
-          bytes,
-        ) {
-          if (bytes != null && mounted) {
+        cache
+            .getTileBytes(
+          tile.coord.z,
+          tile.coord.x,
+          tile.coord.y,
+          cacheOnly: inCooldown,
+        )
+            .then((bytes) {
+          if (!mounted) return;
+          if (bytes != null) {
             setState(() {});
           }
+          // Keep failed tile keys in _attemptedTileKeys across rebuilds until
+          // explicit refresh or offline circuit-breaker cooldown reset.
         }),
       );
     }
@@ -103,9 +123,11 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   Future<void> _refreshMapGps() async {
     if (_isRefreshingMap) return;
     HapticFeedback.selectionClick();
+    MapTileCacheService.instance.resetOfflineCooldown();
     setState(() {
       _isRefreshingMap = true;
       _attemptedTileKeys.clear();
+      _wasInCooldown = false;
     });
     try {
       await widget.onRefresh();
@@ -114,8 +136,120 @@ class _OfflineMapViewState extends State<OfflineMapView> {
       }
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _isRefreshingMap = false);
+      if (mounted) {
+        setState(() => _isRefreshingMap = false);
+      }
     }
+  }
+
+  void _zoomBy(double factor, Size viewportSize) {
+    HapticFeedback.selectionClick();
+    final current = _mapTransformController.value;
+    final currentScale = current.getMaxScaleOnAxis().clamp(_minScale, _maxScale);
+    final nextScale = (currentScale * factor).clamp(_minScale, _maxScale);
+    final delta = nextScale / currentScale;
+    if ((delta - 1.0).abs() < 0.001) return;
+    final cx = viewportSize.width * 0.5;
+    final cy = viewportSize.height * 0.5;
+    final next = Matrix4.identity()
+      ..translateByDouble(cx, cy, 0.0, 1.0)
+      ..scaleByDouble(delta, delta, 1.0, 1.0)
+      ..translateByDouble(-cx, -cy, 0.0, 1.0)
+      ..multiply(current);
+    _mapTransformController.value = next;
+  }
+
+  ({
+    int effectiveZoom,
+    double zoomScale,
+    GeoBoundsBox visibleBounds,
+    List<({MapTileCoord coord, Rect rect})> visibleTiles,
+  }) _computeViewportProjection({
+    required Matrix4 matrix,
+    required _MapViewportCamera camera,
+    required Size viewportSize,
+  }) {
+    final zoomScale = matrix.getMaxScaleOnAxis().clamp(_minScale, _maxScale);
+    final translation = matrix.getTranslation();
+    final tx = translation.x;
+    final ty = translation.y;
+
+    final zoomDelta = (math.log(zoomScale) / math.ln2 + 0.35).floor();
+    final effectiveZoom = (camera.zoom + zoomDelta).clamp(2, 18);
+
+    final baseN = 1 << camera.zoom;
+    final baseWorldPx = MapTileCacheService.tileSizePx * baseN;
+    final centerFrac = MapTileCacheService.latLngToWorldFraction(
+      camera.centerLat,
+      camera.centerLng,
+    );
+    final baseOriginX = viewportSize.width * 0.5 - centerFrac.dx * baseWorldPx;
+    final baseOriginY = viewportSize.height * 0.5 - centerFrac.dy * baseWorldPx;
+
+    final visLeft = -tx / zoomScale;
+    final visTop = -ty / zoomScale;
+    final visRight = (viewportSize.width - tx) / zoomScale;
+    final visBottom = (viewportSize.height - ty) / zoomScale;
+
+    final nw = MapTileCacheService.worldFractionToLatLng(
+      (visLeft - baseOriginX) / baseWorldPx,
+      (visTop - baseOriginY) / baseWorldPx,
+    );
+    final se = MapTileCacheService.worldFractionToLatLng(
+      (visRight - baseOriginX) / baseWorldPx,
+      (visBottom - baseOriginY) / baseWorldPx,
+    );
+    final visibleBounds = GeoBoundsBox(
+      north: nw.lat,
+      south: se.lat,
+      west: nw.lng,
+      east: se.lng,
+    );
+
+    final tileN = 1 << effectiveZoom;
+    final childTileSize = baseWorldPx / tileN;
+    final rawStartX = ((visLeft - baseOriginX) / childTileSize).floor() - 1;
+    final rawEndX = ((visRight - baseOriginX) / childTileSize).floor() + 1;
+    final rawStartY =
+        (((visTop - baseOriginY) / childTileSize).floor() - 1).clamp(0, tileN - 1);
+    final rawEndY =
+        (((visBottom - baseOriginY) / childTileSize).floor() + 1).clamp(0, tileN - 1);
+
+    final visibleTiles = <({MapTileCoord coord, Rect rect})>[];
+    if ((rawEndX - rawStartX + 1) <= 14 && (rawEndY - rawStartY + 1) <= 14) {
+      for (int tyIdx = rawStartY; tyIdx <= rawEndY; tyIdx++) {
+        for (int txIdx = rawStartX; txIdx <= rawEndX; txIdx++) {
+          final wrappedX = ((txIdx % tileN) + tileN) % tileN;
+          final left = baseOriginX + txIdx * childTileSize;
+          final top = baseOriginY + tyIdx * childTileSize;
+          visibleTiles.add((
+            coord: MapTileCoord(effectiveZoom, wrappedX, tyIdx),
+            rect: Rect.fromLTWH(left, top, childTileSize, childTileSize),
+          ));
+        }
+      }
+    }
+
+    return (
+      effectiveZoom: effectiveZoom,
+      zoomScale: zoomScale,
+      visibleBounds: visibleBounds,
+      visibleTiles: visibleTiles,
+    );
+  }
+
+  List<({MapTileCoord coord, Rect rect, Uint8List bytes})> _collectCachedTiles(
+    List<({MapTileCoord coord, Rect rect})> tiles,
+  ) {
+    final cache = MapTileCacheService.instance;
+    final result = <({MapTileCoord coord, Rect rect, Uint8List bytes})>[];
+    for (final t in tiles) {
+      final bytes = cache.peekMemoryTile(t.coord.z, t.coord.x, t.coord.y);
+      if (bytes != null) {
+        result.add((coord: t.coord, rect: t.rect, bytes: bytes));
+      }
+    }
+    return result;
   }
 
   @override
@@ -175,27 +309,62 @@ class _OfflineMapViewState extends State<OfflineMapView> {
           });
         }
 
-        final visibleTiles = MapTileCacheService.visibleTilesForViewport(
+        final baseVisibleTiles = MapTileCacheService.visibleTilesForViewport(
           centerLat: camera.centerLat,
           centerLng: camera.centerLng,
           zoom: camera.zoom,
           viewportSize: viewportSize,
         );
-        _ensureTilesScheduled(visibleTiles);
 
-        final cache = MapTileCacheService.instance;
-        final cachedTiles = <({MapTileCoord coord, Rect rect, Uint8List bytes})>[];
-        for (final t in visibleTiles) {
-          final bytes = cache.peekMemoryTile(t.coord.z, t.coord.x, t.coord.y);
-          if (bytes != null) {
-            cachedTiles.add((coord: t.coord, rect: t.rect, bytes: bytes));
+        final trackPoints = <Offset>[];
+        if (projected.length > 1 && geotagged.length > 1) {
+          final sortedChrono = List<_GeotaggedMediaItem>.from(geotagged)
+            ..sort((a, b) {
+              final cmp = a.metadata.timestamp.compareTo(b.metadata.timestamp);
+              return cmp != 0
+                  ? cmp
+                  : a.filteredIndex.compareTo(b.filteredIndex);
+            });
+          for (final item in sortedChrono) {
+            final pt = MapTileCacheService.projectLatLngToViewport(
+              item.metadata.latitude!,
+              item.metadata.longitude!,
+              centerLat: camera.centerLat,
+              centerLng: camera.centerLng,
+              zoom: camera.zoom.toDouble(),
+              viewportSize: viewportSize,
+            );
+            if (trackPoints.isEmpty ||
+                (pt - trackPoints.last).distance >= 2.0) {
+              trackPoints.add(pt);
+            }
           }
         }
-        final hasCachedTiles = cachedTiles.isNotEmpty;
 
         return Stack(
           fit: StackFit.expand,
           children: [
+            Positioned.fill(
+              child: ValueListenableBuilder<Matrix4>(
+                valueListenable: _mapTransformController,
+                builder: (context, matrix, _) {
+                  final proj = _computeViewportProjection(
+                    matrix: matrix,
+                    camera: camera,
+                    viewportSize: viewportSize,
+                  );
+                  return CustomPaint(
+                    painter: _CoordinateGridMapPainter(
+                      isDark: c.isDark,
+                      bounds: proj.visibleBounds,
+                      bottomSafePad: padding.bottom,
+                      rightSafePad: padding.right,
+                    ),
+                  );
+                },
+              ),
+            ),
+
             GestureDetector(
               onTap: () {
                 if (_selectedMapPinPath != null) {
@@ -207,65 +376,104 @@ class _OfflineMapViewState extends State<OfflineMapView> {
               },
               child: InteractiveViewer(
                 transformationController: _mapTransformController,
-                minScale: 1.0,
-                maxScale: 4.5,
-                boundaryMargin: const EdgeInsets.all(32),
+                minScale: _minScale,
+                maxScale: _maxScale,
+                boundaryMargin: const EdgeInsets.all(160),
                 child: SizedBox(
                   width: mapWidth,
                   height: mapHeight,
                   child: ValueListenableBuilder<Matrix4>(
                     valueListenable: _mapTransformController,
                     builder: (context, matrix, _) {
-                      final zoomScale = matrix.getMaxScaleOnAxis().clamp(
-                        1.0,
-                        4.5,
+                      final proj = _computeViewportProjection(
+                        matrix: matrix,
+                        camera: camera,
+                        viewportSize: viewportSize,
                       );
-                      final pinInvScale = 1.0 / zoomScale;
+                      _ensureTilesScheduled(proj.visibleTiles);
+
+                      final cachedTiles =
+                          _collectCachedTiles(proj.visibleTiles);
+                      final fallbackBaseTiles =
+                          proj.effectiveZoom != camera.zoom
+                              ? _collectCachedTiles(baseVisibleTiles)
+                              : const <({
+                                  MapTileCoord coord,
+                                  Rect rect,
+                                  Uint8List bytes,
+                                })>[];
+                      final hasLayerTiles = cachedTiles.isNotEmpty ||
+                          fallbackBaseTiles.isNotEmpty;
+                      final pinInvScale = 1.0 / proj.zoomScale;
+
                       return Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          Positioned.fill(
-                            child: CustomPaint(
-                              painter: _CoordinateGridMapPainter(
-                                isDark: c.isDark,
-                                bounds: camera.bounds,
-                                zoomScale: zoomScale,
+                          if (hasLayerTiles)
+                            Positioned.fill(
+                              child: ColorFiltered(
+                                colorFilter: c.isDark
+                                    ? const ColorFilter.matrix(<double>[
+                                        0.68, 0, 0, 0, 0,
+                                        0, 0.72, 0, 0, 0,
+                                        0, 0, 0.78, 0, 0,
+                                        0, 0, 0, 1, 0,
+                                      ])
+                                    : const ColorFilter.mode(
+                                        Colors.transparent,
+                                        BlendMode.dst,
+                                      ),
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    for (final tile in fallbackBaseTiles)
+                                      Positioned.fromRect(
+                                        rect: tile.rect,
+                                        child: Image.memory(
+                                          tile.bytes,
+                                          key: ValueKey(
+                                            'osm_base_${tile.coord.cacheKey}',
+                                          ),
+                                          fit: BoxFit.fill,
+                                          cacheWidth: 384,
+                                          cacheHeight: 384,
+                                          gaplessPlayback: true,
+                                          errorBuilder: (_, _, _) =>
+                                              const SizedBox.shrink(),
+                                        ),
+                                      ),
+                                    for (final tile in cachedTiles)
+                                      Positioned.fromRect(
+                                        rect: tile.rect,
+                                        child: Image.memory(
+                                          tile.bytes,
+                                          key: ValueKey(
+                                            'osm_tile_${tile.coord.cacheKey}',
+                                          ),
+                                          fit: BoxFit.fill,
+                                          cacheWidth: 384,
+                                          cacheHeight: 384,
+                                          gaplessPlayback: true,
+                                          errorBuilder: (_, _, _) =>
+                                              const SizedBox.shrink(),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          if (hasCachedTiles)
+                          if (trackPoints.length > 1)
                             Positioned.fill(
-                              child: ClipRect(
-                                child: ColorFiltered(
-                                  colorFilter: c.isDark
-                                      ? const ColorFilter.matrix(<double>[
-                                          0.68, 0, 0, 0, 0,
-                                          0, 0.72, 0, 0, 0,
-                                          0, 0, 0.78, 0, 0,
-                                          0, 0, 0, 1, 0,
-                                        ])
-                                      : const ColorFilter.mode(
-                                          Colors.transparent,
-                                          BlendMode.dst,
-                                        ),
-                                  child: Stack(
-                                    clipBehavior: Clip.hardEdge,
-                                    children: [
-                                      for (final tile in cachedTiles)
-                                        Positioned.fromRect(
-                                          rect: tile.rect,
-                                          child: Image.memory(
-                                            tile.bytes,
-                                            key: ValueKey(
-                                              'osm_tile_${tile.coord.cacheKey}',
-                                            ),
-                                            fit: BoxFit.fill,
-                                            gaplessPlayback: true,
-                                            errorBuilder: (_, _, _) =>
-                                                const SizedBox.shrink(),
-                                          ),
-                                        ),
-                                    ],
+                              child: IgnorePointer(
+                                child: CustomPaint(
+                                  key: const ValueKey(
+                                    'offline_map_track_polyline',
+                                  ),
+                                  painter: _ChronologicalTrackPainter(
+                                    points: trackPoints,
+                                    color: c.skyDeep,
+                                    isDark: c.isDark,
+                                    invScale: pinInvScale,
                                   ),
                                 ),
                               ),
@@ -285,34 +493,136 @@ class _OfflineMapViewState extends State<OfflineMapView> {
               ),
             ),
 
-            // Top-left point count pill
-            Positioned(
-              top: 12,
-              left: padding.left + 12,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: c.bgCard.withValues(alpha: 0.94),
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Text(
-                  '${geotagged.length} điểm GPS',
-                  style: TextStyle(
-                    color: c.ink,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+            // Top-left point count pill + non-intrusive offline/grid-only badge
+            Positioned.fill(
+              child: ValueListenableBuilder<Matrix4>(
+                valueListenable: _mapTransformController,
+                builder: (context, matrix, _) {
+                  final proj = _computeViewportProjection(
+                    matrix: matrix,
+                    camera: camera,
+                    viewportSize: viewportSize,
+                  );
+                  final hasCachedTiles =
+                      _collectCachedTiles(proj.visibleTiles).isNotEmpty ||
+                          (proj.effectiveZoom != camera.zoom &&
+                              _collectCachedTiles(baseVisibleTiles).isNotEmpty);
+
+                  return Stack(
+                    children: [
+                      Positioned(
+                        top: 12,
+                        left: padding.left + 12,
+                        right: padding.right + 96,
+                        child: IgnorePointer(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.bgCard.withValues(alpha: 0.94),
+                                  borderRadius: BorderRadius.circular(18),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.08),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Text(
+                                  AppStrings.t('${geotagged.length} điểm GPS', '${geotagged.length} GPS points'),
+                                  style: TextStyle(
+                                    color: c.ink,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (!hasCachedTiles) ...[
+                                const SizedBox(height: 6),
+                                Container(
+                                  key: const ValueKey(
+                                    'offline_map_grid_badge',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.bgCard.withValues(alpha: 0.88),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: c.hairline,
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.grid_on_rounded,
+                                        size: 12,
+                                        color: c.skyDeep,
+                                      ),
+                                      const SizedBox(width: 5),
+                                       Flexible(
+                                        child: Text(
+                                          AppStrings.t('Lưới tọa độ offline · Ghim & GPS sẵn sàng', 'Offline coordinate grid · Stamp & GPS ready'),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: c.ink2,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (hasCachedTiles && selectedCluster == null)
+                        Positioned(
+                          right: padding.right + 10,
+                          bottom: padding.bottom + 8,
+                          child: IgnorePointer(
+                            child: Container(
+                              key: const ValueKey(
+                                'offline_map_osm_attribution',
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.bgCard.withValues(alpha: 0.85),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '© OpenStreetMap',
+                                style: TextStyle(
+                                  color: c.ink2,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
               ),
             ),
 
@@ -339,7 +649,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                     _mapActionIconBtn(
                       c: c,
                       icon: Icons.fit_screen_rounded,
-                      tooltip: 'Thu gọn toàn bộ điểm',
+                      tooltip: AppStrings.t('Thu gọn toàn bộ điểm', 'Fit all points'),
                       onTap: () {
                         HapticFeedback.selectionClick();
                         _mapTransformController.value = Matrix4.identity();
@@ -349,7 +659,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                     _mapActionIconBtn(
                       c: c,
                       icon: Icons.my_location_rounded,
-                      tooltip: 'Làm mới GPS',
+                      tooltip: AppStrings.t('Làm mới GPS', 'Refresh GPS'),
                       isLoading: _isRefreshingMap,
                       onTap: _refreshMapGps,
                     ),
@@ -358,32 +668,45 @@ class _OfflineMapViewState extends State<OfflineMapView> {
               ),
             ),
 
-            if (hasCachedTiles && selectedCluster == null)
-              Positioned(
-                right: padding.right + 10,
-                bottom: padding.bottom + 8,
-                child: IgnorePointer(
-                  child: Container(
-                    key: const ValueKey('offline_map_osm_attribution'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2.5,
+            // Compact +/- zoom buttons below top-right scale bar
+            Positioned(
+              top: 84,
+              right: padding.right + 12,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: c.bgCard.withValues(alpha: 0.94),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
                     ),
-                    decoration: BoxDecoration(
-                      color: c.bgCard.withValues(alpha: 0.85),
-                      borderRadius: BorderRadius.circular(6),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _mapActionIconBtn(
+                      key: const ValueKey('offline_map_zoom_in_btn'),
+                      c: c,
+                      icon: Icons.add_rounded,
+                      tooltip: AppStrings.t('Phóng to', 'Zoom in'),
+                      onTap: () => _zoomBy(2.0, viewportSize),
                     ),
-                    child: Text(
-                      '© OpenStreetMap',
-                      style: TextStyle(
-                        color: c.ink2,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Container(width: 18, height: 1, color: c.hairline),
+                    _mapActionIconBtn(
+                      key: const ValueKey('offline_map_zoom_out_btn'),
+                      c: c,
+                      icon: Icons.remove_rounded,
+                      tooltip: AppStrings.t('Thu nhỏ', 'Zoom out'),
+                      onTap: () => _zoomBy(0.5, viewportSize),
                     ),
-                  ),
+                  ],
                 ),
               ),
+            ),
 
             if (geotagged.isEmpty)
               Center(
@@ -407,7 +730,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                           ),
                           const SizedBox(height: 10),
                           Text(
-                            'Chưa có điểm GPS trên bản đồ',
+                            AppStrings.t('Chưa có điểm GPS trên bản đồ', 'No GPS points on map yet'),
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: c.ink,
@@ -417,7 +740,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Ảnh và video có tọa độ sẽ hiển thị tại đây.',
+                            AppStrings.t('Ảnh và video có tọa độ sẽ hiển thị tại đây.', 'Photos and videos with coordinates will appear here.'),
                             textAlign: TextAlign.center,
                             style: TextStyle(color: c.ink2, fontSize: 12),
                           ),
@@ -452,6 +775,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   }
 
   Widget _mapActionIconBtn({
+    Key? key,
     required FulookColors c,
     required IconData icon,
     required String tooltip,
@@ -461,6 +785,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     return Tooltip(
       message: tooltip,
       child: GestureDetector(
+        key: key,
         behavior: HitTestBehavior.opaque,
         onTap: isLoading ? null : onTap,
         child: SizedBox(
@@ -528,15 +853,6 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     Size canvasSize,
   ) {
     if (clusters.isEmpty) return const [];
-    final padLeft = math.min(32.0, canvasSize.width * 0.10);
-    final padRight = math.min(32.0, canvasSize.width * 0.10);
-    final padTop = math.min(54.0, canvasSize.height * 0.16);
-    final padBottom = math.min(82.0, canvasSize.height * 0.24);
-
-    final minClampX = padLeft;
-    final maxClampX = math.max(minClampX, canvasSize.width - padRight);
-    final minClampY = padTop;
-    final maxClampY = math.max(minClampY, canvasSize.height - padBottom);
     const double minPinDistSq = 28.0 * 28.0;
 
     final result = <_ProjectedClusterPin>[];
@@ -550,8 +866,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
         viewportSize: canvasSize,
       );
 
-      final basePx = projectedPt.dx.clamp(minClampX, maxClampX);
-      final basePy = projectedPt.dy.clamp(minClampY, maxClampY);
+      final basePx = projectedPt.dx;
+      final basePy = projectedPt.dy;
       double px = basePx;
       double py = basePy;
 
@@ -568,8 +884,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
         for (int step = 1; step <= 24; step++) {
           final angle = step * 2.399963229728653;
           final radius = 28.0 + 10.0 * math.sqrt(step.toDouble());
-          px = (basePx + math.cos(angle) * radius).clamp(minClampX, maxClampX);
-          py = (basePy + math.sin(angle) * radius).clamp(minClampY, maxClampY);
+          px = basePx + math.cos(angle) * radius;
+          py = basePy + math.sin(angle) * radius;
           if (!collides(px, py)) break;
         }
       }
@@ -590,15 +906,15 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     final cluster = projected.cluster;
     final item = cluster.items.first;
     final count = cluster.items.length;
-    final baseLabel = widget.locationLabelBuilder(
+    final label = widget.locationLabelBuilder(
       item.metadata,
       item.metadata.timestamp,
     );
-    final label = count > 1 ? '$baseLabel ($count)' : baseLabel;
-    final pinHalo = isSelected ? 34.0 : 28.0;
-    const double anchorW = 122.0;
-    const double anchorH = 62.0;
-    const double dotCenterY = 44.0;
+    final isVideo = StorageService.isVideoFile(item.file);
+    final double thumbSize = isSelected ? 54.0 : 46.0;
+    const double anchorW = 120.0;
+    const double anchorH = 104.0;
+    const double dotCenterY = 96.0;
 
     return Positioned(
       left: projected.position.dx - (anchorW / 2),
@@ -611,115 +927,138 @@ class _OfflineMapViewState extends State<OfflineMapView> {
           0.0,
           (dotCenterY - anchorH / 2) / (anchorH / 2),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                setState(() {
-                  _selectedMapPinPath = item.file.path;
-                  _selectedClusterIndex = 0;
-                });
-              },
-              child: Container(
-                constraints: const BoxConstraints(maxWidth: 120),
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: isSelected ? c.skyDeep : c.bgCard,
-                  borderRadius: BorderRadius.circular(10),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.10),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: isSelected ? c.onAccent : c.ink,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 3),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                setState(() {
-                  _selectedMapPinPath = item.file.path;
-                  _selectedClusterIndex = 0;
-                });
-              },
-              child: SizedBox(
-                width: 36,
-                height: 34,
-                child: Center(
-                  child: Container(
-                    width: pinHalo,
-                    height: pinHalo,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() {
+              _selectedMapPinPath = item.file.path;
+              _selectedClusterIndex = 0;
+            });
+          },
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    width: thumbSize,
+                    height: thumbSize,
                     decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: c.sky.withValues(alpha: isSelected ? 0.32 : 0.22),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isSelected ? c.skyDeep : Colors.white,
+                        width: isSelected ? 2.8 : 2.2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.28),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
                     ),
-                    child: Center(
-                      child: count > 1
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(9.5),
+                      child: isVideo
                           ? Container(
-                              constraints: const BoxConstraints(
-                                minWidth: 20,
-                                minHeight: 20,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(10),
-                                color: c.skyDeep,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2,
-                                ),
-                              ),
-                              child: Center(
-                                widthFactor: 1,
-                                heightFactor: 1,
-                                child: Text(
-                                  '$count',
-                                  style: TextStyle(
-                                    color: c.onAccent,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
+                              color: const Color(0xFF0F172A),
+                              alignment: Alignment.center,
+                              child: const Icon(
+                                Icons.play_circle_fill_rounded,
+                                color: Colors.white,
+                                size: 24,
                               ),
                             )
-                          : Container(
-                              width: isSelected ? 16 : 13,
-                              height: isSelected ? 16 : 13,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: c.skyDeep,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2.2,
-                                ),
-                              ),
+                          : widget.photoThumbnailBuilder(
+                              item.file,
+                              width: thumbSize,
+                              height: thumbSize,
+                              cacheWidth: 128,
                             ),
                     ),
                   ),
+                  if (count > 1)
+                    Positioned(
+                      top: -5,
+                      right: -6,
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          minWidth: 20,
+                          minHeight: 20,
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        decoration: BoxDecoration(
+                          color: c.skyDeep,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white, width: 1.8),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          '$count',
+                          style: TextStyle(
+                            color: c.onAccent,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (label.trim().isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Container(
+                  constraints: const BoxConstraints(maxWidth: 112),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? c.skyDeep
+                        : c.bgCard.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.16),
+                        blurRadius: 4,
+                        offset: const Offset(0, 1.5),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isSelected ? c.onAccent : c.ink,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 3),
+              Container(
+                width: isSelected ? 11 : 9,
+                height: isSelected ? 11 : 9,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: c.skyDeep,
+                  border: Border.all(color: Colors.white, width: 2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      blurRadius: 3,
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -774,7 +1113,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      'Nhóm ${cluster.items.length} mục',
+                      AppStrings.t('Nhóm ${cluster.items.length} mục', 'Cluster of ${cluster.items.length} items'),
                       style: TextStyle(
                         color: c.skyText,
                         fontSize: 11,
@@ -895,7 +1234,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
               ),
               IconButton(
                 key: const ValueKey('map_callout_open_maps_btn'),
-                tooltip: 'Mở bằng ứng dụng bản đồ',
+                tooltip: AppStrings.t('Mở bằng ứng dụng bản đồ', 'Open in Maps app'),
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
                 onPressed: () async {
@@ -907,16 +1246,11 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                     label: addr,
                   );
                   if (!ok && mounted) {
-                    ScaffoldMessenger.of(context)
-                      ..clearSnackBars()
-                      ..showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Không mở được ứng dụng bản đồ trên thiết bị này',
-                          ),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
+                    FulookFeedback.showWarning(
+                      context,
+                      AppStrings.t('Không mở được ứng dụng bản đồ trên thiết bị này', 'Cannot open Maps app on this device'),
+                      duration: const Duration(seconds: 2),
+                    );
                   }
                 },
                 icon: Icon(Icons.map_outlined, color: c.skyText, size: 20),
@@ -937,9 +1271,9 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-                child: const Text(
-                  'Xem',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                child: Text(
+                  AppStrings.t('Xem', 'View'),
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                 ),
               ),
             ],
@@ -1062,17 +1396,73 @@ class _MapViewportCamera {
   }
 }
 
+/// Subtle chronological track polyline connecting geotagged media pins.
+class _ChronologicalTrackPainter extends CustomPainter {
+  final List<Offset> points;
+  final Color color;
+  final bool isDark;
+  final double invScale;
+
+  const _ChronologicalTrackPainter({
+    required this.points,
+    required this.color,
+    required this.isDark,
+    required this.invScale,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (points.length < 2) return;
+    final path = Path()..moveTo(points.first.dx, points.first.dy);
+    for (final pt in points.skip(1)) {
+      path.lineTo(pt.dx, pt.dy);
+    }
+
+    final haloPaint = Paint()
+      ..color = (isDark ? const Color(0xFF0F172A) : Colors.white)
+          .withValues(alpha: 0.72)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4.0 * invScale
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(path, haloPaint);
+
+    final linePaint = Paint()
+      ..color = color.withValues(alpha: 0.78)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0 * invScale
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(path, linePaint);
+
+    final dotPaint = Paint()..color = color.withValues(alpha: 0.85);
+    for (final pt in points) {
+      canvas.drawCircle(pt, 2.6 * invScale, dotPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChronologicalTrackPainter oldDelegate) {
+    return oldDelegate.points != points ||
+        oldDelegate.color != color ||
+        oldDelegate.isDark != isDark ||
+        oldDelegate.invScale != invScale;
+  }
+}
+
 /// Neutral topographic coordinate grid fallback with real lat/lng graticule lines,
 /// compass North badge, and dynamic distance scale bar.
 class _CoordinateGridMapPainter extends CustomPainter {
   final bool isDark;
   final GeoBoundsBox bounds;
-  final double zoomScale;
+  final double bottomSafePad;
+  final double rightSafePad;
 
   const _CoordinateGridMapPainter({
     required this.isDark,
     required this.bounds,
-    required this.zoomScale,
+    required this.bottomSafePad,
+    this.rightSafePad = 0.0,
   });
 
   @override
@@ -1143,23 +1533,22 @@ class _CoordinateGridMapPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       if (x + tp.width + 6 < w) {
-        tp.paint(canvas, Offset(x + 4, h - tp.height - 6));
+        tp.paint(canvas, Offset(x + 4, h - bottomSafePad - tp.height - 6));
       }
       tp.dispose();
     }
 
-    // Dynamic scale bar (top-right)
+    // Dynamic scale bar (top-right, below toolbar)
     final midLatRad = ((bounds.south + bounds.north) * 0.5) * math.pi / 180.0;
     final metersAcrossWidth =
         bounds.lngSpan * 111320.0 * math.cos(midLatRad).abs().clamp(0.1, 1.0);
     final barPx = math.min(72.0, w * 0.22);
-    final rawMeters =
-        (metersAcrossWidth / zoomScale) * (barPx / math.max(1.0, w));
+    final rawMeters = metersAcrossWidth * (barPx / math.max(1.0, w));
     final scaleText = rawMeters >= 1000
         ? '${(rawMeters / 1000).toStringAsFixed(1)} km'
         : '${math.max(1, rawMeters.round())} m';
 
-    final barRight = w - 12.0;
+    final barRight = w - rightSafePad - 12.0;
     final barLeft = barRight - barPx;
     const barY = 58.0;
     final scalePaint = Paint()
@@ -1188,7 +1577,8 @@ class _CoordinateGridMapPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _CoordinateGridMapPainter oldDelegate) {
     return oldDelegate.isDark != isDark ||
-        oldDelegate.zoomScale != zoomScale ||
+        oldDelegate.bottomSafePad != bottomSafePad ||
+        oldDelegate.rightSafePad != rightSafePad ||
         oldDelegate.bounds.south != bounds.south ||
         oldDelegate.bounds.north != bounds.north ||
         oldDelegate.bounds.west != bounds.west ||

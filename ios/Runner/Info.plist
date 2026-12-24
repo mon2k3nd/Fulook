@@ -14,6 +14,8 @@
 	<string>Fulook cần quyền truy cập thư viện để xem và quản lý ảnh khảo sát đã lưu.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Fulook cần quyền lưu ảnh và video khảo sát đã đóng dấu vào thư viện thiết bị.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Fulook sử dụng cảm biến chuyển động và khí áp kế để hiển thị thước cân bằng và áp suất khí quyển thực tế trên tem.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -57,8 +59,28 @@
 			</array>
 		</dict>
 	</dict>
+	<key>GADApplicationIdentifier</key>
+	<string>ca-app-pub-3940256099942544~1458002511</string>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>Fulook sử dụng mã định danh này để hiển thị quảng cáo phù hợp hơn với bạn.</string>
+	<key>SKAdNetworkItems</key>
+	<array>
+		<dict>
+			<key>SKAdNetworkIdentifier</key>
+			<string>cstr6suwn9.skadnetwork</string>
+		</dict>
+	</array>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>processing</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.fulook.fulook.dailyReminderRefresh</string>
+	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

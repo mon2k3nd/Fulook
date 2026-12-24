@@ -83,7 +83,7 @@ void main() {
       expect(settings.showSeconds, isFalse);
       expect(settings.showWeekday, isTrue);
       expect(settings.coordinateFormat, CoordinateFormat.dec);
-      expect(settings.showHash, isFalse);
+      expect(settings.showHash, isTrue);
       expect(settings.showSensorData, isFalse);
       expect(settings.showProject, isFalse);
       expect(settings.projectName, '');
@@ -96,11 +96,11 @@ void main() {
       expect(settings.accentBarColorValue, 0xFFFFFFFF);
       expect(settings.shadowStyle, WatermarkShadowStyle.soft);
       expect(settings.showLevel, isFalse);
-      expect(settings.saveOriginal, isTrue);
-      expect(settings.shutterSound, isTrue);
+      expect(settings.saveOriginal, isFalse);
+      expect(settings.shutterSound, isFalse);
       expect(settings.offlineMode, isTrue);
       expect(settings.volumeKeyShutter, isTrue);
-      expect(settings.mirrorFrontCamera, isTrue);
+      expect(settings.mirrorFrontCamera, isFalse);
       expect(settings.videoQuality, VideoQualityPreset.fhd1080);
       expect(settings.useCustomAddress, isFalse);
       expect(settings.customAddress, '');
@@ -150,6 +150,7 @@ void main() {
         showCoordinates: true,
         showAltitude: false,
         watermarkPosition: WatermarkPosition.bottomRight,
+        miniMapPosition: WatermarkPosition.topLeft,
         aspectRatio: CameraAspectRatio.ratio16_9,
         themeMode: FulookThemeMode.white,
         watermarkStyle: 4,
@@ -382,7 +383,7 @@ void main() {
       expect(CameraAspectRatio.ratio1_1.displayName, '1:1');
       expect(CameraAspectRatio.ratio1_1.portraitRatio, 1.0);
 
-      expect(CameraAspectRatio.ratioFull.displayName, 'Đầy màn');
+      expect(CameraAspectRatio.ratioFull.displayName, 'Full');
       expect(CameraAspectRatio.ratioFull.portraitRatio, isNull);
 
       const def = SettingsModel();
@@ -478,7 +479,7 @@ void main() {
       expect(migrated.showAltitude, isFalse);
       expect(migrated.showHeading, isFalse);
       expect(migrated.showAccuracy, isFalse);
-      expect(migrated.showHash, isFalse);
+      expect(migrated.showHash, isTrue);
       expect(migrated.showProject, isFalse);
       expect(migrated.projectName, isEmpty);
       expect(migrated.stampBgOpacity, 0.0);
@@ -837,7 +838,16 @@ void main() {
 
       expect(
         StorageService.shortSha256(abcHash),
-        'SHA256:BA7816BF...15AD',
+        'SHA:Q9W1-DFWF-077Y-MGA1',
+      );
+      expect(StorageService.shortSha256(abcHash), isNot(contains('...')));
+      expect(StorageService.shortSha256(abcHash), isNot(contains('…')));
+      expect(
+        StorageService.verifyCompactCode(
+          StorageService.shortSha256(abcHash),
+          abcHash,
+        ),
+        isTrue,
       );
     });
   });
@@ -1028,7 +1038,7 @@ void main() {
           timestamp: DateTime(2026, 12, 3, 20, 37, 4),
           gnss: gnss,
           env: env,
-          shortHash: 'SHA256:BA7816BF...15AD',
+          shortHash: 'SHA:Q9W1-DFWF-077Y-MGA1',
         );
 
         expect(stampedBytes, isNotEmpty, reason: 'Empty output for style $style');
@@ -1141,8 +1151,8 @@ void main() {
 
     test('FulookWatermarkFormatter.shadowsFor emits downward ambient shadow without negative offsets or black outline halo', () {
       expect(FulookWatermarkFormatter.referenceShortEdge, 390.0);
-      expect(FulookWatermarkFormatter.marginFraction, 0.036);
-      expect(FulookWatermarkFormatter.maxWidthFraction, 0.88);
+      expect(FulookWatermarkFormatter.marginFraction, 0.014);
+      expect(FulookWatermarkFormatter.maxWidthFraction, 0.972);
 
       for (final style in WatermarkShadowStyle.values) {
         for (final scale in const [0.6, 1.0, 1.8, 4.0]) {
@@ -1432,6 +1442,22 @@ void main() {
         );
 
         expect(await saved.exists(), isTrue);
+        expect(
+          saved.path.replaceAll('\\', '/').split('/').last,
+          matches(RegExp(r'^FUL_\d{8}_\d{6}\.jpg$')),
+        );
+        // Saving a second photo with the same timestamp appends a minimal _1 collision suffix
+        final collisionTemp = File('${tempDir.path}/collision_src.jpg');
+        await collisionTemp.writeAsBytes(stampedBytes);
+        final savedCollision = await StorageService.instance.savePhoto(
+          collisionTemp,
+          metadata: meta,
+        );
+        expect(
+          savedCollision.path.replaceAll('\\', '/').split('/').last,
+          matches(RegExp(r'^FUL_\d{8}_\d{6}_1\.jpg$')),
+        );
+        await StorageService.instance.deletePhoto(savedCollision);
         final loaded = await StorageService.instance.loadMediaMetadata(saved);
         expect(loaded, isNotNull);
         expect(loaded!.sha256Hash, expectedStampedSha);
@@ -1647,7 +1673,6 @@ void main() {
       const defaults = SettingsModel();
       expect(defaults.gridType, GridOverlayType.none);
       expect(defaults.showGrid, isFalse);
-      expect(defaults.touchToCapture, isFalse);
       expect(defaults.burstMode, isFalse);
       expect(defaults.intervalSeconds, 0);
       expect(defaults.showCompassHud, isFalse);
@@ -1671,7 +1696,6 @@ void main() {
 
       final configured = defaults.copyWith(
         gridType: GridOverlayType.crosshair,
-        touchToCapture: true,
         burstMode: true,
         intervalSeconds: 5,
         showCompassHud: true,
@@ -1679,7 +1703,6 @@ void main() {
       );
       expect(configured.showGrid, isTrue);
       expect(configured.gridType, GridOverlayType.crosshair);
-      expect(configured.touchToCapture, isTrue);
       expect(configured.burstMode, isTrue);
       expect(configured.intervalSeconds, 5);
       expect(configured.showCompassHud, isTrue);
@@ -1968,11 +1991,9 @@ void main() {
       await LocationService.instance.clearDistanceAnchor();
     });
 
-    test('SettingsModel new toolkit fields, CameraFilterPreset & consumeNextPhotoNumber', () async {
+    test('SettingsModel new toolkit fields & CameraFilterPreset', () async {
       const defaults = SettingsModel();
       expect(defaults.colorFilter, CameraFilterPreset.none);
-      expect(defaults.showCounter, isFalse);
-      expect(defaults.photoCounter, 1);
       expect(defaults.showAnchorDistance, isFalse);
 
       expect(CameraFilterPreset.none.displayName, 'Gốc');
@@ -1989,20 +2010,11 @@ void main() {
         expect(preset.colorMatrix!.length, 20);
       }
 
-      // Clamping bounds on photoCounter (1..999999)
-      expect(defaults.copyWith(photoCounter: 0).photoCounter, 1);
-      expect(defaults.copyWith(photoCounter: -10).photoCounter, 1);
-      expect(defaults.copyWith(photoCounter: 1000000).photoCounter, 999999);
-
       final configured = defaults.copyWith(
         colorFilter: CameraFilterPreset.document,
-        showCounter: true,
-        photoCounter: 42,
         showAnchorDistance: true,
       );
       expect(configured.colorFilter, CameraFilterPreset.document);
-      expect(configured.showCounter, isTrue);
-      expect(configured.photoCounter, 42);
       expect(configured.showAnchorDistance, isTrue);
 
       // JSON & SharedPreferences roundtrips
@@ -2013,19 +2025,6 @@ void main() {
       await configured.save();
       final loaded = await SettingsModel.load();
       expect(loaded, equals(configured));
-
-      // SettingsController.consumeNextPhotoNumber increments & persists sequentially
-      await SettingsController.instance.resetToDefaults();
-      expect(SettingsController.instance.settings.photoCounter, 1);
-      final first = await SettingsController.instance.consumeNextPhotoNumber();
-      expect(first, 1);
-      expect(SettingsController.instance.settings.photoCounter, 2);
-      final second = await SettingsController.instance.consumeNextPhotoNumber();
-      expect(second, 2);
-      expect(SettingsController.instance.settings.photoCounter, 3);
-
-      final persistedAfterConsume = await SettingsModel.load();
-      expect(persistedAfterConsume.photoCounter, 3);
     });
 
     test('LocationService Distance Anchor set, distanceFromAnchor & clearDistanceAnchor (offline)', () async {
@@ -2096,7 +2095,7 @@ void main() {
       expect(emitted, [true, false]);
     });
 
-    test('WatermarkService & FulookWatermarkFormatter apply colorFilter matrix, #001 counter & anchor distance', () async {
+    test('WatermarkService & FulookWatermarkFormatter apply colorFilter matrix & anchor distance', () async {
       await LocationService.instance.setDistanceAnchor(
         label: 'Mốc 0',
         latitude: 21.0361,
@@ -2105,8 +2104,6 @@ void main() {
       final pos = _makePosition(latitude: 21.0371, longitude: 105.7908);
 
       const settings = SettingsModel(
-        showCounter: true,
-        photoCounter: 3,
         showAnchorDistance: true,
         showCoordinates: false,
         showAltitude: false,
@@ -2118,9 +2115,7 @@ void main() {
       final items = FulookWatermarkFormatter.buildTelemetryItems(
         settings: settings,
         position: pos,
-        photoNumber: 12,
       );
-      expect(items.first, '#012');
       expect(items.last, startsWith('Cách mốc: '));
 
       // Color filter bypasses no-op fast-path even when showWatermark == false
@@ -2144,13 +2139,12 @@ void main() {
       expect((centerPx.r - centerPx.g).abs(), lessThanOrEqualTo(4));
       expect((centerPx.g - centerPx.b).abs(), lessThanOrEqualTo(4));
 
-      // Stamped photo with watermark + counter + anchor + warm color filter
+      // Stamped photo with watermark + anchor + warm color filter
       final stampedFiltered = await WatermarkService.instance.applyWatermarkToBytes(
         imageBytes: rawJpeg,
         settings: settings.copyWith(colorFilter: CameraFilterPreset.warm),
         position: pos,
         address: 'Cầu Giấy, Hà Nội',
-        photoNumber: 7,
       );
       expect(img.decodeImage(stampedFiltered), isNotNull);
 
@@ -2160,7 +2154,6 @@ void main() {
         settings: settings.copyWith(customLogoBase64: '!!!not-valid-base64!!!'),
         position: pos,
         address: 'Cầu Giấy, Hà Nội',
-        photoNumber: 8,
       );
       expect(img.decodeImage(fallbackLogoBytes), isNotNull);
     });
@@ -2314,69 +2307,6 @@ void main() {
       }
     });
 
-    test('StorageService pure-local Web memory store (savePhotoBytesForWeb, peekWebPhotoBytes, edits & delete)', () async {
-      final storage = StorageService.instance;
-      storage.clearMemoryCacheForTest();
-
-      final jpg1 = createSyntheticJpeg(width: 160, height: 120);
-      final jpg2 = createSyntheticJpeg(width: 120, height: 120);
-
-      final webFile1 = await storage.savePhotoBytesForWeb(
-        jpg1,
-        metadata: MediaMetadata(
-          timestamp: DateTime(2026, 12, 5, 15, 0, 0),
-          latitude: 21.0361,
-          longitude: 105.7908,
-          address: 'Web Memory Point 1',
-        ),
-      );
-      final webFile2 = await storage.savePhotoBytesForWeb(
-        jpg2,
-        metadata: MediaMetadata(
-          timestamp: DateTime(2026, 12, 5, 15, 1, 0),
-          address: 'Web Memory Point 2',
-        ),
-      );
-
-      expect(webFile1.path, startsWith('web://FUL_'));
-      expect(storage.peekWebPhotoBytes(webFile1.path), isNotNull);
-      expect(storage.peekWebPhotoBytes(webFile2.path), isNotNull);
-      expect(storage.peekCachedMetadata(webFile1.path)?.address, 'Web Memory Point 1');
-
-      // Integrity, note update, crop, enhance, and stitch all work on web:// entries
-      expect(
-        (await storage.verifyMediaIntegrity(webFile1)).state,
-        IntegrityState.verified,
-      );
-      final noted = await storage.updateMediaNote(webFile1, 'Ghi chú Web');
-      expect(noted?.customNote, 'Ghi chú Web');
-
-      final croppedWeb = await storage.cropPhotoToAspectRatio(
-        webFile1,
-        CameraAspectRatio.ratio1_1,
-      );
-      expect(croppedWeb?.path, webFile1.path);
-      final croppedDecoded = img.decodeImage(
-        storage.peekWebPhotoBytes(webFile1.path)!,
-      );
-      expect(croppedDecoded!.width, 120);
-      expect(croppedDecoded.height, 120);
-
-      final enhancedWeb = await storage.enhancePhotoClarity(webFile1);
-      expect(enhancedWeb?.path, webFile1.path);
-
-      final stitchedWeb = await storage.stitchBeforeAfterPhotos(
-        webFile1,
-        webFile2,
-      );
-      expect(stitchedWeb, isNotNull);
-      expect(stitchedWeb!.path, startsWith('web://FUL_'));
-      expect(storage.peekWebPhotoBytes(stitchedWeb.path), isNotNull);
-
-      expect(await storage.deletePhoto(webFile1), isTrue);
-      expect(storage.peekWebPhotoBytes(webFile1.path), isNull);
-    });
-
     test('rotatePhoto90 & cropPhotoToAspectRatio synchronize originalRawFile so retroApplyWatermark preserves geometry', () async {
       final tempDir = await Directory.systemTemp.createTemp(
         'fulook_transform_retro_sync_',
@@ -2466,6 +2396,72 @@ void main() {
         );
       } finally {
         storage.clearMemoryCacheForTest();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('StorageService sanitizeProjectSlug & includeProjectInFilename photo naming', () async {
+      expect(StorageService.sanitizeProjectSlug('Dự án 01'), 'DU_AN_01');
+      expect(StorageService.sanitizeProjectSlug('Trạm biến áp 110kV'), 'TRAM_BIEN');
+      expect(StorageService.sanitizeProjectSlug('   ---   '), '');
+
+      final tempDir = await Directory.systemTemp.createTemp('fulook_slug_test_');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (call) async {
+          if (call.method == 'getApplicationDocumentsDirectory') {
+            return tempDir.path;
+          }
+          return null;
+        },
+      );
+
+      try {
+        final storage = StorageService.instance;
+        storage.clearMemoryCacheForTest();
+        await SettingsController.instance.updateSettings(
+          includeProjectInFilename: true,
+          projectName: 'Dự án 01',
+        );
+
+        final src1 = File('${tempDir.path}/src1.jpg');
+        await src1.writeAsBytes(createSyntheticJpeg(width: 40, height: 30));
+        final ts = DateTime(2026, 12, 14, 9, 15, 30);
+        final saved1 = await storage.savePhoto(
+          src1,
+          metadata: MediaMetadata(
+            timestamp: ts,
+            projectName: 'Dự án 01',
+          ),
+        );
+        expect(
+          saved1.path.replaceAll('\\', '/').split('/').last,
+          matches(RegExp(r'^FUL_DU_AN_01_\d{8}_\d{6}\.jpg$')),
+        );
+
+        final src2 = File('${tempDir.path}/src2.jpg');
+        await src2.writeAsBytes(createSyntheticJpeg(width: 40, height: 30));
+        final saved2 = await storage.savePhoto(
+          src2,
+          metadata: MediaMetadata(
+            timestamp: ts,
+            projectName: 'Dự án 01',
+          ),
+        );
+        expect(
+          saved2.path.replaceAll('\\', '/').split('/').last,
+          matches(RegExp(r'^FUL_DU_AN_01_\d{8}_\d{6}(_\d+)?\.jpg$')),
+        );
+      } finally {
+        StorageService.instance.clearMemoryCacheForTest();
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
           const MethodChannel('plugins.flutter.io/path_provider'),

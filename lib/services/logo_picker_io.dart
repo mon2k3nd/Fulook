@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 const int _maxLogoBytes = 12 * 1024 * 1024;
@@ -12,7 +13,8 @@ Future<Uint8List?> pickCustomLogoImageBytes() async {
         .invokeMethod<Uint8List>('pickImageBytes');
     if (res == null || res.isEmpty || res.length > _maxLogoBytes) return null;
     return res;
-  } catch (_) {
+  } catch (e) {
+    debugPrint('pickCustomLogoImageBytes error: $e');
     return null;
   }
 }

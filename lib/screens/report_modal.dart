@@ -6,11 +6,14 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/offline_pdf_service.dart';
+import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/fulook_feedback.dart';
 
 /// Presents [OfflineReportModal] as a fast slide-up modal. Returns the generated PDF [File] if saved.
 Future<File?> showOfflineReportModal(
@@ -18,7 +21,17 @@ Future<File?> showOfflineReportModal(
   required String projectName,
   required List<ReportEvidenceItem> items,
   String? inspectorName,
-}) {
+}) async {
+  if (!await ProService.requirePro(
+    context,
+    featureTitle: AppStrings.t(
+      'Xuất báo cáo PDF hiện trường',
+      'Export field PDF report',
+    ),
+  )) {
+    return null;
+  }
+  if (!context.mounted) return null;
   return Navigator.of(context).push<File?>(
     PageRouteBuilder<File?>(
       opaque: true,
@@ -76,12 +89,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   String? _errorMessage;
   late final DateTime _openedAt;
 
+  late final Future<void> _hydrationFuture;
+
   @override
   void initState() {
     super.initState();
     _openedAt = DateTime.now();
     _resolvedItems = List<ReportEvidenceItem>.from(widget.items);
-    _hydrateMissingMetadata();
+    _hydrationFuture = _hydrateMissingMetadata();
   }
 
   Future<void> _hydrateMissingMetadata() async {
@@ -93,14 +108,11 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     await Future.wait(
       List.generate(updated.length, (index) async {
         final item = updated[index];
-        final isWebItem = kIsWeb || item.file.path.startsWith('web://');
-        if (!isWebItem) {
-          try {
-            if (await item.file.exists()) {
-              _fileDateCache[item.file.path] = await item.file.lastModified();
-            }
-          } catch (_) {}
-        }
+        try {
+          if (await item.file.exists()) {
+            _fileDateCache[item.file.path] = await item.file.lastModified();
+          }
+        } catch (_) {}
 
         if (item.metadata == null) {
           try {
@@ -127,7 +139,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
 
   String get _displayProjectName {
     final trimmed = widget.projectName.trim();
-    return trimmed.isNotEmpty ? trimmed : 'Báo cáo hiện trường';
+    return trimmed.isNotEmpty ? trimmed : AppStrings.t('Báo cáo hiện trường', 'Field Report');
   }
 
   String get _effectiveInspectorName {
@@ -150,36 +162,54 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     });
 
     try {
+      await _hydrationFuture;
+      if (!mounted) return;
       final bundle = await OfflinePdfService.instance.generateVerifiedFieldReport(
         projectName: _displayProjectName,
         items: _resolvedItems,
         inspectorName: _effectiveInspectorName.isNotEmpty
             ? _effectiveInspectorName
             : null,
-        saveToDisk: !kIsWeb,
+        saveToDisk: true,
       );
       if (!mounted) return;
       HapticFeedback.lightImpact();
       setState(() {
         _generatedBundle = bundle;
         _savedPdfFile = bundle.file;
-        _savedPdfBytes = kIsWeb ? bundle.bytes : null;
+        _savedPdfBytes = null;
         _savedPdfName = bundle.fileName;
         _isGenerating = false;
       });
     } on UnsupportedError catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = e.message ?? 'Không hỗ trợ xuất PDF trên nền tảng này.';
+        _errorMessage = e.message ?? AppStrings.t('Không hỗ trợ xuất PDF trên nền tảng này.', 'PDF export is not supported on this platform.');
         _isGenerating = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = 'Không thể xuất PDF: $e';
+        _errorMessage = FulookFeedback.friendlyError(
+          e,
+          fallback: AppStrings.t('Không thể tạo báo cáo PDF lúc này. Vui lòng thử lại.', 'Unable to generate PDF report right now. Please try again.'),
+        );
         _isGenerating = false;
       });
     }
+  }
+
+  Rect? _shareOriginRect() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize && box.attached) {
+      final origin = box.localToGlobal(Offset.zero);
+      if (box.size.width > 0 && box.size.height > 0) {
+        return origin & box.size;
+      }
+    }
+    final size = MediaQuery.maybeSizeOf(context);
+    if (size == null || size.width <= 0 || size.height <= 0) return null;
+    return Rect.fromLTWH(size.width * 0.5 - 1, size.height * 0.5 - 1, 2, 2);
   }
 
   Future<void> _sharePdf() async {
@@ -187,10 +217,15 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     final pdfBytes = _savedPdfBytes;
     if (pdfFile == null && pdfBytes == null) return;
     HapticFeedback.lightImpact();
+    final shareOrigin = _shareOriginRect();
     try {
       if (pdfFile != null) {
         await SharePlus.instance.share(
-          ShareParams(files: [XFile(pdfFile.path)], text: _displayProjectName),
+          ShareParams(
+            files: [XFile(pdfFile.path)],
+            text: _displayProjectName,
+            sharePositionOrigin: shareOrigin,
+          ),
         );
       } else if (pdfBytes != null) {
         await SharePlus.instance.share(
@@ -203,19 +238,18 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               ),
             ],
             text: _displayProjectName,
+            sharePositionOrigin: shareOrigin,
           ),
         );
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('Lỗi chia sẻ PDF: $e'),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+      FulookFeedback.showError(
+        context,
+        e,
+        fallback: AppStrings.t('Không thể chia sẻ tệp PDF lúc này.', 'Unable to share PDF file right now.'),
+        duration: const Duration(seconds: 2),
+      );
     }
   }
 
@@ -292,7 +326,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  'DANH SÁCH (${_resolvedItems.length})',
+                                  AppStrings.t('DANH SÁCH (${_resolvedItems.length})', 'ITEMS (${_resolvedItems.length})'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -375,14 +409,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                     HapticFeedback.lightImpact();
                     Navigator.of(context).pop(_savedPdfFile);
                   },
-                  tooltip: 'Đóng',
+                  tooltip: AppStrings.t('Đóng', 'Close'),
                   padding: EdgeInsets.zero,
                   icon: Icon(Icons.close_rounded, color: c.ink, size: 21),
                 ),
               ),
               Expanded(
                 child: Text(
-                  'Báo cáo Hiện trường',
+                  AppStrings.t('Báo cáo Hiện trường', 'Field Report'),
                   textAlign: TextAlign.center,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -415,7 +449,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                         minimumSize: const Size(56, 40),
                       ),
                       child: Text(
-                        kIsWeb ? 'Tạo PDF' : 'Lưu PDF',
+                        AppStrings.t('Lưu PDF', 'Save PDF'),
                         style: TextStyle(
                           color: _resolvedItems.isEmpty ? c.muted : c.skyDeep,
                           fontSize: 14,
@@ -450,7 +484,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  isWebBytesOnly ? 'Đã tạo tệp PDF' : 'Đã lưu tệp PDF',
+                  isWebBytesOnly ? AppStrings.t('Đã tạo tệp PDF', 'PDF generated') : AppStrings.t('Đã lưu tệp PDF', 'PDF saved'),
                   style: TextStyle(
                     color: c.ink,
                     fontSize: 14,
@@ -486,8 +520,8 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                 children: [
                   Text(
                     _generatedBundle!.tamperedCount > 0
-                        ? 'Cảnh báo: ${_generatedBundle!.tamperedCount}/${_generatedBundle!.totalCount} tệp không khớp SHA-256'
-                        : 'SHA-256: ${_generatedBundle!.verifiedCount}/${_generatedBundle!.totalCount} tệp đã xác minh',
+                        ? AppStrings.t('Cảnh báo: ${_generatedBundle!.tamperedCount}/${_generatedBundle!.totalCount} tệp không khớp SHA-256', 'Warning: ${_generatedBundle!.tamperedCount}/${_generatedBundle!.totalCount} files failed SHA-256')
+                        : AppStrings.t('SHA-256: ${_generatedBundle!.verifiedCount}/${_generatedBundle!.totalCount} tệp đã xác minh', 'SHA-256: ${_generatedBundle!.verifiedCount}/${_generatedBundle!.totalCount} files verified'),
                     style: TextStyle(
                       color: _generatedBundle!.tamperedCount > 0
                           ? c.danger
@@ -498,22 +532,41 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'PDF SHA-256: ${_generatedBundle!.pdfSha256}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    'PDF: ${StorageService.shortSha256(_generatedBundle!.pdfSha256)}',
+                    softWrap: true,
                     style: TextStyle(
-                      color: c.ink2,
-                      fontSize: 10,
+                      color: c.ink,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
                       fontFamily: 'monospace',
                     ),
                   ),
                   Text(
-                    'Manifest: ${_generatedBundle!.manifestSha256}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    'SHA-256: ${_generatedBundle!.pdfSha256}',
+                    softWrap: true,
                     style: TextStyle(
                       color: c.ink2,
-                      fontSize: 10,
+                      fontSize: 9.5,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Manifest: ${StorageService.shortSha256(_generatedBundle!.manifestSha256)}',
+                    softWrap: true,
+                    style: TextStyle(
+                      color: c.ink,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  Text(
+                    _generatedBundle!.manifestSha256,
+                    softWrap: true,
+                    style: TextStyle(
+                      color: c.ink2,
+                      fontSize: 9.5,
                       fontFamily: 'monospace',
                     ),
                   ),
@@ -529,17 +582,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                             ClipboardData(text: _generatedBundle!.pdfSha256),
                           );
                           if (!mounted) return;
-                          ScaffoldMessenger.of(context)
-                            ..clearSnackBars()
-                            ..showSnackBar(
-                              const SnackBar(
-                                content: Text('Đã sao chép PDF SHA-256'),
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
+                          FulookFeedback.showSuccess(
+                            context,
+                            AppStrings.t('Đã sao chép PDF SHA-256', 'PDF SHA-256 copied'),
+                            duration: const Duration(seconds: 2),
+                          );
                         },
                         child: Text(
-                          'Chép PDF SHA-256',
+                          AppStrings.t('Chép PDF SHA-256', 'Copy PDF SHA-256'),
                           style: TextStyle(
                             color: c.skyText,
                             fontSize: 11,
@@ -556,17 +606,14 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                             ),
                           );
                           if (!mounted) return;
-                          ScaffoldMessenger.of(context)
-                            ..clearSnackBars()
-                            ..showSnackBar(
-                              const SnackBar(
-                                content: Text('Đã sao chép Manifest SHA-256'),
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
+                          FulookFeedback.showSuccess(
+                            context,
+                            AppStrings.t('Đã sao chép Manifest SHA-256', 'SHA-256 Manifest copied'),
+                            duration: const Duration(seconds: 2),
+                          );
                         },
                         child: Text(
-                          'Chép Manifest',
+                          AppStrings.t('Chép Manifest', 'Copy Manifest'),
                           style: TextStyle(
                             color: c.skyText,
                             fontSize: 11,
@@ -594,7 +641,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   size: 16,
                 ),
                 label: Text(
-                  isWebBytesOnly ? 'Tải xuống / Chia sẻ PDF' : 'Chia sẻ PDF',
+                  isWebBytesOnly ? AppStrings.t('Tải xuống / Chia sẻ PDF', 'Download / Share PDF') : AppStrings.t('Chia sẻ PDF', 'Share PDF'),
                   style: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -620,18 +667,15 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                     if (path == null) return;
                     await Clipboard.setData(ClipboardData(text: path));
                     if (!mounted) return;
-                    ScaffoldMessenger.of(context)
-                      ..clearSnackBars()
-                      ..showSnackBar(
-                        const SnackBar(
-                          content: Text('Đã sao chép đường dẫn PDF'),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
+                    FulookFeedback.showSuccess(
+                      context,
+                      AppStrings.t('Đã sao chép đường dẫn PDF', 'PDF path copied'),
+                      duration: const Duration(seconds: 2),
+                    );
                   },
                   icon: Icon(Icons.copy_rounded, size: 15, color: c.ink2),
                   label: Text(
-                    'Sao chép đường dẫn',
+                    AppStrings.t('Sao chép đường dẫn', 'Copy path'),
                     style: TextStyle(
                       color: c.ink2,
                       fontSize: 12,
@@ -687,11 +731,11 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     final photoCount = _resolvedItems.length - videoCount;
     final String evidenceBreakdown;
     if (videoCount > 0 && photoCount > 0) {
-      evidenceBreakdown = '$photoCount ảnh • $videoCount video';
+      evidenceBreakdown = AppStrings.t('$photoCount ảnh • $videoCount video', '$photoCount photos • $videoCount videos');
     } else if (videoCount > 0) {
       evidenceBreakdown = '$videoCount video';
     } else {
-      evidenceBreakdown = '$photoCount ảnh';
+      evidenceBreakdown = AppStrings.t('$photoCount ảnh', '$photoCount photos');
     }
 
     return Padding(
@@ -750,10 +794,10 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         )
         .length;
     final label = total == 0
-        ? 'SHA-256: 0 tệp'
+        ? AppStrings.t('SHA-256: 0 tệp', 'SHA-256: 0 files')
         : (sealedCount == total
-              ? 'Niêm phong SHA-256 ($sealedCount/$total)'
-              : 'SHA-256 ($hashedCount/$total tệp)');
+              ? AppStrings.t('Niêm phong SHA-256 ($sealedCount/$total)', 'SHA-256 Sealed ($sealedCount/$total)')
+              : AppStrings.t('SHA-256 ($hashedCount/$total tệp)', 'SHA-256 ($hashedCount/$total files)'));
     return Container(
       key: const ValueKey('report_integrity_summary'),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -826,7 +870,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
           Icon(Icons.description_outlined, color: c.muted, size: 30),
           const SizedBox(height: 10),
           Text(
-            'Chưa có tệp nào được chọn',
+            AppStrings.t('Chưa có tệp nào được chọn', 'No files selected'),
             textAlign: TextAlign.center,
             style: TextStyle(
               color: c.ink,
@@ -854,7 +898,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     final timestamp = meta?.timestamp ?? _fileDateCache[item.file.path];
     final timeStr = timestamp != null
         ? DateFormat('HH:mm · dd/MM/yyyy').format(timestamp)
-        : 'Không rõ thời gian';
+        : AppStrings.t('Không rõ thời gian', 'Unknown time');
 
     final hasCoords =
         meta?.latitude != null &&
@@ -950,8 +994,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
                   Text(
                     StorageService.shortSha256(meta.sha256Hash!),
                     key: ValueKey('report_item_sha_$index'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    softWrap: true,
                     style: TextStyle(
                       color: (meta.captureSealSha256?.isNotEmpty ?? false)
                           ? c.emerald
@@ -995,25 +1038,6 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
       );
     }
 
-    final webBytes = StorageService.instance.peekWebPhotoBytes(file.path);
-    if (webBytes != null) {
-      return Image.memory(
-        webBytes,
-        width: 60,
-        height: 60,
-        fit: BoxFit.cover,
-        cacheWidth: 160,
-        gaplessPlayback: true,
-        frameBuilder: fadeFrameBuilder,
-        errorBuilder: (_, _, _) => fallback,
-      );
-    }
-    if (kIsWeb || file.path.startsWith('web://')) {
-      return Container(
-        color: c.bgControl,
-        child: Icon(Icons.photo_outlined, color: c.muted, size: 22),
-      );
-    }
     return Image.file(
       file,
       width: 60,

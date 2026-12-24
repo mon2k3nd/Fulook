@@ -6,16 +6,22 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/offline_pdf_service.dart';
+import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/scan_service.dart';
+import 'package:fulook/services/seasonal_icon_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/fulook_coach_marks.dart';
+import 'package:fulook/widgets/fulook_feedback.dart';
 import 'package:fulook/widgets/fulook_watermark_widget.dart';
 
 /// Outcome returned from [ScanReviewScreen] back to [CameraScreen].
@@ -51,9 +57,10 @@ class _ScanPageEntry {
   _ScanPageEntry({
     this.rawBytes,
     this.quad = ScanQuad.defaultInset,
-    this.mode = ScanEnhanceMode.colorEnhanced,
+    this.mode = ScanEnhanceMode.original,
     this.quarterTurns = 0,
     this.processedBytes,
+    this.rawImageSize,
     this.isCropping = false,
   });
 
@@ -80,7 +87,7 @@ class ScanReviewScreen extends StatefulWidget {
     this.existingPages = const [],
     this.initialQuad,
     this.preProcessedBytes,
-    this.initialEnhanceMode = ScanEnhanceMode.colorEnhanced,
+    this.initialEnhanceMode = ScanEnhanceMode.original,
     this.existingSavedFile,
     this.position,
     this.address,
@@ -101,7 +108,11 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
   bool _isExporting = false;
   bool _attachGpsStamp = false;
   bool _hasUserAdjustedQuad = false;
+  bool _showLandscapeAutoRotateHint = false;
   int _activeDragCorner = -1; // 0..3 corners, 4..7 edge midpoints, -1 none
+  OverlayEntry? _coachMarksEntry;
+  final GlobalKey _coachEnhanceKey = GlobalKey(debugLabel: 'scan_coach_enhance');
+  final GlobalKey _coachBottomBarKey = GlobalKey(debugLabel: 'scan_coach_bottom');
 
   _ScanPageEntry get _activePage => _pages[_activeIndex];
 
@@ -113,30 +124,90 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       if (existing.isEmpty) continue;
       _pages.add(
         _ScanPageEntry(
-          rawBytes: null,
+          rawBytes: existing,
           processedBytes: existing,
+          rawImageSize: _decodeImageDimensionsSync(existing),
           isCropping: false,
         ),
       );
     }
     final hasPreProcessed =
         widget.preProcessedBytes != null && widget.preProcessedBytes!.isNotEmpty;
-    final seededQuad =
-        (widget.initialQuad != null && widget.initialQuad!.autoDetected)
-            ? widget.initialQuad!.clamped()
-            : ScanQuad.defaultInset;
+    final seededQuad = (widget.initialQuad != null && widget.initialQuad!.autoDetected)
+        ? widget.initialQuad!.clamped()
+        : ScanQuad.fullFrame;
+    final rawSize = _decodeImageDimensionsSync(widget.initialImageBytes);
+    final autoRotateLandscape =
+        !hasPreProcessed && rawSize != null && rawSize.width > rawSize.height;
+    _showLandscapeAutoRotateHint = autoRotateLandscape;
     _pages.add(
       _ScanPageEntry(
         rawBytes: widget.initialImageBytes,
         quad: seededQuad,
         mode: widget.initialEnhanceMode,
-        quarterTurns: 0,
+        quarterTurns: autoRotateLandscape ? 1 : 0,
         processedBytes: hasPreProcessed ? widget.preProcessedBytes : null,
-        isCropping: !hasPreProcessed,
+        rawImageSize: rawSize,
+        isCropping: false,
       ),
     );
     _activeIndex = _pages.length - 1;
-    unawaited(_initCurrentPageCrop(_activeIndex));
+    _isDetectingCorners = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_maybeShowCoachMarks());
+    });
+  }
+
+  Future<void> _maybeShowCoachMarks() async {
+    if (!mounted || _coachMarksEntry != null) return;
+    if (!(await FulookCoachMarksOverlay.shouldShowForScreen('scan_review'))) {
+      return;
+    }
+    if (!mounted ||
+        _coachMarksEntry != null ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
+    await FulookCoachMarksOverlay.markScreenSeen('scan_review');
+    if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+    late final OverlayEntry entry;
+    void close() {
+      if (_coachMarksEntry == entry) {
+        entry.remove();
+        _coachMarksEntry = null;
+      }
+    }
+
+    entry = OverlayEntry(
+      builder: (_) => SizedBox.expand(
+        child: FulookCoachMarksOverlay(
+          steps: [
+            CoachMarkStep(
+              targetKey: _coachEnhanceKey,
+              title: AppStrings.t('Chế độ xử lý tài liệu', 'Document Processing Mode'),
+              description: AppStrings.t('Chọn Rõ nét, Đen trắng hoặc Gốc, và xoay 90° hay chỉnh góc tài liệu.', 'Choose Clear, B&W, or Original, rotate 90°, or adjust document corners.'),
+            ),
+            CoachMarkStep(
+              targetKey: _coachBottomBarKey,
+              title: AppStrings.t('Lưu ảnh & Xuất PDF', 'Save Photo & Export PDF'),
+              description: AppStrings.t('Thêm trang mới, lưu ảnh tài liệu hoặc xuất PDF nhiều trang.', 'Add new pages, save scanned photos, or export a multi-page PDF.'),
+            ),
+          ],
+          onFinish: close,
+        ),
+      ),
+    );
+    _coachMarksEntry = entry;
+    overlay.insert(entry);
+  }
+
+  @override
+  void dispose() {
+    _coachMarksEntry?.remove();
+    _coachMarksEntry = null;
+    super.dispose();
   }
 
   Future<void> _initCurrentPageCrop(
@@ -144,6 +215,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     bool userRequested = false,
   }) async {
     if (index < 0 || index >= _pages.length) return;
+    if (_isDetectingCorners || _isProcessing || _isExporting) return;
     final entry = _pages[index];
     final raw = entry.rawBytes;
     if (raw == null || raw.isEmpty) {
@@ -151,9 +223,18 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       return;
     }
 
+    if (!userRequested && (!entry.isCropping || entry.quad.autoDetected)) {
+      entry.rawImageSize ??= _decodeImageDimensionsSync(raw);
+      if (mounted) setState(() => _isDetectingCorners = false);
+      return;
+    }
+
     if (userRequested) _hasUserAdjustedQuad = false;
     setState(() => _isDetectingCorners = true);
-    final sizeFuture = _decodeImageDimensions(raw);
+    final syncSize = entry.rawImageSize ?? _decodeImageDimensionsSync(raw);
+    final sizeFuture = syncSize != null
+        ? Future<Size?>.value(syncSize)
+        : _decodeImageDimensions(raw);
     ScanQuad detected = ScanQuad.defaultInset;
     try {
       detected = await ScanService.instance.detectDocumentCorners(raw);
@@ -161,19 +242,46 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       detected = ScanQuad.defaultInset;
     }
     final decodedSize = await sizeFuture;
-    if (!mounted || index >= _pages.length) return;
+    if (!mounted) return;
+    final curIdx = _pages.indexOf(entry);
+    if (curIdx < 0) {
+      setState(() => _isDetectingCorners = false);
+      return;
+    }
     setState(() {
-      _pages[index].rawImageSize = decodedSize;
-      if (userRequested ||
-          (!_hasUserAdjustedQuad &&
-              (detected.autoDetected || !_pages[index].quad.autoDetected))) {
-        _pages[index].quad = detected;
-        if (userRequested || _pages[index].isCropping) {
-          _pages[index].processedBytes = null;
+      _pages[curIdx].rawImageSize = decodedSize;
+      if (userRequested || (!_hasUserAdjustedQuad && detected.autoDetected)) {
+        _pages[curIdx].quad =
+            detected.autoDetected ? detected : ScanQuad.defaultInset;
+        if (userRequested || _pages[curIdx].isCropping) {
+          _pages[curIdx].processedBytes = null;
         }
       }
       _isDetectingCorners = false;
     });
+  }
+
+  Size? _decodeImageDimensionsSync(Uint8List bytes) {
+    if (bytes.isEmpty) return null;
+    try {
+      final decoder = img.findDecoderForData(bytes);
+      final info = decoder?.startDecode(bytes);
+      if (info == null || info.width <= 0 || info.height <= 0) return null;
+      int w = info.width;
+      int h = info.height;
+      if (decoder is img.JpegDecoder) {
+        final exif = img.decodeJpgExif(bytes);
+        final orientation = exif?.imageIfd.orientation;
+        if (orientation != null && orientation >= 5 && orientation <= 8) {
+          final tmp = w;
+          w = h;
+          h = tmp;
+        }
+      }
+      return Size(w.toDouble(), h.toDouble());
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Size?> _decodeImageDimensions(Uint8List bytes) async {
@@ -193,8 +301,13 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     }
   }
 
-  Future<bool> _processPage(int index, {bool switchToPreview = true}) async {
+  Future<bool> _processPage(
+    int index, {
+    bool switchToPreview = true,
+    bool allowDuringExport = false,
+  }) async {
     if (index < 0 || index >= _pages.length) return false;
+    if (_isProcessing || (!allowDuringExport && _isExporting)) return false;
     final entry = _pages[index];
     final raw = entry.rawBytes;
     if (raw == null || raw.isEmpty) {
@@ -222,7 +335,13 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _isProcessing = false);
-        _showSnack('Không thể xử lý trang quét: $e');
+        _showSnack(
+        FulookFeedback.friendlyError(
+          e,
+          fallback: AppStrings.t('Không thể xử lý trang quét, vui lòng thử lại.', 'Unable to process scan page, please try again.'),
+        ),
+        tone: FulookFeedbackTone.error,
+      );
       }
       return false;
     }
@@ -232,8 +351,17 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     for (int i = 0; i < _pages.length; i++) {
       final page = _pages[i];
       if (page.processedBytes == null && page.rawBytes != null) {
-        final ok = await _processPage(i, switchToPreview: true);
-        if (!ok) return null;
+        final needsWarpOrFilter = page.quad != ScanQuad.fullFrame ||
+            page.quarterTurns != 0 ||
+            page.mode != ScanEnhanceMode.original;
+        if (needsWarpOrFilter) {
+          final ok = await _processPage(
+            i,
+            switchToPreview: true,
+            allowDuringExport: true,
+          );
+          if (!ok) return null;
+        }
       }
     }
     return [
@@ -246,6 +374,16 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
   Future<void> _onAddMorePages() async {
     if (_isProcessing || _isExporting) return;
     HapticFeedback.selectionClick();
+    if (!await ProService.requirePro(
+      context,
+      featureTitle: AppStrings.t(
+        'Quét tài liệu nhiều trang',
+        'Multi-page document scan',
+      ),
+    )) {
+      return;
+    }
+    if (!mounted) return;
     final pages = await _ensureAllPagesProcessed();
     if (!mounted || pages == null) return;
     Navigator.of(context).pop(
@@ -259,6 +397,33 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
   Future<void> _onSaveImages() async {
     if (_isProcessing || _isExporting) return;
     HapticFeedback.mediumImpact();
+    if (!ProService.instance.isPro && (!_attachGpsStamp || _pages.length > 1)) {
+      final featureTitle = !_attachGpsStamp
+          ? AppStrings.t(
+              'Lưu tài liệu quét không có tem GPS',
+              'Save scanned document without GPS stamp',
+            )
+          : AppStrings.t(
+              'Lưu tài liệu quét nhiều trang',
+              'Save multi-page scanned document',
+            );
+      final unlocked = await ProService.requirePro(
+        context,
+        featureTitle: featureTitle,
+        onSwitchToFree: _pages.length <= 1
+            ? () {
+                if (mounted) {
+                  setState(() => _attachGpsStamp = true);
+                }
+              }
+            : null,
+        switchToFreeLabel: AppStrings.t(
+          'Bật lại tem GPS để lưu Miễn phí',
+          'Re-enable GPS stamp to save Free',
+        ),
+      );
+      if (!unlocked || !mounted) return;
+    }
     setState(() => _isExporting = true);
     try {
       final pages = await _ensureAllPagesProcessed();
@@ -275,6 +440,8 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
         Uint8List finalBytes = pages[i];
         final now = DateTime.now();
         final resolvedAddr = (addr ?? '').trim();
+        final rawScanSha256 = StorageService.computeBytesSha256(pages[i]);
+        final scanShortHash = StorageService.shortSha256(rawScanSha256);
 
         if (_attachGpsStamp) {
           final footerBytes =
@@ -285,6 +452,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
             position: pos,
             address: resolvedAddr,
             compassHeading: heading,
+            shortHash: scanShortHash,
             projectName: settings.projectName,
             inspectorName: settings.inspectorName,
             forceFooter: true,
@@ -302,7 +470,6 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
           accuracy: pos?.accuracy,
           heading: heading,
           address: resolvedAddr.isNotEmpty ? resolvedAddr : null,
-          appName: settings.appName,
           showAppName: _attachGpsStamp && settings.showAppName,
           customNote: settings.customNote,
           showCustomNote: _attachGpsStamp && settings.showCustomNote,
@@ -318,6 +485,8 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
           finalBytes,
           metadata: metadata,
           originalRawBytes: pages[i],
+          rawSha256: rawScanSha256,
+          watermarkSealCode: _attachGpsStamp ? scanShortHash : null,
         );
         savedFiles.add(saved);
       }
@@ -341,16 +510,53 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       );
     } catch (e) {
       if (mounted) {
-        _showSnack('Không lưu được ảnh quét: $e');
+        _showSnack(
+        FulookFeedback.friendlyError(
+          e,
+          fallback: AppStrings.t('Không lưu được ảnh quét, vui lòng kiểm tra bộ nhớ.', 'Unable to save scanned image, please check storage.'),
+        ),
+        tone: FulookFeedbackTone.error,
+      );
       }
     } finally {
       if (mounted) setState(() => _isExporting = false);
     }
   }
 
+  Future<String?> _promptScanPdfName(String defaultName) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _ScanPdfNameDialog(defaultName: defaultName),
+    );
+  }
+
   Future<void> _onExportPdf() async {
     if (_isProcessing || _isExporting) return;
     HapticFeedback.mediumImpact();
+    if (!await ProService.requirePro(
+      context,
+      featureTitle: AppStrings.t(
+        'Xuất PDF tài liệu quét',
+        'Export scanned document PDF',
+      ),
+    )) {
+      return;
+    }
+    if (!mounted) return;
+
+    final project = SettingsController.instance.settings.projectName.trim();
+    final now = DateTime.now();
+    final nowSlug = '${now.year}'
+        '${now.month.toString().padLeft(2, '0')}'
+        '${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}';
+    final defaultFileName = project.isNotEmpty
+        ? '${project}_$nowSlug'
+        : 'FULOOK_Scan_$nowSlug';
+    final chosenName = await _promptScanPdfName(defaultFileName);
+    if (!mounted || chosenName == null) return;
+
     setState(() => _isExporting = true);
     try {
       final pages = await _ensureAllPagesProcessed();
@@ -359,18 +565,19 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       final loc = LocationService.instance;
       final pos = widget.position ?? loc.currentPosition;
       final addr = (widget.address ?? loc.currentAddress)?.trim();
-      final project = SettingsController.instance.settings.projectName.trim();
-      final docTitle = project.isNotEmpty
-          ? 'Tài liệu quét - $project'
-          : 'Tài liệu quét Fulook';
+      final effectiveName =
+          chosenName.isEmpty ? defaultFileName : chosenName;
 
       final bundle = await OfflinePdfService.instance
           .generateScannedDocumentPdf(
         pageBytes: pages,
-        title: docTitle,
-        address: (addr != null && addr.isNotEmpty) ? addr : null,
-        latitude: pos?.latitude,
-        longitude: pos?.longitude,
+        title: effectiveName,
+        customFileName: effectiveName,
+        address: (_attachGpsStamp && addr != null && addr.isNotEmpty)
+            ? addr
+            : null,
+        latitude: _attachGpsStamp ? pos?.latitude : null,
+        longitude: _attachGpsStamp ? pos?.longitude : null,
         saveToDisk: true,
       );
 
@@ -380,7 +587,17 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _isExporting = false);
-        _showSnack('Không xuất được PDF: $e');
+        _showSnack(
+        FulookFeedback.friendlyError(
+          e,
+          fallback: AppStrings.t('Không xuất được tệp PDF, vui lòng thử lại.', 'Unable to export PDF, please try again.'),
+        ),
+        tone: FulookFeedbackTone.error,
+      );
+      }
+    } finally {
+      if (mounted && _isExporting) {
+        setState(() => _isExporting = false);
       }
     }
   }
@@ -432,7 +649,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Đã xuất PDF (${pages.length} trang)',
+                            AppStrings.t('Đã xuất PDF (${pages.length} trang)', 'Exported PDF (${pages.length} pages)'),
                             style: TextStyle(
                               color: c.ink,
                               fontSize: 15.5,
@@ -471,7 +688,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'PDF SHA-256 (chống chỉnh sửa)',
+                              AppStrings.t('PDF SHA-256 (chống chỉnh sửa)', 'PDF SHA-256 (tamper-evident)'),
                               style: TextStyle(
                                 color: c.ink,
                                 fontSize: 11.5,
@@ -480,13 +697,23 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                             ),
                             const SizedBox(height: 2),
                             Text(
+                              StorageService.shortSha256(bundle.pdfSha256),
+                              softWrap: true,
+                              style: TextStyle(
+                                color: c.ink,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
                               bundle.pdfSha256,
                               key: const ValueKey('scan_pdf_sha256_text'),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                              softWrap: true,
                               style: TextStyle(
                                 color: c.ink2,
-                                fontSize: 10.5,
+                                fontSize: 10,
                                 fontFamily: 'monospace',
                               ),
                             ),
@@ -494,13 +721,13 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Sao chép SHA-256',
+                        tooltip: AppStrings.t('Sao chép SHA-256', 'Copy SHA-256'),
                         onPressed: () async {
                           await Clipboard.setData(
                             ClipboardData(text: bundle.pdfSha256),
                           );
                           if (sheetCtx.mounted) {
-                            _showSnack('Đã sao chép PDF SHA-256');
+                            _showSnack(AppStrings.t('Đã sao chép PDF SHA-256', 'PDF SHA-256 copied'));
                           }
                         },
                         icon: Icon(
@@ -519,27 +746,44 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                       child: OutlinedButton.icon(
                         key: const ValueKey('scan_pdf_share_btn'),
                         onPressed: () async {
-                          final f = bundle.file;
-                          if (f != null && !kIsWeb) {
-                            await SharePlus.instance.share(
-                              ShareParams(
-                                files: [XFile(f.path)],
-                                text: bundle.fileName,
-                              ),
-                            );
-                          } else {
-                            await SharePlus.instance.share(
-                              ShareParams(
-                                files: [
-                                  XFile.fromData(
-                                    bundle.bytes,
-                                    mimeType: 'application/pdf',
-                                    name: bundle.fileName,
-                                  ),
-                                ],
-                                text: bundle.fileName,
-                              ),
-                            );
+                          try {
+                            final f = bundle.file;
+                            final box =
+                                context.findRenderObject() as RenderBox?;
+                            final origin = box != null && box.hasSize
+                                ? (box.localToGlobal(Offset.zero) & box.size)
+                                : const Rect.fromLTWH(0, 0, 1, 1);
+                            if (f != null) {
+                              await SharePlus.instance.share(
+                                ShareParams(
+                                  files: [XFile(f.path)],
+                                  text: bundle.fileName,
+                                  sharePositionOrigin: origin,
+                                ),
+                              );
+                            } else {
+                              await SharePlus.instance.share(
+                                ShareParams(
+                                  files: [
+                                    XFile.fromData(
+                                      bundle.bytes,
+                                      mimeType: 'application/pdf',
+                                      name: bundle.fileName,
+                                    ),
+                                  ],
+                                  text: bundle.fileName,
+                                  sharePositionOrigin: origin,
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            _showSnack(
+        FulookFeedback.friendlyError(
+          e,
+          fallback: AppStrings.t('Không thể chia sẻ tệp PDF lúc này.', 'Unable to share PDF file right now.'),
+        ),
+        tone: FulookFeedbackTone.error,
+      );
                           }
                         },
                         style: OutlinedButton.styleFrom(
@@ -551,7 +795,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                           ),
                         ),
                         icon: const Icon(Icons.share_rounded, size: 17),
-                        label: const Text('Chia sẻ'),
+                        label: Text(AppStrings.t('Chia sẻ', 'Share')),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -568,7 +812,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                           ),
                         ),
                         icon: const Icon(Icons.check_rounded, size: 17),
-                        label: const Text('Xong'),
+                        label: Text(AppStrings.current.done),
                       ),
                     ),
                   ],
@@ -592,22 +836,23 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     }
   }
 
-  void _showSnack(String message) {
+  void _showSnack(
+    String message, {
+    FulookFeedbackTone tone = FulookFeedbackTone.info,
+  }) {
     if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)
-      ?..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          duration: const Duration(seconds: 2),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    FulookFeedback.show(
+      context,
+      message,
+      tone: tone,
+      duration: const Duration(seconds: 2),
+    );
   }
 
   void _rotateActivePage() {
     if (_isProcessing || _isExporting) return;
     HapticFeedback.selectionClick();
+    _showLandscapeAutoRotateHint = false;
     final page = _activePage;
     page.quarterTurns = (page.quarterTurns + 1) % 4;
     if (page.rawBytes != null) {
@@ -633,17 +878,54 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
   }
 
   void _removePage(int index) {
-    if (_pages.length <= 1 || _isProcessing || _isExporting) return;
+    if (_pages.length <= 1 ||
+        _isProcessing ||
+        _isExporting ||
+        _isDetectingCorners) {
+      return;
+    }
+    if (index < 0 || index >= _pages.length) return;
     HapticFeedback.selectionClick();
+    final removedEntry = _pages[index];
+    final prevActive = _activeIndex;
     setState(() {
       _pages.removeAt(index);
       if (_activeIndex >= _pages.length) {
         _activeIndex = _pages.length - 1;
+      } else if (_activeIndex > index) {
+        _activeIndex--;
       }
     });
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(AppStrings.t('Đã xóa trang ${index + 1}', 'Deleted page ${index + 1}')),
+          duration: const Duration(seconds: 4),
+          behavior: SnackBarBehavior.floating,
+          action: SnackBarAction(
+            label: AppStrings.t('Hoàn tác', 'Undo'),
+            onPressed: () {
+              if (!mounted ||
+                  _isProcessing ||
+                  _isExporting ||
+                  _isDetectingCorners) {
+                return;
+              }
+              setState(() {
+                final insertAt = index.clamp(0, _pages.length);
+                _pages.insert(insertAt, removedEntry);
+                _activeIndex = prevActive.clamp(0, _pages.length - 1);
+              });
+            },
+          ),
+        ),
+      );
   }
 
   void _movePage(int index, int delta) {
+    if (_isProcessing || _isExporting || _isDetectingCorners) return;
     final target = index + delta;
     if (target < 0 || target >= _pages.length) return;
     HapticFeedback.selectionClick();
@@ -661,11 +943,21 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     final canCrop = page.rawBytes != null;
 
     return PopScope(
-      canPop: !_isExporting,
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_isExporting && mounted) {
+          Navigator.of(context).pop(
+            const ScanReviewResult(outcome: ScanReviewOutcome.cancelled),
+          );
+        }
+      },
       child: Scaffold(
         backgroundColor: c.bgChrome,
         body: SafeArea(
-          child: Column(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: Column(
             children: [
               _buildHeader(c),
               Expanded(
@@ -674,6 +966,57 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                   child: Column(
                     children: [
                       _buildStatusHint(c, page),
+                      if (_showLandscapeAutoRotateHint) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          key: const ValueKey('scan_auto_rotate_hint'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.skyTint,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: c.skyDeep.withValues(alpha: 0.35),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.rotate_right_rounded,
+                                size: 15,
+                                color: c.skyText,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  AppStrings.t('Đã tự xoay 90° cho ảnh ngang — Bấm Xoay để chỉnh lại', 'Auto-rotated 90° for landscape — Tap Rotate to adjust'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: c.skyText,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                onTap: () => setState(
+                                  () => _showLandscapeAutoRotateHint = false,
+                                ),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                  color: c.skyText,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Expanded(
                         child: AnimatedSwitcher(
@@ -694,6 +1037,8 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
               _buildBottomActionsBar(c),
             ],
           ),
+            ),
+          ),
         ),
       ),
     );
@@ -711,7 +1056,8 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
         children: [
           IconButton(
             key: const ValueKey('scan_back_btn'),
-            tooltip: 'Hủy quét',
+            tooltip: AppStrings.t('Hủy quét', 'Cancel scan'),
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             onPressed: _isExporting
                 ? null
                 : () {
@@ -730,7 +1076,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
           ),
           Expanded(
             child: Text(
-              'Quét tài liệu • Trang ${_activeIndex + 1}/${_pages.length}',
+              AppStrings.t('Quét tài liệu • Trang ${_activeIndex + 1}/${_pages.length}', 'Document Scan • Page ${_activeIndex + 1}/${_pages.length}'),
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -746,35 +1092,46 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
             behavior: HitTestBehavior.opaque,
             onTap: () {
               HapticFeedback.selectionClick();
-              setState(() => _attachGpsStamp = !_attachGpsStamp);
+              final next = !_attachGpsStamp;
+              setState(() => _attachGpsStamp = next);
             },
-            child: Container(
-              margin: const EdgeInsets.only(right: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-              decoration: BoxDecoration(
-                color: _attachGpsStamp ? c.skyTint : c.bgControl,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _attachGpsStamp
-                        ? Icons.gps_fixed_rounded
-                        : Icons.gps_not_fixed_rounded,
-                    size: 13,
-                    color: _attachGpsStamp ? c.skyText : c.muted,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 38),
+              child: Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: _attachGpsStamp ? c.skyTint : c.bgControl,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Center(
+                  widthFactor: 1.0,
+                  heightFactor: 1.0,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _attachGpsStamp
+                            ? Icons.gps_fixed_rounded
+                            : Icons.gps_not_fixed_rounded,
+                        size: 14,
+                        color: _attachGpsStamp ? c.skyText : c.muted,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        AppStrings.t('Tem GPS', 'GPS Stamp'),
+                        style: TextStyle(
+                          color: _attachGpsStamp ? c.skyText : c.ink2,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Tem GPS',
-                    style: TextStyle(
-                      color: _attachGpsStamp ? c.skyText : c.ink2,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -787,21 +1144,21 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     final String text;
     if (_isDetectingCorners && page.isCropping) {
       text = page.quad.autoDetected
-          ? 'Đang tinh chỉnh 4 góc từ ảnh gốc...'
-          : 'Đang nhận diện 4 góc tài liệu...';
+          ? AppStrings.t('Đang tinh chỉnh 4 góc từ ảnh gốc...', 'Refining 4 corners from original...')
+          : AppStrings.t('Đang nhận diện 4 góc tài liệu...', 'Detecting document corners...');
     } else if (_isProcessing) {
-      text = 'Đang căn phẳng & tối ưu chữ tài liệu...';
+      text = AppStrings.t('Đang căn phẳng & tối ưu chữ tài liệu...', 'Flattening & enhancing document text...');
     } else if (page.isCropping) {
       text = page.quad.autoDetected
-          ? 'Đã tự nhận diện 4 góc'
-          : 'Kéo 4 góc để căn tài liệu';
+          ? AppStrings.t('Đã tự nhận diện 4 góc', 'Auto-detected 4 corners')
+          : AppStrings.t('Kéo 4 góc để căn tài liệu', 'Drag 4 corners to align document');
     } else {
       final modeLabel = switch (page.mode) {
-        ScanEnhanceMode.colorEnhanced => 'Rõ nét',
-        ScanEnhanceMode.bwDocument => 'Đen trắng',
-        ScanEnhanceMode.original => 'Ảnh gốc đã căn phẳng',
+        ScanEnhanceMode.colorEnhanced => AppStrings.t('Rõ nét', 'Clear'),
+        ScanEnhanceMode.bwDocument => AppStrings.t('Đen trắng', 'B&W'),
+        ScanEnhanceMode.original => AppStrings.t('Ảnh gốc đã căn phẳng', 'Flattened original'),
       };
-      text = 'Chế độ: $modeLabel';
+      text = AppStrings.t('Chế độ: $modeLabel', 'Mode: $modeLabel');
     }
 
     final showAutoBadge = page.isCropping && !_isDetectingCorners && !_isProcessing;
@@ -859,7 +1216,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
-                page.quad.autoDetected ? 'Tự nhận diện' : 'Thủ công',
+                page.quad.autoDetected ? AppStrings.t('Đã nhận diện', 'Auto-detected') : AppStrings.t('Thủ công', 'Manual'),
                 style: TextStyle(
                   color: page.quad.autoDetected ? c.emerald : c.ink2,
                   fontSize: 10.5,
@@ -888,7 +1245,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
             constraints.maxWidth,
             constraints.maxHeight,
           );
-          final imgSize = page.rawImageSize ?? const Size(800, 1000);
+          final imgSize = page.rawImageSize ?? containerSize;
           final fitted = applyBoxFit(BoxFit.contain, imgSize, containerSize);
           final dx = (containerSize.width - fitted.destination.width) / 2.0;
           final dy = (containerSize.height - fitted.destination.height) / 2.0;
@@ -918,6 +1275,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
               Image.memory(
                 raw,
                 fit: BoxFit.contain,
+                cacheWidth: 1600,
                 gaplessPlayback: true,
                 errorBuilder: (_, _, _) => Center(
                   child: Icon(
@@ -951,7 +1309,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                 _buildQuadDragHandle(
                   index: i + 4,
                   center: midpoints[i],
-                  hitSize: 34,
+                  hitSize: 44,
                   fittedRect: fittedRect,
                   page: page,
                 ),
@@ -985,8 +1343,15 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
           });
         },
         onPanUpdate: (details) {
+          if (!fittedRect.width.isFinite ||
+              fittedRect.width <= 0 ||
+              !fittedRect.height.isFinite ||
+              fittedRect.height <= 0) {
+            return;
+          }
           final ndx = details.delta.dx / fittedRect.width;
           final ndy = details.delta.dy / fittedRect.height;
+          if (!ndx.isFinite || !ndy.isFinite) return;
           _applyHandleDrag(page, index, ndx, ndy);
         },
         onPanEnd: (_) => setState(() => _activeDragCorner = -1),
@@ -1073,10 +1438,23 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                         minScale: 1.0,
                         maxScale: 4.0,
                         child: Center(
-                          child: Image.memory(
-                            bytes,
-                            fit: BoxFit.contain,
-                            gaplessPlayback: true,
+                          child: RotatedBox(
+                            quarterTurns: page.processedBytes == null
+                                ? page.quarterTurns
+                                : 0,
+                            child: Image.memory(
+                              bytes,
+                              fit: BoxFit.contain,
+                              cacheWidth: 1600,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, _, _) => Center(
+                                child: Icon(
+                                  Icons.broken_image_outlined,
+                                  color: c.muted,
+                                  size: 36,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       )
@@ -1151,19 +1529,17 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
               children: [
                 Row(
                   children: [
-                    const Icon(
-                      Icons.document_scanner_rounded,
-                      size: 13,
-                      color: Color(0xFF0284C7),
-                    ),
-                    const SizedBox(width: 5),
-                    const Text(
-                      'FULOOK SCAN',
-                      style: TextStyle(
-                        color: Color(0xFF0F172A),
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.5,
+                    Image.asset(
+                      SeasonalIconService.instance.activeInAppAssetPath,
+                      key: const ValueKey('scan_footer_logo'),
+                      width: 22,
+                      height: 22,
+                      cacheWidth: 80,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Icon(
+                        Icons.document_scanner_rounded,
+                        size: 16,
+                        color: Color(0xFF0284C7),
                       ),
                     ),
                     const SizedBox(width: 7),
@@ -1231,104 +1607,98 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
 
   Widget _buildToolStrip(FulookColors c, _ScanPageEntry page, bool canCrop) {
     return Container(
+      key: _coachEnhanceKey,
+      width: double.infinity,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
       decoration: BoxDecoration(
         color: c.bgChrome,
         border: Border(top: BorderSide(color: c.hairline, width: 0.8)),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: page.isCropping && canCrop
-            ? Row(
-                children: [
-                  _toolChip(
-                    c,
-                    key: const ValueKey('scan_auto_detect_btn'),
-                    icon: Icons.auto_fix_high_rounded,
-                    label: 'Tự nhận diện',
-                    onTap: () => unawaited(
-                      _initCurrentPageCrop(_activeIndex, userRequested: true),
-                    ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        alignment: WrapAlignment.start,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: page.isCropping && canCrop
+            ? [
+                _toolChip(
+                  c,
+                  key: const ValueKey('scan_auto_detect_btn'),
+                  icon: Icons.auto_fix_high_rounded,
+                  label: AppStrings.t('Quét lại góc', 'Re-detect'),
+                  onTap: () => unawaited(
+                    _initCurrentPageCrop(_activeIndex, userRequested: true),
                   ),
-                  const SizedBox(width: 8),
+                ),
+                _toolChip(
+                  c,
+                  key: const ValueKey('scan_full_frame_btn'),
+                  icon: Icons.crop_free_rounded,
+                  label: AppStrings.t('Toàn khung', 'Full frame'),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _hasUserAdjustedQuad = true;
+                      page.quad = ScanQuad.fullFrame;
+                      page.processedBytes = null;
+                    });
+                  },
+                ),
+                _toolChip(
+                  c,
+                  key: const ValueKey('scan_apply_crop_btn'),
+                  icon: Icons.check_circle_outline_rounded,
+                  label: AppStrings.t('Cắt & Xử lý', 'Crop & Enhance'),
+                  active: true,
+                  onTap: () => unawaited(
+                    _processPage(_activeIndex, switchToPreview: true),
+                  ),
+                ),
+              ]
+            : [
+                _toolChip(
+                  c,
+                  key: const ValueKey('scan_mode_color_btn'),
+                  icon: Icons.auto_awesome_rounded,
+                  label: AppStrings.t('Rõ nét', 'Clear'),
+                  active: page.mode == ScanEnhanceMode.colorEnhanced,
+                  onTap: () => _selectEnhanceMode(ScanEnhanceMode.colorEnhanced),
+                ),
+                _toolChip(
+                  c,
+                  key: const ValueKey('scan_mode_bw_btn'),
+                  icon: Icons.contrast_rounded,
+                  label: AppStrings.t('Đen trắng', 'B&W'),
+                  active: page.mode == ScanEnhanceMode.bwDocument,
+                  onTap: () => _selectEnhanceMode(ScanEnhanceMode.bwDocument),
+                ),
+                _toolChip(
+                  c,
+                  key: const ValueKey('scan_mode_original_btn'),
+                  icon: Icons.image_outlined,
+                  label: AppStrings.t('Gốc', 'Original'),
+                  active: page.mode == ScanEnhanceMode.original,
+                  onTap: () => _selectEnhanceMode(ScanEnhanceMode.original),
+                ),
+                _toolChip(
+                  c,
+                  key: const ValueKey('scan_rotate_btn'),
+                  icon: Icons.rotate_right_rounded,
+                  label: AppStrings.t('Xoay 90°', 'Rotate 90°'),
+                  onTap: _rotateActivePage,
+                ),
+                if (canCrop)
                   _toolChip(
                     c,
-                    key: const ValueKey('scan_full_frame_btn'),
-                    icon: Icons.crop_free_rounded,
-                    label: 'Toàn khung',
+                    key: const ValueKey('scan_edit_crop_btn'),
+                    icon: Icons.crop_rounded,
+                    label: AppStrings.t('Chỉnh góc', 'Adjust corners'),
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() {
-                        _hasUserAdjustedQuad = true;
-                        page.quad = ScanQuad.fullFrame;
-                        page.processedBytes = null;
-                      });
+                      setState(() => page.isCropping = true);
                     },
                   ),
-                  const SizedBox(width: 8),
-                  _toolChip(
-                    c,
-                    key: const ValueKey('scan_apply_crop_btn'),
-                    icon: Icons.check_circle_outline_rounded,
-                    label: 'Cắt & Xử lý',
-                    active: true,
-                    onTap: () => unawaited(
-                      _processPage(_activeIndex, switchToPreview: true),
-                    ),
-                  ),
-                ],
-              )
-            : Row(
-                children: [
-                  _toolChip(
-                    c,
-                    key: const ValueKey('scan_mode_color_btn'),
-                    icon: Icons.auto_awesome_rounded,
-                    label: 'Rõ nét',
-                    active: page.mode == ScanEnhanceMode.colorEnhanced,
-                    onTap: () => _selectEnhanceMode(ScanEnhanceMode.colorEnhanced),
-                  ),
-                  const SizedBox(width: 8),
-                  _toolChip(
-                    c,
-                    key: const ValueKey('scan_mode_bw_btn'),
-                    icon: Icons.contrast_rounded,
-                    label: 'Đen trắng',
-                    active: page.mode == ScanEnhanceMode.bwDocument,
-                    onTap: () => _selectEnhanceMode(ScanEnhanceMode.bwDocument),
-                  ),
-                  const SizedBox(width: 8),
-                  _toolChip(
-                    c,
-                    key: const ValueKey('scan_mode_original_btn'),
-                    icon: Icons.image_outlined,
-                    label: 'Gốc',
-                    active: page.mode == ScanEnhanceMode.original,
-                    onTap: () => _selectEnhanceMode(ScanEnhanceMode.original),
-                  ),
-                  const SizedBox(width: 8),
-                  _toolChip(
-                    c,
-                    key: const ValueKey('scan_rotate_btn'),
-                    icon: Icons.rotate_right_rounded,
-                    label: 'Xoay 90°',
-                    onTap: _rotateActivePage,
-                  ),
-                  if (canCrop) ...[
-                    const SizedBox(width: 8),
-                    _toolChip(
-                      c,
-                      key: const ValueKey('scan_edit_crop_btn'),
-                      icon: Icons.crop_rounded,
-                      label: 'Chỉnh góc',
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => page.isCropping = true);
-                      },
-                    ),
-                  ],
-                ],
-              ),
+              ],
       ),
     );
   }
@@ -1345,27 +1715,34 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       key: key,
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-        decoration: BoxDecoration(
-          color: active ? c.skyDeep : c.bgControl,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: active ? c.onAccent : c.ink2),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                color: active ? c.onAccent : c.ink,
-                fontSize: 12,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 40),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? c.skyDeep : c.bgControl,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Center(
+            widthFactor: 1.0,
+            heightFactor: 1.0,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: active ? c.onAccent : c.ink2),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: active ? c.onAccent : c.ink,
+                    fontSize: 12,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1373,7 +1750,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
 
   Widget _buildMultiPageTray(FulookColors c) {
     return Container(
-      height: 68,
+      height: 84,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
         color: c.bgCard,
@@ -1394,9 +1771,9 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
               setState(() => _activeIndex = index);
             },
             child: Container(
-              width: 48,
+              width: 76,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(9),
                 border: Border.all(
                   color: selected ? c.skyDeep : c.hairline,
                   width: selected ? 2.0 : 1.0,
@@ -1408,24 +1785,36 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                 fit: StackFit.expand,
                 children: [
                   if (thumbBytes != null && thumbBytes.isNotEmpty)
-                    Image.memory(thumbBytes, fit: BoxFit.cover, cacheWidth: 120),
+                    Image.memory(
+                      thumbBytes,
+                      fit: BoxFit.cover,
+                      cacheWidth: 150,
+                      errorBuilder: (_, _, _) => ColoredBox(
+                        color: c.bgControl,
+                        child: Icon(
+                          Icons.broken_image_outlined,
+                          size: 18,
+                          color: c.muted,
+                        ),
+                      ),
+                    ),
                   Positioned(
-                    left: 3,
-                    bottom: 3,
+                    left: 4,
+                    bottom: 4,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 1,
+                        horizontal: 5,
+                        vertical: 1.5,
                       ),
                       decoration: BoxDecoration(
                         color: Colors.black.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(5),
                       ),
                       child: Text(
                         '${index + 1}',
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 9.5,
+                          fontSize: 10,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -1433,48 +1822,71 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                   ),
                   if (_pages.length > 1)
                     Positioned(
-                      right: 2,
-                      top: 2,
+                      right: 0,
+                      top: 0,
                       child: GestureDetector(
                         key: ValueKey('scan_remove_page_$index'),
+                        behavior: HitTestBehavior.opaque,
                         onTap: () => _removePage(index),
-                        child: Container(
-                          width: 16,
-                          height: 16,
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.72),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.close_rounded,
-                            size: 11,
-                            color: Colors.white,
+                        child: SizedBox(
+                          width: 34,
+                          height: 34,
+                          child: Align(
+                            alignment: Alignment.topRight,
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: Container(
+                                width: 20,
+                                height: 20,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.76),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  size: 13,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
                   if (selected && _pages.length > 1)
                     Positioned(
-                      right: 2,
-                      bottom: 2,
+                      right: 0,
+                      bottom: 0,
                       child: GestureDetector(
+                        key: ValueKey('scan_move_page_$index'),
+                        behavior: HitTestBehavior.opaque,
                         onTap: () => _movePage(
                           index,
                           index < _pages.length - 1 ? 1 : -1,
                         ),
-                        child: Container(
-                          width: 16,
-                          height: 16,
-                          decoration: BoxDecoration(
-                            color: c.skyDeep,
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            index < _pages.length - 1
-                                ? Icons.arrow_forward_rounded
-                                : Icons.arrow_back_rounded,
-                            size: 10,
-                            color: c.onAccent,
+                        child: SizedBox(
+                          width: 34,
+                          height: 34,
+                          child: Align(
+                            alignment: Alignment.bottomRight,
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: Container(
+                                width: 20,
+                                height: 20,
+                                decoration: BoxDecoration(
+                                  color: c.skyDeep,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  index < _pages.length - 1
+                                      ? Icons.arrow_forward_rounded
+                                      : Icons.arrow_back_rounded,
+                                  size: 12,
+                                  color: c.onAccent,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -1489,8 +1901,10 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
   }
 
   Widget _buildBottomActionsBar(FulookColors c) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+    return MediaQuery.withNoTextScaling(
+      child: Container(
+        key: _coachBottomBarKey,
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
       decoration: BoxDecoration(
         color: c.bgChrome,
         border: Border(top: BorderSide(color: c.hairline, width: 0.8)),
@@ -1499,26 +1913,40 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
         children: [
           Expanded(
             flex: 3,
-            child: OutlinedButton.icon(
-              key: const ValueKey('scan_add_page_btn'),
-              onPressed: _isExporting || _isProcessing ? null : _onAddMorePages,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: c.ink,
-                side: BorderSide(color: c.hairline),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(11),
-                ),
-              ),
-              icon: const Icon(Icons.add_a_photo_outlined, size: 15),
-              label: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  '+ Thêm trang',
-                  maxLines: 1,
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-              ),
+            child: ListenableBuilder(
+              listenable: ProService.instance,
+              builder: (context, _) {
+                final isPro = ProService.instance.isPro;
+                return OutlinedButton.icon(
+                  key: const ValueKey('scan_add_page_btn'),
+                  onPressed:
+                      _isExporting || _isProcessing ? null : _onAddMorePages,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: c.ink,
+                    side: BorderSide(color: c.hairline),
+                    minimumSize: const Size(0, 44),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                  ),
+                  icon: const Icon(Icons.add_a_photo_outlined, size: 15),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      isPro
+                          ? AppStrings.t('+ Thêm trang', '+ Add page')
+                          : AppStrings.t('+ Trang ★', '+ Page ★'),
+                      maxLines: 1,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           const SizedBox(width: 8),
@@ -1531,18 +1959,19 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                 backgroundColor: c.bgControl,
                 foregroundColor: c.ink,
                 elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
+                minimumSize: const Size(0, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(11),
                 ),
               ),
               icon: const Icon(Icons.save_alt_rounded, size: 15),
-              label: const FittedBox(
+              label: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
-                  'Lưu ảnh quét',
+                  AppStrings.t('Lưu ảnh quét', 'Save scan'),
                   maxLines: 1,
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
             ),
@@ -1550,39 +1979,61 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
           const SizedBox(width: 8),
           Expanded(
             flex: 3,
-            child: ElevatedButton.icon(
-              key: const ValueKey('scan_export_pdf_btn'),
-              onPressed: _isExporting || _isProcessing ? null : _onExportPdf,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: c.skyDeep,
-                foregroundColor: c.onAccent,
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(11),
-                ),
-              ),
-              icon: _isExporting
-                  ? SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.8,
-                        color: c.onAccent,
-                      ),
-                    )
-                  : const Icon(Icons.picture_as_pdf_rounded, size: 15),
-              label: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'Xuất PDF',
-                  maxLines: 1,
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-              ),
+            child: ListenableBuilder(
+              listenable: ProService.instance,
+              builder: (context, _) {
+                final isPro = ProService.instance.isPro;
+                return ElevatedButton.icon(
+                  key: const ValueKey('scan_export_pdf_btn'),
+                  onPressed:
+                      _isExporting || _isProcessing ? null : _onExportPdf,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: c.skyDeep,
+                    foregroundColor: c.onAccent,
+                    elevation: 0,
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 10,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                  ),
+                  icon: _isExporting
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: c.onAccent,
+                          ),
+                        )
+                      : const Icon(Icons.picture_as_pdf_rounded, size: 15),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          isPro
+                              ? AppStrings.t('Xuất PDF', 'Export PDF')
+                              : AppStrings.t('Xuất PDF ★', 'Export PDF ★'),
+                          maxLines: 1,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -1670,4 +2121,81 @@ class _ScanQuadPainter extends CustomPainter {
       oldDelegate.accentColor != accentColor ||
       oldDelegate.activeIndex != activeIndex ||
       !listEquals(oldDelegate.corners, corners);
+}
+
+class _ScanPdfNameDialog extends StatefulWidget {
+  final String defaultName;
+
+  const _ScanPdfNameDialog({required this.defaultName});
+
+  @override
+  State<_ScanPdfNameDialog> createState() => _ScanPdfNameDialogState();
+}
+
+class _ScanPdfNameDialogState extends State<_ScanPdfNameDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.defaultName);
+    _controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: widget.defaultName.length,
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.fulook;
+    return AlertDialog(
+      key: const ValueKey('scan_pdf_name_dialog'),
+      backgroundColor: c.bgCard,
+      title: Text(
+        AppStrings.t('Đặt tên file PDF', 'Name PDF file'),
+        style: TextStyle(
+          color: c.ink,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      content: TextField(
+        key: const ValueKey('scan_pdf_name_field'),
+        controller: _controller,
+        autofocus: true,
+        style: TextStyle(color: c.ink, fontSize: 14),
+        decoration: InputDecoration(
+          hintText: AppStrings.t('Nhập tên tài liệu PDF...', 'Enter PDF document name...'),
+          hintStyle: TextStyle(color: c.muted),
+          suffixText: '.pdf',
+          suffixStyle: TextStyle(color: c.muted),
+          filled: true,
+          fillColor: c.bgControl,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: c.hairline),
+          ),
+        ),
+        onSubmitted: (val) => Navigator.of(context).pop(val.trim()),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          child: Text(AppStrings.t('Hủy', 'Cancel'), style: TextStyle(color: c.muted)),
+        ),
+        FilledButton(
+          key: const ValueKey('scan_pdf_name_confirm_btn'),
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          style: FilledButton.styleFrom(backgroundColor: c.skyDeep),
+          child: Text(AppStrings.t('Xuất PDF', 'Export PDF'), style: TextStyle(color: c.onAccent)),
+        ),
+      ],
+    );
+  }
 }

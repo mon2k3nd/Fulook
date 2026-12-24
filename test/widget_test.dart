@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
@@ -11,18 +12,31 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await SharedPreferences.getInstance();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.fulook.fulook/integrity'),
+      (call) async => null,
+    );
     SettingsController.instance.debugResetForTest();
     await SettingsController.instance.resetToDefaults();
   });
 
-  testWidgets('FulookApp defaults to Soft Daylight (#FFFFFF) and switches live themes',
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.fulook.fulook/integrity'),
+      null,
+    );
+  });
+
+  testWidgets('FulookApp defaults to Soft Daylight (#F6F1E7) and switches live themes',
       (WidgetTester tester) async {
     await tester.pumpWidget(const FulookApp());
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.byType(FulookApp), findsOneWidget);
 
-    // Default theme is Soft Daylight (#FFFFFF) and clean offline watermark defaults
+    // Default theme is Soft Daylight (#F6F1E7) and clean offline watermark defaults
     final defaults = SettingsController.instance.settings;
     expect(defaults.showWatermark, isTrue);
     expect(defaults.projectName, isEmpty);
@@ -36,9 +50,9 @@ void main() {
     final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
     final softColors = materialApp.theme?.extension<FulookColors>();
     expect(softColors, isNotNull);
-    expect(softColors!.bgChrome, const Color(0xFFFFFFFF));
-    expect(softColors.sky, Colors.white);
-    expect(softColors.shutterCore, Colors.white);
+    expect(softColors!.bgChrome, const Color(0xFFF6F1E7));
+    expect(softColors.sky, const Color(0xFFFDFBF7));
+    expect(softColors.shutterCore, const Color(0xFFFDFBF7));
     expect(softColors.isDark, isFalse);
 
     // Live switch to Crisp White (#FFFFFF)
@@ -58,5 +72,8 @@ void main() {
     expect(darkApp.theme?.extension<FulookColors>()?.bgChrome, const Color(0xFF0E141B));
     expect(darkApp.theme?.extension<FulookColors>()?.sky, Colors.white);
     expect(darkApp.theme?.extension<FulookColors>()?.isDark, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
   });
 }

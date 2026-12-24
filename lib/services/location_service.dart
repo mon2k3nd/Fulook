@@ -6,7 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../l10n/app_strings.dart';
 import '../models/settings_model.dart';
+import 'daily_reminder_service.dart';
+import 'map_tile_cache_service.dart';
+import 'weather_forecast_service.dart';
 
 enum GpsStatus {
   searching,
@@ -390,15 +394,13 @@ class DeviceSecurityCheckResult {
     required this.checkedAt,
   });
 
-  bool get isCompliant =>
-      isAutoTimeEnabled &&
-      isAutoTimeZoneEnabled &&
-      isLocationEnabled &&
-      !isMockLocationDetected &&
-      !isTimeDriftDetected;
+  bool get _hasConfirmedTimeDrift =>
+      isTimeDriftDetected && (!isAutoTimeEnabled || !isAutoTimeZoneEnabled);
+
+  bool get isCompliant => !isMockLocationDetected && !_hasConfirmedTimeDrift;
 
   bool get needsDateSettings =>
-      !isAutoTimeEnabled || !isAutoTimeZoneEnabled || isTimeDriftDetected;
+      !isAutoTimeEnabled || !isAutoTimeZoneEnabled || _hasConfirmedTimeDrift;
 
   bool get needsLocationSettings => !isLocationEnabled;
 
@@ -407,32 +409,19 @@ class DeviceSecurityCheckResult {
   List<String> get violationReasons {
     final reasons = <String>[];
     if (!isAutoTimeEnabled) {
-      reasons.add(
-        'Giờ hệ thống đang chỉnh tay — vui lòng bật "Đặt thời gian tự động".',
-      );
+      reasons.add('Giờ thiết bị đang chỉnh tay — bật Thời gian tự động.');
     }
     if (!isAutoTimeZoneEnabled) {
-      reasons.add(
-        'Múi giờ hệ thống đang chỉnh tay — vui lòng bật "Đặt múi giờ tự động".',
-      );
+      reasons.add('Múi giờ đang chỉnh tay — bật Múi giờ tự động.');
     }
     if (!isLocationEnabled) {
-      reasons.add(
-        'Dịch vụ định vị GPS đang tắt — vui lòng bật Vị trí (GPS).',
-      );
+      reasons.add('Định vị GPS đang tắt — bật Vị trí.');
     }
     if (isMockLocationDetected) {
-      reasons.add(
-        'Phát hiện giả lập vị trí (Fake GPS / Mock Location) — vui lòng tắt ứng dụng giả lập và tắt vị trí giả trong Tùy chọn nhà phát triển.',
-      );
+      reasons.add('Phát hiện giả lập GPS — tắt ứng dụng Fake GPS.');
     }
-    if (isTimeDriftDetected) {
-      final driftAbs = gpsTimeDriftSeconds?.abs();
-      reasons.add(
-        driftAbs != null
-            ? 'Đồng hồ thiết bị lệch $driftAbs giây so với giờ chuẩn vệ tinh GPS — vui lòng bật lại giờ tự động.'
-            : 'Đồng hồ thiết bị không khớp giờ chuẩn vệ tinh GPS — vui lòng bật lại giờ tự động.',
-      );
+    if (_hasConfirmedTimeDrift) {
+      reasons.add('Giờ thiết bị lệch giờ chuẩn — bật lại Giờ tự động.');
     }
     return reasons;
   }
@@ -641,6 +630,8 @@ class LocationService {
       MethodChannel('com.fulook.fulook/geocoder');
   static const MethodChannel _integrityChannel =
       MethodChannel('com.fulook.fulook/integrity');
+  static const MethodChannel _networkChannel =
+      MethodChannel('com.fulook.fulook/network');
 
   static const int offlineVietnamProvinceCount = 63;
   static const List<_VietnamProvinceEntry> _vietnamProvinces = [
@@ -987,6 +978,8 @@ class LocationService {
   static const double weatherCacheRadiusKm = 1.5;
   static const Duration _weatherFailureCooldown = Duration(seconds: 30);
   static const Duration _weatherRequestTimeout = Duration(seconds: 4);
+  static const Duration _onlineStatusCacheTtl = Duration(seconds: 3);
+  static const Duration _nominatimFailureCooldown = Duration(seconds: 45);
 
   /// Approximate global EGM96 geoid undulation N (meters above WGS84 ellipsoid)
   /// sampled every 15° in latitude (+90° down to -90°) and longitude (-180° to +165°).
@@ -1031,6 +1024,7 @@ class LocationService {
   StreamSubscription<dynamic>? _gnssSubscription;
   StreamSubscription<dynamic>? _levelSubscription;
   StreamSubscription<dynamic>? _envSubscription;
+  int _compassUncalibratedStreak = 0;
   bool _compassUnavailable = false;
   CompassAccuracyLevel _compassAccuracy = CompassAccuracyLevel.medium;
   bool _compassIsTrueNorth = false;
@@ -1039,7 +1033,17 @@ class LocationService {
   bool _levelUnavailable = false;
   bool _envUnavailable = false;
   bool _envMonitoringActive = false;
+  Timer? _nativeEnvFetchTimer;
+  Completer<Map<String, dynamic>?>? _nativeEnvFetchCompleter;
+  Future<void>? _nativeEnvFetchInFlight;
+  static const Duration _dailyReminderRefreshThrottle = Duration(minutes: 5);
+  DateTime? _lastDailyReminderRefreshAt;
+  String? _lastSavedForecastPlace;
+  Timer? _securityCheckTimer;
+  Completer<Map<String, dynamic>?>? _securityCheckCompleter;
+  Future<DeviceSecurityCheckResult>? _securityCheckInFlight;
   Future<bool>? _permissionCheckInFlight;
+  Future<LocationPermission>? _permissionRequestInFlight;
 
   double? _nativeHardwarePressureHpa;
   double? _nativeHardwareAmbientTempC;
@@ -1064,6 +1068,13 @@ class LocationService {
       double lat, double lng)? _weatherFetcherOverride;
 
   bool _hasLiveStreamPosition = false;
+  DateTime? _lastLiveAcceptedAt;
+  Position? _pendingJumpCandidate;
+  DateTime? _pendingJumpCandidateAt;
+  bool _isApproximateLocation = false;
+  final ValueNotifier<bool> approximateLocationNotifier =
+      ValueNotifier<bool>(false);
+  bool get isApproximateLocation => _isApproximateLocation;
   DateTime? _lastPositionCacheTime;
   double? _lastCachedPosLat;
   double? _lastCachedPosLng;
@@ -1071,8 +1082,11 @@ class LocationService {
   int _lastLevelEmitMs = 0;
   bool _hasLevelReading = false;
   bool _mockLocationObservedInStream = false;
+  DateTime? _lastMockStreamSeenAt;
   bool _streamTimeDriftDetected = false;
   int? _lastStreamDriftSeconds;
+  int _driftBadStreak = 0;
+  int _lastDriftFixMs = 0;
   DeviceSecurityCheckResult _currentDeviceSecurity = DeviceSecurityCheckResult(
     checkedAt: DateTime.fromMillisecondsSinceEpoch(0),
   );
@@ -1093,13 +1107,22 @@ class LocationService {
   final _deviceSecurityController =
       StreamController<DeviceSecurityCheckResult>.broadcast();
   late final StreamController<double?> _headingController =
-      StreamController<double?>.broadcast(onListen: _ensureCompassStarted);
+      StreamController<double?>.broadcast(
+    onListen: _ensureCompassStarted,
+    onCancel: stopCompass,
+  );
   late final StreamController<GnssSnapshot> _gnssController =
       StreamController<GnssSnapshot>.broadcast(onListen: _ensureGnssStarted);
   late final StreamController<LevelReading> _levelController =
-      StreamController<LevelReading>.broadcast(onListen: _ensureLevelStarted);
+      StreamController<LevelReading>.broadcast(
+    onListen: _ensureLevelStarted,
+    onCancel: stopLevelMonitoring,
+  );
   late final StreamController<EnvironmentData> _envController =
-      StreamController<EnvironmentData>.broadcast(onListen: _ensureEnvStarted);
+      StreamController<EnvironmentData>.broadcast(
+    onListen: _ensureEnvStarted,
+    onCancel: _onEnvStreamCancel,
+  );
 
   Position? get currentPosition => _currentPosition;
   String? get currentAddress => _currentAddress;
@@ -1136,16 +1159,28 @@ class LocationService {
   String? get compassUnavailableReason {
     if (_compassUnavailable ||
         _compassAccuracy == CompassAccuracyLevel.unavailable) {
-      return 'Thiết bị không có cảm biến la bàn (từ kế)';
+      return AppStrings.t(
+        'Thiết bị không có cảm biến la bàn (từ kế)',
+        'Device has no compass sensor (magnetometer)',
+      );
     }
     if (_compassAccuracy == CompassAccuracyLevel.uncalibrated) {
-      return 'La bàn chưa hiệu chuẩn — xoay máy hình số 8 để lấy hướng chuẩn';
+      return AppStrings.t(
+        'La bàn chưa hiệu chuẩn — xoay máy hình số 8 để lấy hướng chuẩn',
+        'Compass uncalibrated — move device in a figure-8 to calibrate',
+      );
     }
     if (_compassAccuracy == CompassAccuracyLevel.low) {
-      return 'Độ chính xác la bàn thấp — tránh gần kim loại hoặc nguồn từ';
+      return AppStrings.t(
+        'Độ chính xác la bàn thấp — tránh gần kim loại hoặc nguồn từ',
+        'Low compass accuracy — avoid nearby metal or magnetic sources',
+      );
     }
     if (_compassHeading == null) {
-      return 'Đang đọc cảm biến la bàn...';
+      return AppStrings.t(
+        'Đang đọc cảm biến la bàn...',
+        'Reading compass sensor...',
+      );
     }
     return null;
   }
@@ -1185,6 +1220,18 @@ class LocationService {
   DeviceSecurityCheckResult get currentDeviceSecurity =>
       debugSecurityCheckOverride ?? _currentDeviceSecurity;
 
+  /// Cancel any in-flight native device security / integrity probe timer.
+  void cancelDeviceSecurityCheck() {
+    _securityCheckTimer?.cancel();
+    _securityCheckTimer = null;
+    final completer = _securityCheckCompleter;
+    _securityCheckCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(null);
+    }
+    _securityCheckInFlight = null;
+  }
+
   /// Verify device Auto Time, Auto Timezone, Location enabled, Fake GPS / Mock
   /// Location, and GPS satellite UTC clock drift.
   Future<DeviceSecurityCheckResult> checkDeviceSecurityNow() async {
@@ -1194,48 +1241,123 @@ class LocationService {
       return override;
     }
 
+    final existing = _securityCheckInFlight;
+    if (existing != null) {
+      return existing;
+    }
+
+    final future = _performDeviceSecurityCheck();
+    _securityCheckInFlight = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_securityCheckInFlight, future)) {
+        _securityCheckInFlight = null;
+      }
+    }
+  }
+
+  Future<DeviceSecurityCheckResult> _performDeviceSecurityCheck() async {
     final now = DateTime.now();
-    if (!kIsWeb) {
+    final completer = Completer<Map<String, dynamic>?>();
+      _securityCheckCompleter = completer;
+      _securityCheckTimer?.cancel();
+      late final Timer timer;
+      timer = Timer(const Duration(milliseconds: 800), () {
+        if (identical(_securityCheckTimer, timer)) {
+          _securityCheckTimer = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete(null);
+        }
+      });
+      _securityCheckTimer = timer;
+
+      _integrityChannel
+          .invokeMapMethod<String, dynamic>('checkDeviceTimeAndGpsIntegrity')
+          .then((raw) {
+        if (identical(_securityCheckTimer, timer)) {
+          timer.cancel();
+          _securityCheckTimer = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete(raw);
+        }
+      }).catchError((Object _) {
+        if (identical(_securityCheckTimer, timer)) {
+          timer.cancel();
+          _securityCheckTimer = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete(null);
+        }
+      });
+
+      var wasCancelled = false;
       try {
-        final raw = await _integrityChannel
-            .invokeMapMethod<String, dynamic>('checkDeviceTimeAndGpsIntegrity')
-            .timeout(const Duration(milliseconds: 800));
-        if (raw != null) {
+        final raw = await completer.future;
+        wasCancelled = !identical(_securityCheckCompleter, completer);
+        if (raw != null && !wasCancelled) {
           final nativeDrift = raw['gpsTimeDriftSeconds'] is num
               ? (raw['gpsTimeDriftSeconds'] as num).toInt()
               : null;
+          final nativeFixMs = raw['gpsFixTimeMs'] is num
+              ? (raw['gpsFixTimeMs'] as num).toInt()
+              : 0;
+          if (nativeDrift != null && nativeFixMs > 0) {
+            _recordDriftSample(nativeDrift, nativeFixMs);
+          }
+          final nativeMock = raw['isMockLocationDetected'] == true;
+          if (nativeMock) {
+            _mockLocationObservedInStream = true;
+            _lastMockStreamSeenAt = now;
+          } else if (_mockLocationObservedInStream) {
+            final lastMockAt = _lastMockStreamSeenAt;
+            final hasRecentStreamMock = lastMockAt != null &&
+                now.difference(lastMockAt) < const Duration(seconds: 30);
+            if (!hasRecentStreamMock) {
+              _mockLocationObservedInStream = false;
+              _lastMockStreamSeenAt = null;
+            }
+          }
           final result = DeviceSecurityCheckResult(
             isSupportedPlatform: true,
             isAutoTimeEnabled: raw['isAutoTimeEnabled'] != false,
             isAutoTimeZoneEnabled: raw['isAutoTimeZoneEnabled'] != false,
             isLocationEnabled: raw['isLocationEnabled'] != false,
-            isMockLocationDetected:
-                (raw['isMockLocationDetected'] == true) ||
-                    _mockLocationObservedInStream,
-            isTimeDriftDetected:
-                (raw['isTimeDriftDetected'] == true) ||
-                    _streamTimeDriftDetected,
+            isMockLocationDetected: nativeMock || _mockLocationObservedInStream,
+            isTimeDriftDetected: _streamTimeDriftDetected,
             gpsTimeDriftSeconds: nativeDrift ?? _lastStreamDriftSeconds,
             checkedAt: now,
           );
           _emitDeviceSecurityIfUpdated(result);
           return result;
         }
-      } catch (_) {}
-    }
+      } catch (_) {
+      } finally {
+        if (identical(_securityCheckTimer, timer)) {
+          timer.cancel();
+          _securityCheckTimer = null;
+        }
+        if (identical(_securityCheckCompleter, completer)) {
+          _securityCheckCompleter = null;
+        }
+      }
 
-    final fallback = DeviceSecurityCheckResult(
-      isSupportedPlatform: false,
-      isAutoTimeEnabled: true,
-      isAutoTimeZoneEnabled: true,
-      isLocationEnabled: true,
-      isMockLocationDetected: _mockLocationObservedInStream,
-      isTimeDriftDetected: _streamTimeDriftDetected,
-      gpsTimeDriftSeconds: _lastStreamDriftSeconds,
-      checkedAt: now,
-    );
-    _emitDeviceSecurityIfUpdated(fallback);
-    return fallback;
+      final fallback = DeviceSecurityCheckResult(
+        isSupportedPlatform: false,
+        isAutoTimeEnabled: true,
+        isAutoTimeZoneEnabled: true,
+        isLocationEnabled: true,
+        isMockLocationDetected: _mockLocationObservedInStream,
+        isTimeDriftDetected: _streamTimeDriftDetected,
+        gpsTimeDriftSeconds: _lastStreamDriftSeconds,
+        checkedAt: now,
+      );
+      if (!wasCancelled) {
+        _emitDeviceSecurityIfUpdated(fallback);
+      }
+      return fallback;
   }
 
   void _emitDeviceSecurityIfUpdated(DeviceSecurityCheckResult next) {
@@ -1247,7 +1369,6 @@ class LocationService {
   }
 
   Future<bool> openSystemDateSettings() async {
-    if (kIsWeb) return false;
     try {
       final ok = await _integrityChannel
           .invokeMethod<bool>('openDateSettings')
@@ -1259,7 +1380,6 @@ class LocationService {
   }
 
   Future<bool> openSystemLocationSettings() async {
-    if (kIsWeb) return false;
     try {
       final ok = await _integrityChannel
           .invokeMethod<bool>('openLocationSettings')
@@ -1276,7 +1396,7 @@ class LocationService {
     double lng, {
     String label = '',
   }) async {
-    if (kIsWeb || !lat.isFinite || !lng.isFinite) return false;
+    if (!lat.isFinite || !lng.isFinite) return false;
     try {
       final ok = await _integrityChannel.invokeMethod<bool>(
         'openMapCoordinates',
@@ -1288,8 +1408,29 @@ class LocationService {
     }
   }
 
+  static const String privacyPolicyUrl =
+      'https://phd-ga8r.vercel.app/fulook/privacy-policy';
+
+  /// Opens an https [url] in the device's default external browser.
+  Future<bool> openExternalUrl(String url) async {
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        uri.scheme.toLowerCase() != 'https' ||
+        uri.host.trim().isEmpty) {
+      return false;
+    }
+    try {
+      final ok = await _integrityChannel
+          .invokeMethod<bool>('openExternalUrl', {'url': uri.toString()})
+          .timeout(const Duration(seconds: 2));
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> openSystemDeveloperSettings() async {
-    if (kIsWeb) return false;
     try {
       final ok = await _integrityChannel
           .invokeMethod<bool>('openDeveloperSettings')
@@ -1301,17 +1442,47 @@ class LocationService {
   }
 
   void _init() {
-    // Run offline cache load, OS last-known position, compass, and GPS stream
-    // simultaneously so coordinates and province appear immediately at startup.
+    // Run offline cache load, OS last-known position, compass, and passive
+    // GPS stream check simultaneously. Never call Geolocator.requestPermission()
+    // here so we don't race with CameraScreen's atomic permission_handler prompt
+    // on fresh install; CameraScreen triggers checkAndRequestPermission() right
+    // after its permission request completes.
     _loadOfflineCacheOnStartup();
     _loadOsLastKnownImmediate();
     _ensureCompassStarted();
-    checkAndRequestPermission();
+    unawaited(startPositionStreamIfPermitted());
+  }
+
+  /// Starts the live GPS stream only if location permission is already granted,
+  /// without showing a competing OS permission dialog.
+  Future<bool> startPositionStreamIfPermitted() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        _updateStatus(GpsStatus.disabled);
+        return false;
+      }
+      final permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.whileInUse ||
+          permission == LocationPermission.always) {
+        unawaited(_refreshLocationAccuracyStatus());
+        if (_positionSubscription == null ||
+            _gpsStatus == GpsStatus.disabled ||
+            _gpsStatus == GpsStatus.denied) {
+          _updateStatus(GpsStatus.searching);
+          _startPositionStream();
+        }
+        return true;
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        _updateStatus(GpsStatus.denied);
+      }
+    } catch (_) {}
+    return false;
   }
 
   void _loadOsLastKnownImmediate() {
-    if (kIsWeb) return;
-
     Geolocator.getLastKnownPosition().then((last) {
       if (last != null) {
         _applyLastKnownIfBetter(last);
@@ -1323,7 +1494,7 @@ class LocationService {
           .invokeMapMethod<String, dynamic>('fastLastKnownLocation')
           .timeout(const Duration(milliseconds: 500))
           .then((map) {
-        if (map == null) return;
+        if (map == null || map['isMocked'] == true) return;
         final latRaw = map['latitude'];
         final lngRaw = map['longitude'];
         if (latRaw is! num || lngRaw is! num) return;
@@ -1381,9 +1552,17 @@ class LocationService {
 
   void _applyLastKnownIfBetter(Position pos) {
     if (_hasLiveStreamPosition) return;
+    if (pos.isMocked) return;
+    final tsMs = pos.timestamp.millisecondsSinceEpoch;
+    if (tsMs <= 0) return;
+    final ageMs =
+        DateTime.now().difference(pos.timestamp).inMilliseconds.abs();
+    if (ageMs > 86400000) return;
     final current = _currentPosition;
     if (current == null ||
-        _isUsingCachedLocation ||
+        (_isUsingCachedLocation &&
+            (current.timestamp.millisecondsSinceEpoch <= 0 ||
+                !pos.timestamp.isBefore(current.timestamp))) ||
         pos.timestamp.isAfter(current.timestamp)) {
       _applyPosition(pos, isLive: false);
     }
@@ -1395,7 +1574,6 @@ class LocationService {
     VoidCallback onUnavailable,
     String label,
   ) {
-    if (kIsWeb) return null;
     try {
       return channel.receiveBroadcastStream().listen(
         onEvent,
@@ -1439,12 +1617,19 @@ class LocationService {
             return;
           }
           if (accRaw is num) {
-            switch (accRaw.toInt()) {
+            final accVal = accRaw.toInt();
+            if (accVal != 0) {
+              _compassUncalibratedStreak = 0;
+            }
+            switch (accVal) {
               case 0:
                 _compassAccuracy = CompassAccuracyLevel.uncalibrated;
-                _compassHeading = null;
-                if (!_headingController.isClosed) {
-                  _headingController.add(null);
+                _compassUncalibratedStreak++;
+                if (_compassUncalibratedStreak >= 5) {
+                  _compassHeading = null;
+                  if (!_headingController.isClosed) {
+                    _headingController.add(null);
+                  }
                 }
                 return;
               case 1:
@@ -1510,7 +1695,9 @@ class LocationService {
     final sub = _compassSubscription;
     _compassSubscription = null;
     _lastHeadingEmitMs = 0;
-    sub?.cancel();
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
   }
 
   void _ensureGnssStarted() {
@@ -1594,14 +1781,25 @@ class LocationService {
     final statusTag = event['status'] is String ? event['status'] as String : null;
     String? unavailableReason;
     if (!permissionGranted || statusTag == 'permission_denied') {
-      unavailableReason =
-          'Chưa cấp quyền Vị trí chính xác (Fine Location) để đọc vệ tinh GNSS';
+      unavailableReason = AppStrings.t(
+        'Chưa cấp quyền Vị trí chính xác (Fine Location) để đọc vệ tinh GNSS',
+        'Fine Location permission is required to read GNSS satellites',
+      );
     } else if (!gpsProviderEnabled || statusTag == 'provider_disabled') {
-      unavailableReason = 'GPS phần cứng đang tắt — vui lòng bật Vị trí (GPS)';
+      unavailableReason = AppStrings.t(
+        'GPS phần cứng đang tắt — vui lòng bật Vị trí (GPS)',
+        'Hardware GPS is off — please turn on Location (GPS)',
+      );
     } else if (totalCount == 0) {
       unavailableReason = isProviderActive
-          ? 'Đang dò tín hiệu vệ tinh GNSS (hiệu quả nhất khi ở ngoài trời thoáng)...'
-          : 'Đang khởi động bộ thu vệ tinh GNSS...';
+          ? AppStrings.t(
+              'Đang dò tín hiệu vệ tinh GNSS (hiệu quả nhất khi ở ngoài trời thoáng)...',
+              'Searching for GNSS satellites (works best outdoors)...',
+            )
+          : AppStrings.t(
+              'Đang khởi động bộ thu vệ tinh GNSS...',
+              'Starting GNSS satellite receiver...',
+            );
     }
 
     _currentGnss = GnssSnapshot(
@@ -1640,7 +1838,9 @@ class LocationService {
     }
     final sub = _gnssSubscription;
     _gnssSubscription = null;
-    sub?.cancel();
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
   }
 
   /// Force-restart native GNSS + GPS_PROVIDER updates and fetch a fresh GPS fix.
@@ -1708,7 +1908,9 @@ class LocationService {
     _levelSubscription = null;
     _hasLevelReading = false;
     _lastLevelEmitMs = 0;
-    sub?.cancel();
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
   }
 
   static double? _validFiniteInRange(dynamic raw, double minVal, double maxVal) {
@@ -1768,16 +1970,25 @@ class LocationService {
       resolvedPressure = null;
       pressureSource = EnvironmentSource.none;
       if (hasHardwareBarometer) {
-        pressureReason = 'Đang chờ tín hiệu từ cảm biến áp kế...';
+        pressureReason = AppStrings.t(
+          'Đang chờ tín hiệu từ cảm biến áp kế...',
+          'Waiting for barometer sensor reading...',
+        );
       } else if (!hasGpsFix) {
-        pressureReason =
-            'Máy không có cảm biến áp kế — cần GPS để lấy áp suất thời tiết';
+        pressureReason = AppStrings.t(
+          'Máy không có cảm biến áp kế — cần GPS để lấy áp suất thời tiết',
+          'No barometer sensor — GPS is needed for weather pressure',
+        );
       } else if (weatherFetchFailed) {
-        pressureReason =
-            'Máy không có cảm biến áp kế và không có mạng để lấy dữ liệu thời tiết';
+        pressureReason = AppStrings.t(
+          'Máy không có cảm biến áp kế và không có mạng để lấy dữ liệu thời tiết',
+          'No barometer sensor and offline — cannot fetch weather pressure',
+        );
       } else {
-        pressureReason =
-            'Máy không có cảm biến áp kế — đang tra dữ liệu thời tiết...';
+        pressureReason = AppStrings.t(
+          'Máy không có cảm biến áp kế — đang tra dữ liệu thời tiết...',
+          'No barometer sensor — fetching weather pressure...',
+        );
       }
     }
 
@@ -1797,16 +2008,25 @@ class LocationService {
       resolvedTemp = null;
       tempSource = EnvironmentSource.none;
       if (hasHardwareAmbientTemp) {
-        tempReason = 'Đang chờ tín hiệu từ cảm biến nhiệt độ môi trường...';
+        tempReason = AppStrings.t(
+          'Đang chờ tín hiệu từ cảm biến nhiệt độ môi trường...',
+          'Waiting for ambient temperature sensor reading...',
+        );
       } else if (!hasGpsFix) {
-        tempReason =
-            'Máy không có cảm biến nhiệt độ môi trường — cần GPS để lấy nhiệt độ thời tiết';
+        tempReason = AppStrings.t(
+          'Máy không có cảm biến nhiệt độ môi trường — cần GPS để lấy nhiệt độ thời tiết',
+          'No ambient temp sensor — GPS is needed for weather temperature',
+        );
       } else if (weatherFetchFailed) {
-        tempReason =
-            'Máy không có cảm biến nhiệt độ môi trường và không có mạng để lấy dữ liệu thời tiết';
+        tempReason = AppStrings.t(
+          'Máy không có cảm biến nhiệt độ môi trường và không có mạng để lấy dữ liệu thời tiết',
+          'No ambient temp sensor and offline — cannot fetch weather temperature',
+        );
       } else {
-        tempReason =
-            'Máy không có cảm biến nhiệt độ môi trường — đang tra dữ liệu thời tiết...';
+        tempReason = AppStrings.t(
+          'Máy không có cảm biến nhiệt độ môi trường — đang tra dữ liệu thời tiết...',
+          'No ambient temp sensor — fetching weather temperature...',
+        );
       }
     }
 
@@ -1926,17 +2146,84 @@ class LocationService {
     }
   }
 
+  void _cancelNativeEnvFetch() {
+    _nativeEnvFetchTimer?.cancel();
+    _nativeEnvFetchTimer = null;
+    final completer = _nativeEnvFetchCompleter;
+    _nativeEnvFetchCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(null);
+    }
+    _nativeEnvFetchInFlight = null;
+  }
+
   Future<void> _fetchNativeEnvironmentNow() async {
-    if (kIsWeb) return;
+    final existing = _nativeEnvFetchInFlight;
+    if (existing != null) {
+      return existing;
+    }
+    final future = _performNativeEnvironmentFetch();
+    _nativeEnvFetchInFlight = future;
     try {
-      final map = await _envCtrlChannel
-          .invokeMapMethod<String, dynamic>('getEnvironmentNow')
-          .timeout(const Duration(milliseconds: 500));
-      if (map != null) {
+      await future;
+    } finally {
+      if (identical(_nativeEnvFetchInFlight, future)) {
+        _nativeEnvFetchInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _performNativeEnvironmentFetch() async {
+    final completer = Completer<Map<String, dynamic>?>();
+    _nativeEnvFetchCompleter = completer;
+    _nativeEnvFetchTimer?.cancel();
+    late final Timer timer;
+    timer = Timer(const Duration(milliseconds: 500), () {
+      if (identical(_nativeEnvFetchTimer, timer)) {
+        _nativeEnvFetchTimer = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    });
+    _nativeEnvFetchTimer = timer;
+
+    _envCtrlChannel
+        .invokeMapMethod<String, dynamic>('getEnvironmentNow')
+        .then((map) {
+      if (identical(_nativeEnvFetchTimer, timer)) {
+        timer.cancel();
+        _nativeEnvFetchTimer = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(map);
+      }
+    }).catchError((Object _) {
+      // Platform channel unavailable (e.g. unit tests or non-Android).
+      if (identical(_nativeEnvFetchTimer, timer)) {
+        timer.cancel();
+        _nativeEnvFetchTimer = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    });
+
+    try {
+      final map = await completer.future;
+      if (map != null && identical(_nativeEnvFetchCompleter, completer)) {
         _ingestNativeEnvMap(map);
       }
     } catch (_) {
       // Platform channel unavailable (e.g. unit tests or non-Android).
+    } finally {
+      if (identical(_nativeEnvFetchTimer, timer)) {
+        timer.cancel();
+        _nativeEnvFetchTimer = null;
+      }
+      if (identical(_nativeEnvFetchCompleter, completer)) {
+        _nativeEnvFetchCompleter = null;
+      }
     }
   }
 
@@ -1948,7 +2235,6 @@ class LocationService {
     if (override != null) {
       return await override(lat, lng);
     }
-    if (kIsWeb) return null;
     final client = HttpClient()..connectionTimeout = _weatherRequestTimeout;
     try {
       final uri = Uri.https('api.open-meteo.com', '/v1/forecast', {
@@ -1977,6 +2263,52 @@ class LocationService {
     }
   }
 
+  bool? _cachedOnlineStatus;
+  DateTime? _cachedOnlineCheckedAt;
+  Future<bool>? _onlineCheckInFlight;
+
+  Future<bool> _isDeviceOnline({bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _cachedOnlineStatus != null &&
+        _cachedOnlineCheckedAt != null &&
+        now.difference(_cachedOnlineCheckedAt!).abs() <
+            _onlineStatusCacheTtl) {
+      return _cachedOnlineStatus!;
+    }
+    final inFlight = _onlineCheckInFlight;
+    if (inFlight != null) {
+      return await inFlight;
+    }
+    final future = _queryNativeOnlineStatus();
+    _onlineCheckInFlight = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_onlineCheckInFlight, future)) {
+        _onlineCheckInFlight = null;
+      }
+    }
+  }
+
+  Future<bool> _queryNativeOnlineStatus() async {
+    try {
+      final online = await _networkChannel
+          .invokeMethod<bool>('isOnline')
+          .timeout(const Duration(milliseconds: 300));
+      final result = online == true;
+      _cachedOnlineStatus = result;
+      _cachedOnlineCheckedAt = DateTime.now();
+      return result;
+    } on MissingPluginException {
+      return true;
+    } catch (_) {
+      _cachedOnlineStatus = false;
+      _cachedOnlineCheckedAt = DateTime.now();
+      return false;
+    }
+  }
+
   Future<void> _maybeFetchWeatherForPosition(
     Position pos, {
     bool force = false,
@@ -1997,6 +2329,13 @@ class LocationService {
     if (!force && _hasValidWeatherCache(pos.latitude, pos.longitude, now: now)) {
       return;
     }
+
+    if (!await _isDeviceOnline()) {
+      _lastWeatherFailed = true;
+      _recomputeAndEmitEnvironment();
+      return;
+    }
+
     if (!force &&
         _lastWeatherFailureTime != null &&
         now.difference(_lastWeatherFailureTime!) < _weatherFailureCooldown) {
@@ -2034,6 +2373,7 @@ class LocationService {
       _lastWeatherFailed = false;
       unawaited(_saveWeatherCacheToPrefs());
       _recomputeAndEmitEnvironment(now: fetchedAt);
+      unawaited(_syncDailyReminderPlaceAndRefresh(forceRefresh: true));
     } else {
       _lastWeatherFailureTime = DateTime.now();
       _lastWeatherFailed = true;
@@ -2065,7 +2405,21 @@ class LocationService {
     } catch (_) {}
   }
 
-  void _ensureEnvStarted() {
+  void _onEnvStreamCancel() {
+    _envMonitoringActive = false;
+    _cancelNativeEnvFetch();
+    final sub = _envSubscription;
+    _envSubscription = null;
+    sub?.cancel();
+  }
+
+  void _ensureEnvStarted({bool force = false, bool triggerRefresh = true}) {
+    final shouldMonitor =
+        force || SettingsController.instance.settings.showSensorData;
+    if (!shouldMonitor) {
+      _recomputeAndEmitEnvironment();
+      return;
+    }
     _envMonitoringActive = true;
     if (_envSubscription == null && !_envUnavailable) {
       _envSubscription = _listenEventChannel(
@@ -2083,6 +2437,7 @@ class LocationService {
       );
     }
     _recomputeAndEmitEnvironment();
+    if (!triggerRefresh) return;
     unawaited(_fetchNativeEnvironmentNow());
     final pos = _currentPosition;
     if (pos != null) {
@@ -2092,8 +2447,11 @@ class LocationService {
 
   void startEnvironmentMonitoring({bool force = false}) {
     if (force) _envUnavailable = false;
+    if (!force && !SettingsController.instance.settings.showSensorData) {
+      return;
+    }
     _envMonitoringActive = true;
-    _ensureEnvStarted();
+    _ensureEnvStarted(force: force, triggerRefresh: false);
     unawaited(refreshEnvironmentNow(forceWeather: force));
   }
 
@@ -2104,9 +2462,10 @@ class LocationService {
   }) async {
     _envMonitoringActive = true;
     if (_envSubscription == null && !_envUnavailable) {
-      _ensureEnvStarted();
+      _ensureEnvStarted(force: true, triggerRefresh: false);
     }
     await _fetchNativeEnvironmentNow();
+    if (!_envMonitoringActive) return _currentEnvironment;
     _recomputeAndEmitEnvironment();
     final pos = _currentPosition;
     if (pos != null) {
@@ -2117,9 +2476,12 @@ class LocationService {
 
   void stopEnvironmentMonitoring() {
     _envMonitoringActive = false;
+    _cancelNativeEnvFetch();
     final sub = _envSubscription;
     _envSubscription = null;
-    sub?.cancel();
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
   }
 
   @visibleForTesting
@@ -2154,6 +2516,8 @@ class LocationService {
   void debugResetEnvironmentForTest() {
     _envMonitoringActive = false;
     _envUnavailable = false;
+    _cancelNativeEnvFetch();
+    cancelDeviceSecurityCheck();
     _envSubscription?.cancel();
     _envSubscription = null;
     _nativeHardwarePressureHpa = null;
@@ -2184,14 +2548,36 @@ class LocationService {
     _gnssSubscription = null;
     _currentGnss = const GnssSnapshot();
     _mockLocationObservedInStream = false;
+    _lastMockStreamSeenAt = null;
     _streamTimeDriftDetected = false;
     _lastStreamDriftSeconds = null;
+    _driftBadStreak = 0;
+    _lastDriftFixMs = 0;
     debugSecurityCheckOverride = null;
     _currentDeviceSecurity = DeviceSecurityCheckResult(
       checkedAt: DateTime.fromMillisecondsSinceEpoch(0),
     );
     _currentEnvironment = const EnvironmentData();
     _currentPosition = null;
+    _hasLiveStreamPosition = false;
+    _lastLiveAcceptedAt = null;
+    _pendingJumpCandidate = null;
+    _pendingJumpCandidateAt = null;
+    _isApproximateLocation = false;
+    approximateLocationNotifier.value = false;
+    _lastOnlineGeocodeLat = null;
+    _lastOnlineGeocodeLng = null;
+    _lastOnlineGeocodeAccuracy = null;
+    _lastAddressSource = null;
+    _nativeGeocodeConsecutiveFailures = 0;
+    _cachedOnlineStatus = null;
+    _cachedOnlineCheckedAt = null;
+    _onlineCheckInFlight = null;
+    _lastNominatimFailureTime = null;
+    _lastOnlineGeocodeLat = null;
+    _lastOnlineGeocodeLng = null;
+    _lastOnlineGeocodeAccuracy = null;
+    _isOnlineGeocoding = false;
   }
 
   @visibleForTesting
@@ -2293,14 +2679,18 @@ class LocationService {
       if (_addressLruEpoch == lruStartEpoch) {
         final lruRaw = prefs.getString(_keyCachedAddrLru);
         if (lruRaw != null && lruRaw.isNotEmpty) {
-          final decoded = jsonDecode(lruRaw);
-          if (decoded is List) {
-            _addressLru.clear();
-            for (final item in decoded) {
-              final entry = _CachedAddressEntry.fromDynamic(item);
-              if (entry != null) _addressLru.add(entry);
-              if (_addressLru.length >= _maxAddressLruEntries) break;
+          try {
+            final decoded = jsonDecode(lruRaw);
+            if (decoded is List) {
+              _addressLru.clear();
+              for (final item in decoded) {
+                final entry = _CachedAddressEntry.fromDynamic(item);
+                if (entry != null) _addressLru.add(entry);
+                if (_addressLru.length >= _maxAddressLruEntries) break;
+              }
             }
+          } catch (_) {
+            unawaited(prefs.remove(_keyCachedAddrLru));
           }
         } else {
           // Migrate legacy single cached address if present
@@ -2422,8 +2812,11 @@ class LocationService {
       if (nearest.road != null && nearest.road!.isNotEmpty) {
         final nearPrefix = (nearest.houseNumber != null &&
                 nearest.houseNumber!.isNotEmpty)
-            ? 'Gần ${nearest.houseNumber} ${nearest.road}'
-            : 'Gần ${nearest.road}';
+            ? AppStrings.t(
+                'Gần ${nearest.houseNumber} ${nearest.road}',
+                'Near ${nearest.houseNumber} ${nearest.road}',
+              )
+            : AppStrings.t('Gần ${nearest.road}', 'Near ${nearest.road}');
         final formatted = _joinUniqueAddressParts([
           nearPrefix,
           nearest.ward,
@@ -2440,7 +2833,7 @@ class LocationService {
         ]);
         if (adminOnly != null) return adminOnly;
       }
-      return 'Gần ${nearest.address}';
+      return AppStrings.t('Gần ${nearest.address}', 'Near ${nearest.address}');
     }
 
     if (bestMeters <= 400.0) {
@@ -2479,6 +2872,50 @@ class LocationService {
     if (!_addressController.isClosed) {
       _addressController.add(addr);
     }
+    if (addr != null && addr.trim().isNotEmpty) {
+      unawaited(_syncDailyReminderPlaceAndRefresh(address: addr));
+    }
+  }
+
+  static String? _shortPlaceName(String? rawAddress) {
+    final trimmed = rawAddress?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final parts = trimmed
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return null;
+    if (parts.length <= 2) return parts.join(', ');
+    return '${parts[parts.length - 2]}, ${parts.last}';
+  }
+
+  Future<void> _syncDailyReminderPlaceAndRefresh({
+    String? address,
+    bool forceRefresh = false,
+  }) async {
+    try {
+      final place = _shortPlaceName(address ?? _currentAddress);
+      bool placeChanged = false;
+      if (place != null &&
+          place.isNotEmpty &&
+          place != _lastSavedForecastPlace) {
+        _lastSavedForecastPlace = place;
+        placeChanged = true;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(WeatherForecastService.keyForecastPlace, place);
+      }
+
+      final now = DateTime.now();
+      final last = _lastDailyReminderRefreshAt;
+      if (forceRefresh ||
+          placeChanged ||
+          last == null ||
+          now.difference(last) >= _dailyReminderRefreshThrottle) {
+        _lastDailyReminderRefreshAt = now;
+        await DailyReminderService.instance.refreshAndReschedule();
+      }
+    } catch (_) {}
   }
 
   void _loadSavedPlacesFromPrefs(SharedPreferences prefs) {
@@ -2820,7 +3257,10 @@ class LocationService {
     final result = (
       meters: meters,
       bearingDeg: bearingDeg,
-      formatted: 'Cách mốc: $distStr · $degInt° $dir',
+      formatted: AppStrings.t(
+        'Cách mốc: $distStr · $degInt° $dir',
+        'From anchor: $distStr · $degInt° $dir',
+      ),
     );
     _cachedAnchorDistALat = aLat;
     _cachedAnchorDistALng = aLng;
@@ -2861,28 +3301,32 @@ class LocationService {
             35.0;
     if (!stale) return true;
 
+    // Never clobber an already-resolved online street address within 150m
+    // with a coarser offline "Gần ..." / district fallback while GPS jitters.
+    if (!force &&
+        _currentAddress != null &&
+        _currentAddress!.trim().isNotEmpty &&
+        _lastOnlineGeocodeLat != null &&
+        _lastOnlineGeocodeLng != null &&
+        Geolocator.distanceBetween(
+              lat,
+              lng,
+              _lastOnlineGeocodeLat!,
+              _lastOnlineGeocodeLng!,
+            ) <
+            150.0) {
+      return true;
+    }
+
     final tiered = _findTieredCachedAddress(lat, lng);
     if (tiered != null) {
       _setAddressAndNotify(tiered, lat, lng);
       return true;
     }
 
-    final district = lookupOfflineVietnamDistrict(lat, lng);
-    if (district != null) {
-      _setAddressAndNotify(district, lat, lng);
-      return true;
-    }
-
-    final province = lookupOfflineVietnamProvince(lat, lng);
-    if (province != null) {
-      _setAddressAndNotify(province, lat, lng);
-      return true;
-    }
-
-    if (lat.isFinite && lng.isFinite && (lat != 0.0 || lng != 0.0)) {
-      final offlinePlace =
-          lookupOfflineGlobalPlace(lat, lng) ?? lookupOfflineRegionName(lat, lng);
-      _setAddressAndNotify(offlinePlace, lat, lng);
+    final offlineLabel = lookupOfflineAddressLabel(lat, lng);
+    if (offlineLabel != null && offlineLabel.trim().isNotEmpty) {
+      _setAddressAndNotify(offlineLabel.trim(), lat, lng);
       return true;
     }
 
@@ -2904,6 +3348,23 @@ class LocationService {
     return future;
   }
 
+  Future<LocationPermission> _requestPermissionSingleFlight() {
+    final inFlight = _permissionRequestInFlight;
+    if (inFlight != null) return inFlight;
+    final future = () async {
+      final current = await Geolocator.checkPermission();
+      if (current != LocationPermission.denied) return current;
+      return Geolocator.requestPermission();
+    }();
+    _permissionRequestInFlight = future;
+    future.whenComplete(() {
+      if (identical(_permissionRequestInFlight, future)) {
+        _permissionRequestInFlight = null;
+      }
+    });
+    return future;
+  }
+
   Future<bool> _checkAndRequestPermissionImpl() async {
     try {
       _ensureCompassStarted();
@@ -2917,7 +3378,7 @@ class LocationService {
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         _updateStatus(GpsStatus.searching);
-        permission = await Geolocator.requestPermission();
+        permission = await _requestPermissionSingleFlight();
         if (permission == LocationPermission.denied) {
           _updateStatus(GpsStatus.denied);
           return false;
@@ -2928,6 +3389,8 @@ class LocationService {
         _updateStatus(GpsStatus.denied);
         return false;
       }
+
+      unawaited(_refreshLocationAccuracyStatus());
 
       if (_positionSubscription == null) {
         _startPositionStream();
@@ -2947,58 +3410,78 @@ class LocationService {
     }
   }
 
-  void _applyPosition(
-    Position position, {
+  /// Records one clock-drift sample. Returns true when the detected flag
+  /// changed. Ignores repeated samples of the same fix and stale fixes.
+  bool _recordDriftSample(int driftSec, int fixTimeMs) {
+    if (fixTimeMs == _lastDriftFixMs) return false;
+    _lastDriftFixMs = fixTimeMs;
+    _lastStreamDriftSeconds = driftSec;
+    final before = _streamTimeDriftDetected;
+    if (driftSec.abs() > 900) {
+      _driftBadStreak++;
+      if (_driftBadStreak >= 3) _streamTimeDriftDetected = true;
+    } else {
+      _driftBadStreak = 0;
+      _streamTimeDriftDetected = false;
+    }
+    return before != _streamTimeDriftDetected;
+  }
+
+  void _publishSecurityFlags() {
+    final base = _currentDeviceSecurity;
+    _emitDeviceSecurityIfUpdated(
+      DeviceSecurityCheckResult(
+        isSupportedPlatform: base.isSupportedPlatform,
+        isAutoTimeEnabled: base.isAutoTimeEnabled,
+        isAutoTimeZoneEnabled: base.isAutoTimeZoneEnabled,
+        isLocationEnabled: base.isLocationEnabled,
+        isMockLocationDetected: _mockLocationObservedInStream,
+        isTimeDriftDetected: _streamTimeDriftDetected,
+        gpsTimeDriftSeconds: _lastStreamDriftSeconds,
+        checkedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  void _applyPosition(    Position position, {
     required bool isLive,
     bool resolveOnlineAddress = true,
     bool checkClockDrift = false,
   }) {
     if (position.isMocked) {
+      if (!isLive) return;
       _mockLocationObservedInStream = true;
-      final base = _currentDeviceSecurity;
-      _emitDeviceSecurityIfUpdated(
-        DeviceSecurityCheckResult(
-          isSupportedPlatform: base.isSupportedPlatform,
-          isAutoTimeEnabled: base.isAutoTimeEnabled,
-          isAutoTimeZoneEnabled: base.isAutoTimeZoneEnabled,
-          isLocationEnabled: base.isLocationEnabled,
-          isMockLocationDetected: true,
-          isTimeDriftDetected: base.isTimeDriftDetected,
-          gpsTimeDriftSeconds: base.gpsTimeDriftSeconds,
-          checkedAt: DateTime.now(),
-        ),
-      );
+      _lastMockStreamSeenAt = DateTime.now();
+      _publishSecurityFlags();
       unawaited(checkDeviceSecurityNow());
       return;
     }
+    if (isLive && _mockLocationObservedInStream) {
+      // Clear mock latch immediately upon 1 clean live non-mocked fix.
+      _mockLocationObservedInStream = false;
+      _lastMockStreamSeenAt = null;
+      _publishSecurityFlags();
+      unawaited(checkDeviceSecurityNow());
+    }
 
+    // Conservative clock drift: only fresh (<15s) or future-dated (>15m backward
+    // clock) high-accuracy (<=25m) live fixes; 900s threshold; needs 3 distinct samples.
     if (checkClockDrift &&
         isLive &&
         position.accuracy.isFinite &&
         position.accuracy > 0 &&
-        position.accuracy <= 100 &&
+        position.accuracy <= 25 &&
         position.timestamp.millisecondsSinceEpoch > 0) {
-      final driftSec =
-          DateTime.now().difference(position.timestamp).inSeconds;
-      _lastStreamDriftSeconds = driftSec;
-      if (driftSec.abs() > 120) {
-        _streamTimeDriftDetected = true;
-        final base = _currentDeviceSecurity;
-        _emitDeviceSecurityIfUpdated(
-          DeviceSecurityCheckResult(
-            isSupportedPlatform: base.isSupportedPlatform,
-            isAutoTimeEnabled: base.isAutoTimeEnabled,
-            isAutoTimeZoneEnabled: base.isAutoTimeZoneEnabled,
-            isLocationEnabled: base.isLocationEnabled,
-            isMockLocationDetected: base.isMockLocationDetected,
-            isTimeDriftDetected: true,
-            gpsTimeDriftSeconds: driftSec,
-            checkedAt: DateTime.now(),
-          ),
-        );
-        unawaited(checkDeviceSecurityNow());
-      } else {
-        _streamTimeDriftDetected = false;
+      final fixAgeMs =
+          DateTime.now().difference(position.timestamp).inMilliseconds;
+      if ((fixAgeMs >= 0 && fixAgeMs <= 15000) || fixAgeMs < -900000) {
+        final driftSec = (fixAgeMs / 1000).round();
+        final changed = _recordDriftSample(
+            driftSec, position.timestamp.millisecondsSinceEpoch);
+        if (changed) {
+          _publishSecurityFlags();
+          unawaited(checkDeviceSecurityNow());
+        }
       }
     }
 
@@ -3012,10 +3495,110 @@ class LocationService {
     }
     if (position.latitude == 0.0 && position.longitude == 0.0) return;
 
+    // 1. Never allow a non-live / stale last-known fix to overwrite a live GPS stream fix.
+    if (!isLive && _hasLiveStreamPosition) {
+      return;
+    }
+
+    final current = _currentPosition;
+    final now = DateTime.now();
+    if (current != null && _hasLiveStreamPosition && isLive) {
+      final prevTsMs = current.timestamp.millisecondsSinceEpoch;
+      final nextTsMs = position.timestamp.millisecondsSinceEpoch;
+
+      // 2. Reject out-of-order stale timestamps older than current fix by > 2s.
+      if (prevTsMs > 0 && nextTsMs > 0 && nextTsMs < prevTsMs - 2000) {
+        return;
+      }
+
+      final prevAcc = (current.accuracy.isFinite && current.accuracy > 0)
+          ? current.accuracy
+          : 999.0;
+      final incomingAcc = (position.accuracy.isFinite && position.accuracy > 0)
+          ? position.accuracy
+          : 999.0;
+      final distM = Geolocator.distanceBetween(
+        current.latitude,
+        current.longitude,
+        position.latitude,
+        position.longitude,
+      );
+      final prevLiveAgeSec = _lastLiveAcceptedAt != null
+          ? now.difference(_lastLiveAcceptedAt!).inSeconds
+          : 0;
+
+      // 3. Reject severe accuracy degradation (e.g. cell-tower / Wi-Fi bounce
+      // replacing a recent locked GPS fix).
+      if (prevLiveAgeSec <= 60 && prevAcc <= 50.0) {
+        if (incomingAcc > 100.0) {
+          return;
+        }
+        if (prevLiveAgeSec <= 30 &&
+            incomingAcc > math.max(prevAcc * 2.5, 45.0) &&
+            distM > math.max(prevAcc, 20.0)) {
+          return;
+        }
+      } else if (prevLiveAgeSec <= 300 && prevAcc <= 100.0 && incomingAcc > 500.0) {
+        return;
+      }
+
+      // 4. Impossible-speed / teleport glitch filter with 2-hit confirmation.
+      if (prevTsMs > 0 && nextTsMs > prevTsMs) {
+        final dtSec = (nextTsMs - prevTsMs) / 1000.0;
+        if (dtSec >= 0.3 &&
+            dtSec <= 25.0 &&
+            distM > math.max(80.0, incomingAcc + prevAcc)) {
+          final impliedSpeedMps = distM / dtSec;
+          if (impliedSpeedMps > 65.0 && incomingAcc > prevAcc * 0.7) {
+            final pending = _pendingJumpCandidate;
+            final pendingAt = _pendingJumpCandidateAt;
+            final confirmed = pending != null &&
+                pendingAt != null &&
+                now.difference(pendingAt).inSeconds <= 15 &&
+                Geolocator.distanceBetween(
+                      pending.latitude,
+                      pending.longitude,
+                      position.latitude,
+                      position.longitude,
+                    ) <=
+                    math.max(60.0, incomingAcc);
+            if (!confirmed) {
+              _pendingJumpCandidate = position;
+              _pendingJumpCandidateAt = now;
+              return;
+            }
+            _pendingJumpCandidate = null;
+            _pendingJumpCandidateAt = null;
+          }
+        }
+      }
+
+      // 5. Stationary GPS micro-drift deadband: hold coordinates steady when
+      // jittering within a few meters at near-zero speed unless accuracy sharpened
+      // (still allow exact-same-coordinate accuracy/altitude updates when distM == 0).
+      final bool isStationarySpeed =
+          !position.speed.isFinite || position.speed < 1.0;
+      if (prevLiveAgeSec <= 60 &&
+          prevAcc <= 30.0 &&
+          isStationarySpeed &&
+          distM > 0.05 &&
+          distM < math.max(4.0, incomingAcc * 0.35) &&
+          incomingAcc >= prevAcc * 0.85) {
+        _lastLiveAcceptedAt = now;
+        return;
+      }
+
+      if (distM >= 15.0) {
+        _pendingJumpCandidate = null;
+        _pendingJumpCandidateAt = null;
+      }
+    }
+
     _currentPosition = position;
 
     if (isLive) {
       _hasLiveStreamPosition = true;
+      _lastLiveAcceptedAt = now;
       _isUsingCachedLocation = false;
       _updateStatus(
         (position.accuracy > 0 && position.accuracy <= 100)
@@ -3023,11 +3606,17 @@ class LocationService {
             : GpsStatus.searching,
       );
       _saveCachedPositionThrottled(position);
+      unawaited(
+        MapTileCacheService.instance.prefetchAreaTiles(
+          lat: position.latitude,
+          lng: position.longitude,
+        ),
+      );
     } else {
-      final ageSeconds =
-          DateTime.now().difference(position.timestamp).inSeconds.abs();
+      final ageMs =
+          DateTime.now().difference(position.timestamp).inMilliseconds.abs();
       final isFreshLastKnown =
-          ageSeconds <= 60 && position.accuracy > 0 && position.accuracy <= 100;
+          ageMs <= 60000 && position.accuracy > 0 && position.accuracy <= 100;
       _isUsingCachedLocation = !isFreshLastKnown;
       _updateStatus(isFreshLastKnown ? GpsStatus.locked : GpsStatus.searching);
     }
@@ -3038,16 +3627,19 @@ class LocationService {
 
     // Populate local offline street/province synchronously before async geocoding
     _applyInstantOfflineAddress(position.latitude, position.longitude);
-    if (resolveOnlineAddress) {
-      resolveAddress(position.latitude, position.longitude);
+    if (resolveOnlineAddress && (isLive || position.accuracy <= 45.0)) {
+      resolveAddress(
+        position.latitude,
+        position.longitude,
+        accuracy: position.accuracy,
+      );
     }
 
     _recomputeAndEmitEnvironment();
     if (_envMonitoringActive) {
       unawaited(_maybeFetchWeatherForPosition(position));
     }
-    if (!kIsWeb &&
-        Platform.isAndroid &&
+    if (Platform.isAndroid &&
         position.altitudeAccuracy.isFinite &&
         position.altitudeAccuracy > 0 &&
         position.altitudeAccuracy <= maxTrustedAltitudeAccuracyM) {
@@ -3056,7 +3648,7 @@ class LocationService {
   }
 
   Future<void> _resolveNativeMslAltitude(Position position) async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!Platform.isAndroid) return;
     if (!position.latitude.isFinite ||
         !position.longitude.isFinite ||
         !position.altitude.isFinite) {
@@ -3093,13 +3685,43 @@ class LocationService {
     } catch (_) {}
   }
 
+  Future<void> _refreshLocationAccuracyStatus() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      final status = await Geolocator.getLocationAccuracy()
+          .timeout(const Duration(seconds: 2));
+      final isApprox = status == LocationAccuracyStatus.reduced;
+      if (_isApproximateLocation != isApprox) {
+        _isApproximateLocation = isApprox;
+        approximateLocationNotifier.value = isApprox;
+      }
+    } catch (_) {}
+  }
+
+  LocationSettings _buildPlatformLocationSettings({int distanceFilter = 3}) {
+    if (Platform.isAndroid) {
+      return AndroidSettings(
+        accuracy: LocationAccuracy.best,
+        distanceFilter: distanceFilter,
+        intervalDuration: const Duration(seconds: 2),
+      );
+    }
+    if (Platform.isIOS) {
+      return AppleSettings(
+        accuracy: LocationAccuracy.best,
+        distanceFilter: distanceFilter,
+      );
+    }
+    return LocationSettings(
+      accuracy: LocationAccuracy.high,
+      distanceFilter: distanceFilter,
+    );
+  }
+
   void _startPositionStream() {
     _positionSubscription?.cancel();
 
-    const locationSettings = LocationSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: 1,
-    );
+    final locationSettings = _buildPlatformLocationSettings(distanceFilter: 3);
 
     try {
       _positionSubscription = Geolocator.getPositionStream(
@@ -3116,6 +3738,8 @@ class LocationService {
             _updateStatus(GpsStatus.disabled);
           } else if (error is PermissionDeniedException) {
             _updateStatus(GpsStatus.denied);
+          } else {
+            _loadOsLastKnownImmediate();
           }
         },
         onDone: () {
@@ -3128,6 +3752,7 @@ class LocationService {
 
     _loadOsLastKnownImmediate();
     getCurrentPosition();
+    _startPeriodicAddressRefresh();
   }
 
   Future<void> _saveCachedPositionThrottled(Position pos) async {
@@ -3371,14 +3996,317 @@ class LocationService {
   /// Offline address resolution (saved places -> 500-entry tiered LRU cache
   /// -> 120+ Vietnam urban districts -> 63 provinces -> global places/region).
   /// Runs 100% locally with zero network requests.
+  Timer? _addressRefreshTimer;
+
+  Future<void> _refreshPermissionStatusForTimer() async {
+    final permitted = await startPositionStreamIfPermitted();
+    if (!permitted && _gpsStatus != GpsStatus.disabled) {
+      try {
+        final permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.deniedForever) {
+          _updateStatus(GpsStatus.denied);
+          _addressRefreshTimer?.cancel();
+          _addressRefreshTimer = null;
+        } else if (permission == LocationPermission.denied) {
+          _updateStatus(GpsStatus.denied);
+        }
+      } catch (_) {}
+    }
+  }
+
+  void _startPeriodicAddressRefresh() {
+    _addressRefreshTimer?.cancel();
+    _addressRefreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (_positionSubscription == null) {
+        unawaited(_refreshPermissionStatusForTimer());
+        return;
+      }
+      final pos = _currentPosition;
+      if (pos == null || !pos.latitude.isFinite || !pos.longitude.isFinite) {
+        unawaited(getCurrentPosition(timeout: const Duration(seconds: 3)));
+        return;
+      }
+      unawaited(
+        resolveAddress(
+          pos.latitude,
+          pos.longitude,
+          accuracy: pos.accuracy,
+          force: false,
+        ),
+      );
+    });
+  }
+
+  double? _lastOnlineGeocodeLat;
+  double? _lastOnlineGeocodeLng;
+  double? _lastOnlineGeocodeAccuracy;
+  String? _lastAddressSource;
+  int _nativeGeocodeConsecutiveFailures = 0;
+  bool _isOnlineGeocoding = false;
+  double? _queuedGeocodeLat;
+  double? _queuedGeocodeLng;
+  double? _queuedGeocodeAccuracy;
+  DateTime? _lastNominatimFailureTime;
+
   Future<String?> resolveAddress(
     double latitude,
     double longitude, {
+    double? accuracy,
     bool force = false,
   }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
     _applyInstantOfflineAddress(latitude, longitude, force: force);
+
+    final double? movedSinceOnlineM =
+        (_lastOnlineGeocodeLat != null && _lastOnlineGeocodeLng != null)
+            ? Geolocator.distanceBetween(
+                _lastOnlineGeocodeLat!,
+                _lastOnlineGeocodeLng!,
+                latitude,
+                longitude,
+              )
+            : null;
+
+    final bool accuracySignificantlyImproved = accuracy != null &&
+        accuracy.isFinite &&
+        accuracy > 0 &&
+        accuracy <= 20.0 &&
+        (_lastOnlineGeocodeAccuracy == null ||
+            _lastOnlineGeocodeAccuracy! > 40.0) &&
+        (movedSinceOnlineM == null || movedSinceOnlineM >= 8.0);
+
+    // Keep stationary house number steady within 25m GPS jitter, refreshing
+    // immediately whenever user moves >= 25m or accuracy sharpens significantly.
+    if (!force &&
+        !accuracySignificantlyImproved &&
+        _currentAddress != null &&
+        _currentAddress!.trim().isNotEmpty &&
+        movedSinceOnlineM != null &&
+        movedSinceOnlineM < 25.0) {
+      return _currentAddress;
+    }
+    if (_isOnlineGeocoding) {
+      _queuedGeocodeLat = latitude;
+      _queuedGeocodeLng = longitude;
+      _queuedGeocodeAccuracy = accuracy;
+      return _currentAddress;
+    }
+    if (!await _isDeviceOnline()) return _currentAddress;
+    _isOnlineGeocoding = true;
+    _queuedGeocodeLat = null;
+    _queuedGeocodeLng = null;
+    _queuedGeocodeAccuracy = null;
+
+    try {
+      String? detailed;
+      String? sourceUsed;
+      Map<String, dynamic>? nativeMap;
+      if (Platform.isAndroid) {
+        try {
+          nativeMap = await _geocoderChannel
+              .invokeMapMethod<String, dynamic>('reverseGeocode', {
+            'latitude': latitude,
+            'longitude': longitude,
+          }).timeout(const Duration(seconds: 4));
+          final formatted = nativeMap?['formatted'];
+          if (formatted is String && formatted.trim().isNotEmpty) {
+            detailed = formatted.trim();
+            sourceUsed = 'native';
+            _nativeGeocodeConsecutiveFailures = 0;
+          } else {
+            _nativeGeocodeConsecutiveFailures++;
+          }
+        } catch (_) {
+          _nativeGeocodeConsecutiveFailures++;
+        }
+      }
+      if (detailed == null) {
+        // Avoid flickering between Android Geocoder and OSM Nominatim street
+        // names when stationary or after a single transient native hiccup.
+        final bool keepRecentNative = !force &&
+            _lastAddressSource == 'native' &&
+            _currentAddress != null &&
+            _currentAddress!.trim().isNotEmpty &&
+            movedSinceOnlineM != null &&
+            movedSinceOnlineM < 80.0 &&
+            _nativeGeocodeConsecutiveFailures < 2;
+        final now = DateTime.now();
+        final inNominatimCooldown = !force &&
+            _lastNominatimFailureTime != null &&
+            now.difference(_lastNominatimFailureTime!) <
+                _nominatimFailureCooldown;
+        if (!keepRecentNative && !inNominatimCooldown && await _isDeviceOnline()) {
+          final nominatimAddr =
+              await _fetchNominatimAddress(latitude, longitude);
+          if (nominatimAddr != null && nominatimAddr.isNotEmpty) {
+            detailed = nominatimAddr;
+            sourceUsed = 'nominatim';
+            _lastNominatimFailureTime = null;
+          } else {
+            _lastNominatimFailureTime = DateTime.now();
+          }
+        }
+      }
+      if (detailed != null && detailed.isNotEmpty) {
+        _lastOnlineGeocodeLat = latitude;
+        _lastOnlineGeocodeLng = longitude;
+        _lastOnlineGeocodeAccuracy = accuracy;
+        if (sourceUsed != null) {
+          _lastAddressSource = sourceUsed;
+        }
+        _setAddressAndNotify(detailed, latitude, longitude);
+
+        final parsed = _parseAddressComponents(detailed);
+        final nativeHouse =
+            _CachedAddressEntry._cleanOpt(nativeMap?['houseNumber']);
+        final nativeRoad = _CachedAddressEntry._cleanOpt(nativeMap?['road']);
+        final nativeWard =
+            _CachedAddressEntry._cleanOpt(nativeMap?['subLocality']);
+        final nativeProvince =
+            _CachedAddressEntry._cleanOpt(nativeMap?['adminArea']);
+        final rawSubAdmin =
+            _CachedAddressEntry._cleanOpt(nativeMap?['subAdminArea']);
+        final rawLocality =
+            _CachedAddressEntry._cleanOpt(nativeMap?['locality']);
+        final nativeDistrict = rawSubAdmin ??
+            (rawLocality != null &&
+                    (nativeProvince == null ||
+                        rawLocality.toLowerCase() !=
+                            nativeProvince.toLowerCase())
+                ? rawLocality
+                : null);
+
+        final resolvedProvince = nativeProvince ?? parsed.province;
+        final resolvedDistrict = nativeDistrict ?? parsed.district;
+        final resolvedWard = nativeWard ?? parsed.ward;
+        final fallbackRoad = (parsed.road != null &&
+                parsed.road != resolvedWard &&
+                parsed.road != resolvedDistrict &&
+                parsed.road != resolvedProvince)
+            ? parsed.road
+            : null;
+        final resolvedRoad = nativeRoad ?? fallbackRoad;
+        final resolvedHouse = nativeHouse ??
+            ((resolvedRoad != null && resolvedRoad == parsed.road)
+                ? parsed.houseNumber
+                : null);
+
+        unawaited(
+          _saveAddressToLru(
+            latitude,
+            longitude,
+            detailed,
+            houseNumber: resolvedHouse,
+            road: resolvedRoad,
+            ward: resolvedWard,
+            district: resolvedDistrict,
+            province: resolvedProvince,
+          ),
+        );
+      }
+    } catch (_) {
+      // Offline or timeout: never guess a vague district name.
+    } finally {
+      _isOnlineGeocoding = false;
+      final qLat = _queuedGeocodeLat;
+      final qLng = _queuedGeocodeLng;
+      final qAcc = _queuedGeocodeAccuracy;
+      _queuedGeocodeLat = null;
+      _queuedGeocodeLng = null;
+      _queuedGeocodeAccuracy = null;
+      if (qLat != null && qLng != null) {
+        final distM = Geolocator.distanceBetween(latitude, longitude, qLat, qLng);
+        if (distM >= 25.0) {
+          unawaited(resolveAddress(qLat, qLng, accuracy: qAcc));
+        }
+      }
+    }
     return _currentAddress;
+  }
+
+  Future<String?> _fetchNominatimAddress(
+    double latitude,
+    double longitude,
+  ) async {
+    if (!await _isDeviceOnline()) return null;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+        'format': 'jsonv2',
+        'lat': latitude.toStringAsFixed(6),
+        'lon': longitude.toStringAsFixed(6),
+        'zoom': '18',
+        'addressdetails': '1',
+        'accept-language': 'vi',
+      });
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 3));
+      req.headers.set(HttpHeaders.userAgentHeader, 'FulookFieldCamera/1.0');
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final res = await req.close().timeout(const Duration(seconds: 3));
+      if (res.statusCode != HttpStatus.ok) {
+        await res.drain<void>().timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        );
+        return null;
+      }
+      final body = await utf8
+          .decodeStream(res)
+          .timeout(const Duration(seconds: 3));
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+      final addr = decoded['address'];
+      if (addr is Map<String, dynamic>) {
+        String pick(List<String> keys) {
+          for (final k in keys) {
+            final v = addr[k];
+            if (v is String && v.trim().isNotEmpty) return v.trim();
+          }
+          return '';
+        }
+
+        final house = pick(['house_number']);
+        final road = pick(['road', 'pedestrian', 'footway', 'path', 'hamlet']);
+        final streetLine = [
+          if (house.isNotEmpty) house,
+          if (road.isNotEmpty) road,
+        ].join(' ');
+        final ward = pick([
+          'suburb',
+          'quarter',
+          'neighbourhood',
+          'village',
+          'residential',
+        ]);
+        final district = pick(['city_district', 'district', 'county', 'town']);
+        final city = pick(['city', 'state', 'province']);
+
+        final parts = <String>[];
+        for (final p in [streetLine, ward, district, city]) {
+          if (p.isEmpty) continue;
+          final lower = p.toLowerCase();
+          if (parts.any((e) => e.toLowerCase() == lower)) continue;
+          parts.add(p);
+        }
+        if (parts.isNotEmpty) {
+          return parts.join(', ');
+        }
+      }
+      final display = decoded['display_name'];
+      if (display is String && display.trim().isNotEmpty) {
+        final segments = display
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .take(4)
+            .toList();
+        if (segments.isNotEmpty) return segments.join(', ');
+      }
+      return null;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<Position?> getCurrentPosition({
@@ -3400,14 +4328,11 @@ class LocationService {
 
       bool gotLiveFix = true;
       final Position? position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-        ),
+        locationSettings: _buildPlatformLocationSettings(distanceFilter: 0),
       ).then<Position?>((p) => p).timeout(
         timeout,
         onTimeout: () async {
           gotLiveFix = false;
-          if (kIsWeb) return null;
           try {
             return await Geolocator.getLastKnownPosition();
           } catch (_) {
@@ -3418,11 +4343,15 @@ class LocationService {
 
       if (position != null &&
           (position.latitude != 0.0 || position.longitude != 0.0)) {
-        _applyPosition(
-          position,
-          isLive: gotLiveFix,
-          checkClockDrift: gotLiveFix,
-        );
+        if (gotLiveFix) {
+          _applyPosition(
+            position,
+            isLive: true,
+            checkClockDrift: true,
+          );
+        } else {
+          _applyLastKnownIfBetter(position);
+        }
       }
       return _currentPosition;
     } on LocationServiceDisabledException {
@@ -3433,6 +4362,7 @@ class LocationService {
       return null;
     } catch (e) {
       debugPrint('LocationService getCurrentPosition error: $e');
+      _loadOsLastKnownImmediate();
       return _currentPosition;
     }
   }
@@ -3452,13 +4382,15 @@ class LocationService {
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         _updateStatus(GpsStatus.searching);
-        permission = await Geolocator.requestPermission();
+        permission = await _requestPermissionSingleFlight();
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
         _updateStatus(GpsStatus.denied);
         return;
       }
+
+      unawaited(_refreshLocationAccuracyStatus());
 
       if (_positionSubscription == null) {
         _startPositionStream();
@@ -3468,14 +4400,11 @@ class LocationService {
       Position? position;
       try {
         position = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-          ),
+          locationSettings: _buildPlatformLocationSettings(distanceFilter: 0),
         ).then<Position?>((p) => p).timeout(
           const Duration(seconds: 4),
           onTimeout: () async {
             gotLiveFix = false;
-            if (kIsWeb) return null;
             try {
               return await Geolocator.getLastKnownPosition();
             } catch (_) {
@@ -3491,23 +4420,36 @@ class LocationService {
           position.latitude.isFinite &&
           position.longitude.isFinite &&
           (position.latitude != 0.0 || position.longitude != 0.0)) {
-        _applyPosition(
-          position,
-          isLive: gotLiveFix,
-          resolveOnlineAddress: false,
-          checkClockDrift: gotLiveFix,
-        );
-        await resolveAddress(position.latitude, position.longitude, force: true);
-      } else if (_currentPosition != null) {
+        if (gotLiveFix) {
+          _applyPosition(
+            position,
+            isLive: true,
+            resolveOnlineAddress: false,
+            checkClockDrift: true,
+          );
+        } else {
+          _applyLastKnownIfBetter(position);
+        }
+      }
+      final activePos = _currentPosition;
+      if (activePos != null &&
+          activePos.latitude.isFinite &&
+          activePos.longitude.isFinite) {
         _applyInstantOfflineAddress(
-          _currentPosition!.latitude,
-          _currentPosition!.longitude,
-        );
-        await resolveAddress(
-          _currentPosition!.latitude,
-          _currentPosition!.longitude,
+          activePos.latitude,
+          activePos.longitude,
           force: true,
         );
+        if (await _isDeviceOnline()) {
+          unawaited(
+            resolveAddress(
+              activePos.latitude,
+              activePos.longitude,
+              accuracy: activePos.accuracy,
+              force: true,
+            ),
+          );
+        }
       }
     } catch (e) {
       debugPrint('LocationService refreshLocationNow error: $e');
@@ -3515,7 +4457,6 @@ class LocationService {
   }
 
   Future<bool> openLocationSettings() async {
-    if (kIsWeb) return false;
     try {
       return await Geolocator.openLocationSettings();
     } catch (_) {
@@ -3524,7 +4465,6 @@ class LocationService {
   }
 
   Future<bool> openAppSettings() async {
-    if (kIsWeb) return false;
     try {
       return await Geolocator.openAppSettings();
     } catch (_) {
@@ -3575,32 +4515,45 @@ class LocationService {
     AltitudeDatum? nativeDatum,
   }) {
     if (position == null) {
-      return const AltitudeReading(
-        unavailableReason: 'Chưa có tín hiệu GPS',
+      return AltitudeReading(
+        unavailableReason: AppStrings.t(
+          'Chưa có tín hiệu GPS',
+          'No GPS signal yet',
+        ),
       );
     }
     if (!position.altitude.isFinite) {
-      return const AltitudeReading(
-        unavailableReason: 'Dữ liệu cao độ GPS không hợp lệ',
+      return AltitudeReading(
+        unavailableReason: AppStrings.t(
+          'Dữ liệu cao độ GPS không hợp lệ',
+          'Invalid GPS altitude data',
+        ),
       );
     }
     if (position.altitude == 0.0 && position.altitudeAccuracy <= 0.0) {
-      return const AltitudeReading(
-        unavailableReason: 'Chưa có dữ liệu cao độ từ GPS',
+      return AltitudeReading(
+        unavailableReason: AppStrings.t(
+          'Chưa có dữ liệu cao độ từ GPS',
+          'No GPS altitude data yet',
+        ),
       );
     }
     if (!position.altitudeAccuracy.isFinite ||
         position.altitudeAccuracy <= 0.0) {
-      return const AltitudeReading(
-        unavailableReason:
-            'Thiết bị chưa cung cấp độ chính xác cao độ GPS (cần khóa vệ tinh ngoài trời)',
+      return AltitudeReading(
+        unavailableReason: AppStrings.t(
+          'Thiết bị chưa cung cấp độ chính xác cao độ GPS (cần khóa vệ tinh ngoài trời)',
+          'Device has not reported GPS altitude accuracy (outdoor satellite lock needed)',
+        ),
       );
     }
     if (position.altitudeAccuracy > maxTrustedAltitudeAccuracyM) {
       return AltitudeReading(
         accuracyMeters: position.altitudeAccuracy,
-        unavailableReason:
-            'Sai số cao độ quá lớn (±${position.altitudeAccuracy.round()}m > ${maxTrustedAltitudeAccuracyM.round()}m)',
+        unavailableReason: AppStrings.t(
+          'Sai số cao độ quá lớn (±${position.altitudeAccuracy.round()}m > ${maxTrustedAltitudeAccuracyM.round()}m)',
+          'Altitude error too large (±${position.altitudeAccuracy.round()}m > ${maxTrustedAltitudeAccuracyM.round()}m)',
+        ),
       );
     }
 
@@ -3619,9 +4572,9 @@ class LocationService {
     }
 
     double msl = position.altitude;
-    final needsGeoidCorrection = kIsWeb ||
-        (defaultTargetPlatform != TargetPlatform.iOS &&
-            defaultTargetPlatform != TargetPlatform.macOS);
+    final needsGeoidCorrection =
+        defaultTargetPlatform != TargetPlatform.iOS &&
+        defaultTargetPlatform != TargetPlatform.macOS;
 
     AltitudeDatum datum = AltitudeDatum.msl;
     if (needsGeoidCorrection) {
@@ -3761,57 +4714,57 @@ class LocationService {
         latitude <= 28.5 &&
         longitude >= 92.0 &&
         longitude <= 141.0) {
-      return 'Khu vực Đông Nam Á';
+      return AppStrings.t('Khu vực Đông Nam Á', 'Southeast Asia');
     }
     if (latitude > 18.0 &&
         latitude <= 54.0 &&
         longitude >= 73.0 &&
         longitude <= 148.0) {
-      return 'Khu vực Đông Á';
+      return AppStrings.t('Khu vực Đông Á', 'East Asia');
     }
     if (latitude >= 5.0 &&
         latitude <= 38.0 &&
         longitude >= 60.0 &&
         longitude < 92.0) {
-      return 'Khu vực Nam Á';
+      return AppStrings.t('Khu vực Nam Á', 'South Asia');
     }
     if (latitude >= 12.0 &&
         latitude <= 42.0 &&
         longitude >= 34.0 &&
         longitude < 60.0) {
-      return 'Khu vực Trung Đông';
+      return AppStrings.t('Khu vực Trung Đông', 'Middle East');
     }
     if (latitude >= 35.0 &&
         latitude <= 71.0 &&
         longitude >= -11.0 &&
         longitude <= 45.0) {
-      return 'Khu vực Châu Âu';
+      return AppStrings.t('Khu vực Châu Âu', 'Europe');
     }
     if (latitude >= 14.0 &&
         latitude <= 72.0 &&
         longitude >= -168.0 &&
         longitude <= -52.0) {
-      return 'Khu vực Bắc Mỹ';
+      return AppStrings.t('Khu vực Bắc Mỹ', 'North America');
     }
     if (latitude >= -56.0 &&
         latitude < 14.0 &&
         longitude >= -82.0 &&
         longitude <= -34.0) {
-      return 'Khu vực Nam Mỹ';
+      return AppStrings.t('Khu vực Nam Mỹ', 'South America');
     }
     if (latitude >= -35.0 &&
         latitude < 35.0 &&
         longitude >= -18.0 &&
         longitude <= 52.0) {
-      return 'Khu vực Châu Phi';
+      return AppStrings.t('Khu vực Châu Phi', 'Africa');
     }
     if (latitude >= -48.0 &&
         latitude < -10.0 &&
         longitude >= 110.0 &&
         longitude <= 179.0) {
-      return 'Khu vực Châu Đại Dương';
+      return AppStrings.t('Khu vực Châu Đại Dương', 'Oceania');
     }
-    return 'Khu vực Quốc tế';
+    return AppStrings.t('Khu vực Quốc tế', 'International');
   }
 
   /// Unified offline place name lookup (VN district -> VN province -> global city -> region).
@@ -3828,13 +4781,15 @@ class LocationService {
   }
 
   static String formatCoordinates(Position? position) {
-    if (position == null) return 'Chưa có tín hiệu GPS';
+    if (position == null) {
+      return AppStrings.t('Chưa có tín hiệu GPS', 'No GPS signal yet');
+    }
     return formatCoordinatesFromLatLng(position.latitude, position.longitude);
   }
 
   static String formatCoordinatesFromLatLng(double latitude, double longitude) {
     if (!latitude.isFinite || !longitude.isFinite) {
-      return 'Chưa có tín hiệu GPS';
+      return AppStrings.t('Chưa có tín hiệu GPS', 'No GPS signal yet');
     }
     final latZero = (latitude.abs() * 10000.0).round() == 0;
     final lonZero = (longitude.abs() * 10000.0).round() == 0;
@@ -3847,7 +4802,9 @@ class LocationService {
     Position? pos,
     CoordinateFormat format,
   ) {
-    if (pos == null) return 'Chưa có tín hiệu GPS';
+    if (pos == null) {
+      return AppStrings.t('Chưa có tín hiệu GPS', 'No GPS signal yet');
+    }
     return formatCoordinatesFromLatLngWithFormat(
       pos.latitude,
       pos.longitude,
@@ -3860,7 +4817,9 @@ class LocationService {
     double lng,
     CoordinateFormat format,
   ) {
-    if (!lat.isFinite || !lng.isFinite) return 'Chưa có tín hiệu GPS';
+    if (!lat.isFinite || !lng.isFinite) {
+      return AppStrings.t('Chưa có tín hiệu GPS', 'No GPS signal yet');
+    }
     switch (format) {
       case CoordinateFormat.dec:
         return formatCoordinatesFromLatLng(lat, lng);
@@ -3986,16 +4945,18 @@ class LocationService {
   static String formatHeading(double? heading) {
     if (heading == null || !heading.isFinite || heading < 0) return '';
     final deg = heading.round() % 360;
-    const dirs = [
-      'N (Bắc)',
-      'NE (Đông Bắc)',
-      'E (Đông)',
-      'SE (Đông Nam)',
-      'S (Nam)',
-      'SW (Tây Nam)',
-      'W (Tây)',
-      'NW (Tây Bắc)',
-    ];
+    final dirs = AppStrings.isVietnamese
+        ? const [
+            'N (Bắc)',
+            'NE (Đông Bắc)',
+            'E (Đông)',
+            'SE (Đông Nam)',
+            'S (Nam)',
+            'SW (Tây Nam)',
+            'W (Tây)',
+            'NW (Tây Bắc)',
+          ]
+        : const ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
     final idx = ((deg + 22.5) ~/ 45) % 8;
     return '$deg° ${dirs[idx]}';
   }
@@ -4007,6 +4968,10 @@ class LocationService {
   }
 
   void dispose() {
+    _addressRefreshTimer?.cancel();
+    _addressRefreshTimer = null;
+    _cancelNativeEnvFetch();
+    cancelDeviceSecurityCheck();
     _positionSubscription?.cancel();
     _positionSubscription = null;
     _compassSubscription?.cancel();
@@ -4017,15 +4982,7 @@ class LocationService {
     _levelSubscription = null;
     _envSubscription?.cancel();
     _envSubscription = null;
-    if (!_statusController.isClosed) _statusController.close();
-    if (!_positionController.isClosed) _positionController.close();
-    if (!_addressController.isClosed) _addressController.close();
-    if (!_savedPlacesController.isClosed) _savedPlacesController.close();
-    if (!_anchorController.isClosed) _anchorController.close();
-    if (!_headingController.isClosed) _headingController.close();
-    if (!_gnssController.isClosed) _gnssController.close();
-    if (!_levelController.isClosed) _levelController.close();
-    if (!_envController.isClosed) _envController.close();
-    if (!_deviceSecurityController.isClosed) _deviceSecurityController.close();
+    // Keep broadcast StreamControllers open on the singleton unless explicitly
+    // torn down, so later listeners can re-subscribe safely.
   }
 }

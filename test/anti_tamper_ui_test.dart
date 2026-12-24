@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/camera_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
@@ -50,10 +51,12 @@ void main() {
       'com.fulook.fulook/gnss',
       'com.fulook.fulook/level',
       'com.fulook.fulook/env',
+      'com.fulook.fulook/env_ctrl',
       'com.fulook.fulook/environment',
       'com.fulook.fulook/orientation',
       'com.fulook.fulook/volume_shutter_ctrl',
       'com.fulook.fulook/audio',
+      'com.fulook.fulook/camera_lens',
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
@@ -73,15 +76,20 @@ void main() {
       },
     );
 
+    LocationService.instance.debugResetEnvironmentForTest();
     LocationService.instance.debugSecurityCheckOverride = null;
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
     StorageService.instance.clearMemoryCacheForTest();
     SettingsController.instance.debugResetForTest();
     await SettingsController.instance.resetToDefaults();
+    await SettingsController.instance.setLanguage(AppLanguage.vi);
+    AppStrings.updateFromLanguage(AppLanguage.vi);
   });
 
   tearDown(() {
+    AppStrings.updateFromLanguage(AppLanguage.system);
+    LocationService.instance.debugResetEnvironmentForTest();
     LocationService.instance.debugSecurityCheckOverride = null;
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
@@ -91,10 +99,12 @@ void main() {
       'com.fulook.fulook/gnss',
       'com.fulook.fulook/level',
       'com.fulook.fulook/env',
+      'com.fulook.fulook/env_ctrl',
       'com.fulook.fulook/environment',
       'com.fulook.fulook/orientation',
       'com.fulook.fulook/volume_shutter_ctrl',
       'com.fulook.fulook/audio',
+      'com.fulook.fulook/camera_lens',
       'com.fulook.fulook/integrity',
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -125,16 +135,9 @@ void main() {
       );
     });
 
-    testWidgets('FulookWatermarkWidget strictly ignores customAddress and uses automatic GPS address', (tester) async {
+    testWidgets('FulookWatermarkWidget renders resolved address prop cleanly', (tester) async {
       _setViewport(tester, const Size(396, 858));
-      const forgedSettings = SettingsModel(
-        showAddress: true,
-        useCustomAddress: true,
-        customAddress: 'Địa chỉ giả mạo 999',
-      );
-
-      expect(forgedSettings.useCustomAddress, isFalse);
-      expect(forgedSettings.customAddress, isEmpty);
+      const defaultSettings = SettingsModel(showAddress: true);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -142,10 +145,10 @@ void main() {
           home: Scaffold(
             body: Center(
               child: FulookWatermarkWidget(
-                settings: forgedSettings,
+                settings: defaultSettings,
                 position: _hanoiPosition(),
                 timestamp: DateTime(2026, 12, 8, 10, 0, 0),
-                address: 'Cầu Giấy, Hà Nội',
+                address: defaultSettings.effectiveAddress('Cầu Giấy, Hà Nội'),
               ),
             ),
           ),
@@ -154,7 +157,6 @@ void main() {
       await tester.pump();
 
       expect(find.textContaining('Cầu Giấy, Hà Nội'), findsOneWidget);
-      expect(find.textContaining('Địa chỉ giả mạo 999'), findsNothing);
     });
   });
 
@@ -181,11 +183,19 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
 
-      // Non-dismissible security dialog must appear immediately.
+      // Non-dismissible hard-block security dialog must appear immediately on Fake GPS.
       expect(find.byKey(const ValueKey('security_gate_dialog')), findsOneWidget);
-      expect(find.text('Chặn chụp để bảo toàn xác thực'), findsOneWidget);
-      expect(find.textContaining('Đặt thời gian tự động'), findsOneWidget);
-      expect(find.textContaining('Fake GPS / Mock Location'), findsOneWidget);
+      expect(find.text('Cảnh báo gian lận thời gian / GPS'), findsOneWidget);
+      expect(
+        find.textContaining('Tắt ứng dụng giả lập GPS / Fake GPS'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('bật Thời gian tự động'), findsOneWidget);
+      expect(find.textContaining('Phát hiện giả lập GPS'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('security_continue_unverified_btn')),
+        findsNothing,
+      );
 
       // Redirect buttons present and wired to native integrity channel.
       final dateBtn = find.byKey(const ValueKey('security_open_date_settings_btn'));
@@ -239,9 +249,87 @@ void main() {
       );
 
       await tester.tap(recheckBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(const ValueKey('security_gate_dialog')), findsNothing);
+    });
+
+    testWidgets(
+        'does not lock out manual clock/timezone or Location off, and allows unverified bypass on non-mock drift advisory',
+        (tester) async {
+      _setViewport(tester, const Size(396, 858));
+      CameraScreenDebugBridge? bridge;
+
+      // Normal user with manual time/timezone and GPS off is not blocked.
+      LocationService.instance.debugSecurityCheckOverride =
+          DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isAutoTimeEnabled: false,
+        isAutoTimeZoneEnabled: false,
+        isLocationEnabled: false,
+        isMockLocationDetected: false,
+        isTimeDriftDetected: false,
+        checkedAt: DateTime(2026, 12, 8, 10, 0, 0),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildFulookTheme(FulookThemeMode.soft),
+          home: CameraScreen(
+            debugBridgeCallback: (b) => bridge = b,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('security_gate_dialog')), findsNothing);
+
+      bridge!.enableDemoMode();
+      await tester.pump();
+
+      final shutter = find.byWidgetPredicate(
+        (w) =>
+            w is GestureDetector &&
+            w.onTap != null &&
+            w.onLongPressStart != null,
+      );
+      await tester.tap(shutter);
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const ValueKey('security_gate_dialog')), findsNothing);
+      expect(find.text('Đã chụp (Demo)'), findsOneWidget);
+
+      // Non-mock confirmed time drift shows dismissible advisory on capture
+      // with "Tiếp tục chụp (không xác thực GPS/giờ)" bypass.
+      LocationService.instance.debugSecurityCheckOverride =
+          DeviceSecurityCheckResult(
+        isSupportedPlatform: true,
+        isAutoTimeEnabled: false,
+        isAutoTimeZoneEnabled: true,
+        isLocationEnabled: true,
+        isMockLocationDetected: false,
+        isTimeDriftDetected: true,
+        gpsTimeDriftSeconds: 1200,
+        checkedAt: DateTime(2026, 12, 8, 10, 0, 0),
+      );
+
+      await tester.tap(shutter);
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byKey(const ValueKey('security_gate_dialog')), findsOneWidget);
+      expect(find.text('Lưu ý xác thực thời gian / GPS'), findsOneWidget);
+      final continueBtn =
+          find.byKey(const ValueKey('security_continue_unverified_btn'));
+      expect(continueBtn, findsOneWidget);
+      expect(
+        find.text('Tiếp tục chụp (không xác thực GPS/giờ)'),
+        findsOneWidget,
+      );
+
+      await tester.tap(continueBtn);
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('security_gate_dialog')), findsNothing);
+      expect(find.text('Đã chụp (Demo)'), findsOneWidget);
     });
   });
 }

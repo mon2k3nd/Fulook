@@ -42,10 +42,12 @@ val hasReleaseSigningConfig: Boolean = if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.fulook.fulook"
+    // permission_handler_android (^13.0.2) requires compileSdk >= 37.
     compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -77,12 +79,34 @@ android {
     }
 
     buildTypes {
+        debug {
+            val isSplitPerAbi = project.findProperty("split-per-abi")?.toString()?.toBoolean() == true
+            if (!isSplitPerAbi) {
+                ndk {
+                    abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+                }
+            }
+        }
         release {
+            val isSplitPerAbi = project.findProperty("split-per-abi")?.toString()?.toBoolean() == true
+            if (!isSplitPerAbi) {
+                ndk {
+                    abiFilters.clear()
+                    abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+                }
+            }
             // Use release signing when android/key.properties & keystore exist;
-            // fall back safely to debug signing so local development builds work.
+            // fail fast in CI and warn locally before falling back to debug signing.
             signingConfig = if (hasReleaseSigningConfig) {
                 signingConfigs.getByName("release")
+            } else if (System.getenv("CI") == "true") {
+                throw GradleException(
+                    "Release signing config missing in CI (check android/key.properties & keystore)."
+                )
             } else {
+                logger.warn(
+                    "WARNING: android/key.properties or release keystore missing; falling back to debug signing for local release build."
+                )
                 signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
@@ -91,6 +115,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val isSplitPerAbi = project.findProperty("split-per-abi")?.toString()?.toBoolean() == true
+        if (!isSplitPerAbi) {
+            // Strip emulator-only x86/x86_64 native libraries from universal release
+            // builds while keeping debug builds runnable on x86_64 emulators.
+            variant.packaging.jniLibs.excludes.addAll("**/x86/**", "**/x86_64/**")
         }
     }
 }
@@ -106,9 +141,14 @@ flutter {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     val media3Version = "1.9.2"
     implementation("androidx.media3:media3-transformer:$media3Version")
     implementation("androidx.media3:media3-effect:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
-    implementation("androidx.core:core-location-altitude:1.0.0-alpha03")
+    implementation("androidx.camera:camera-view:1.5.3")
+    implementation("androidx.camera:camera-camera2:1.5.3")
+    implementation("androidx.camera:camera-lifecycle:1.5.3")
+    implementation("androidx.core:core-location-altitude:1.0.1")
+    implementation("com.google.android.play:app-update:2.1.0")
 }

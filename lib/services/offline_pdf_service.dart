@@ -8,9 +8,11 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
+import '../l10n/app_strings.dart';
 import '../models/settings_model.dart';
 import 'location_service.dart';
 import 'storage_service.dart';
+import 'watermark_service.dart';
 
 /// Single evidence entry (photo or video + sidecar metadata) included in an
 /// offline PDF field report.
@@ -85,6 +87,9 @@ Uint8List _encodePdfPageJpeg(_PdfPageJpegRequest req) {
   return Uint8List.fromList(img.encodeJpg(image, quality: req.quality));
 }
 
+String _computePdfSha256Isolate(Uint8List bytes) =>
+    StorageService.computeBytesSha256(bytes);
+
 /// Pure-Dart offline PDF 1.4 field report generator (ZERO external PDF packages).
 /// Renders crisp A4-proportioned (`1240×1754`) Vietnamese UTF-8 daylight pages
 /// via Flutter Canvas, encodes each page off-thread as JPEG q=88, and writes a
@@ -140,7 +145,7 @@ class OfflinePdfService {
     final now = DateTime.now();
     final effectiveProject = projectName.trim().isNotEmpty
         ? projectName.trim()
-        : 'Báo cáo hiện trường';
+        : AppStrings.t('Báo cáo hiện trường', 'Field Report');
     final effectiveInspector = inspectorName?.trim() ?? '';
 
     final reports = <MediaIntegrityReport>[];
@@ -213,11 +218,14 @@ class OfflinePdfService {
     }
 
     final pdfBytes = buildPdf14Document(encodedPages);
-    final pdfSha256 = StorageService.computeBytesSha256(pdfBytes);
+    encodedPages.clear();
+    final pdfSha256 = pdfBytes.length > 256 * 1024
+        ? await compute(_computePdfSha256Isolate, pdfBytes)
+        : StorageService.computeBytesSha256(pdfBytes);
     final tsSlug = DateFormat('yyyyMMdd_HHmmss').format(now);
     final fileName = 'FULOOK_Report_$tsSlug.pdf';
 
-    final savedFile = (saveToDisk && !kIsWeb)
+    final savedFile = saveToDisk
         ? await _persistPdfAndSidecar(
             pdfBytes: pdfBytes,
             pdfSha256: pdfSha256,
@@ -251,11 +259,12 @@ class OfflinePdfService {
     required DateTime generatedAt,
   }) async {
     final reportsDir = await StorageService.instance.getReportsDirectory();
-    var outPath = '${reportsDir.path}/$fileName';
+    final sep = Platform.pathSeparator;
+    var outPath = '${reportsDir.path}$sep$fileName';
     final baseSlug = fileName.replaceAll('.pdf', '');
     var suffix = 2;
     while (await File(outPath).exists()) {
-      outPath = '${reportsDir.path}/${baseSlug}_$suffix.pdf';
+      outPath = '${reportsDir.path}$sep${baseSlug}_$suffix.pdf';
       suffix++;
     }
     final outFile = File(outPath);
@@ -280,7 +289,9 @@ class OfflinePdfService {
         '$sumLine\n# manifest-sha256: ${manifestSha256.toLowerCase()}\n',
         flush: true,
       );
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('OfflinePdfService .sha256 sidecar write warning: $e');
+    }
 
     return outFile;
   }
@@ -290,19 +301,27 @@ class OfflinePdfService {
   /// real SHA-256 + `.pdf.sha256` sidecar file.
   Future<GeneratedReportBundle> generateScannedDocumentPdf({
     required List<Uint8List> pageBytes,
-    String title = 'Tài liệu quét Fulook',
+    String? title,
+    String? customFileName,
     String? address,
     double? latitude,
     double? longitude,
     bool saveToDisk = true,
   }) async {
     if (pageBytes.isEmpty) {
-      throw ArgumentError('Cần ít nhất 1 trang quét để xuất PDF.');
+      throw ArgumentError(
+        AppStrings.t(
+          'Cần ít nhất 1 trang quét để xuất PDF.',
+          'At least 1 scanned page is required to export PDF.',
+        ),
+      );
     }
 
     final now = DateTime.now();
+    final fallbackTitle =
+        AppStrings.t('Tài liệu quét Fulook', 'Fulook Scanned Document');
     final effectiveTitle =
-        title.trim().isEmpty ? 'Tài liệu quét Fulook' : title.trim();
+        (title == null || title.trim().isEmpty) ? fallbackTitle : title.trim();
 
     final manifestEntries = <({String fileName, String? sha256, String status})>[
       for (int i = 0; i < pageBytes.length; i++)
@@ -344,11 +363,38 @@ class OfflinePdfService {
     }
 
     final pdfBytes = buildPdf14Document(encodedPages);
-    final pdfSha256 = StorageService.computeBytesSha256(pdfBytes);
+    encodedPages.clear();
+    final pdfSha256 = pdfBytes.length > 256 * 1024
+        ? await compute(_computePdfSha256Isolate, pdfBytes)
+        : StorageService.computeBytesSha256(pdfBytes);
     final tsSlug = DateFormat('yyyyMMdd_HHmmss').format(now);
-    final fileName = 'FULOOK_Scan_$tsSlug.pdf';
+    var sanitizedCustom = (customFileName ?? '')
+        .trim()
+        .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_')
+        .replaceAll(RegExp(r'\s+'), '_')
+        .replaceFirst(RegExp(r'^\.+'), '');
+    if (utf8.encode(sanitizedCustom).length > 120) {
+      final buf = StringBuffer();
+      int usedBytes = 0;
+      for (final rune in sanitizedCustom.runes) {
+        final ch = String.fromCharCode(rune);
+        final chBytes = utf8.encode(ch).length;
+        if (usedBytes + chBytes > 120) break;
+        buf.write(ch);
+        usedBytes += chBytes;
+      }
+      sanitizedCustom = buf.toString();
+    }
+    final String fileName;
+    if (sanitizedCustom.isEmpty) {
+      fileName = 'FULOOK_Scan_$tsSlug.pdf';
+    } else {
+      fileName = sanitizedCustom.toLowerCase().endsWith('.pdf')
+          ? sanitizedCustom
+          : '$sanitizedCustom.pdf';
+    }
 
-    final savedFile = (saveToDisk && !kIsWeb)
+    final savedFile = saveToDisk
         ? await _persistPdfAndSidecar(
             pdfBytes: pdfBytes,
             pdfSha256: pdfSha256,
@@ -384,23 +430,32 @@ class OfflinePdfService {
     double? longitude,
   }) async {
     if (rawImageBytes.isEmpty) {
-      throw ArgumentError('Trang quét ${pageIndex + 1} không có dữ liệu ảnh.');
+      throw ArgumentError(
+        AppStrings.t(
+          'Trang quét ${pageIndex + 1} không có dữ liệu ảnh.',
+          'Scanned page ${pageIndex + 1} has no image data.',
+        ),
+      );
     }
 
     final painters = <TextPainter>[];
     ui.Codec? codec;
     ui.Image? decodedPage;
     ui.Picture? picture;
-    ui.Image? pageImage;
     Uint8List? rgbaBytes;
 
     try {
-      codec = await ui.instantiateImageCodec(
-        rawImageBytes,
-        targetWidth: _pageWidth * 2,
-      );
-      final frame = await codec.getNextFrame();
-      decodedPage = frame.image;
+      try {
+        codec = await ui.instantiateImageCodec(
+          rawImageBytes,
+          targetWidth: _pageWidth * 2,
+        );
+        final frame = await codec.getNextFrame();
+        decodedPage = frame.image;
+      } catch (e) {
+        debugPrint('OfflinePdfService scan page ${pageIndex + 1} decode error: $e');
+        decodedPage = null;
+      }
 
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
@@ -413,22 +468,45 @@ class OfflinePdfService {
 
       // Full-bleed aspect-preserving document drawing area
       const docBounds = Rect.fromLTWH(0, 0, w, h - footerH);
-      final srcSize = Size(
-        decodedPage.width.toDouble(),
-        decodedPage.height.toDouble(),
-      );
-      final fitted = applyBoxFit(BoxFit.contain, srcSize, docBounds.size);
-      final dstRect = Alignment.center.inscribe(fitted.destination, docBounds);
-      final srcRect = Alignment.center.inscribe(
-        fitted.source,
-        Offset.zero & srcSize,
-      );
-      canvas.drawImageRect(
-        decodedPage,
-        srcRect,
-        dstRect,
-        Paint()..filterQuality = FilterQuality.high,
-      );
+      if (decodedPage != null && decodedPage.width > 0 && decodedPage.height > 0) {
+        final srcSize = Size(
+          decodedPage.width.toDouble(),
+          decodedPage.height.toDouble(),
+        );
+        final fitted = applyBoxFit(BoxFit.contain, srcSize, docBounds.size);
+        final dstRect = Alignment.center.inscribe(fitted.destination, docBounds);
+        final srcRect = Alignment.center.inscribe(
+          fitted.source,
+          Offset.zero & srcSize,
+        );
+        canvas.drawImageRect(
+          decodedPage,
+          srcRect,
+          dstRect,
+          Paint()..filterQuality = FilterQuality.high,
+        );
+      } else {
+        final errTp = TextPainter(
+          text: TextSpan(
+            text: AppStrings.t(
+              'Không thể đọc ảnh trang ${pageIndex + 1}',
+              'Unable to decode page ${pageIndex + 1} image',
+            ),
+            style: const TextStyle(
+              color: Color(0xFF64748B),
+              fontSize: 24,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          textDirection: ui.TextDirection.ltr,
+          textAlign: TextAlign.center,
+        )..layout(maxWidth: w - 96);
+        painters.add(errTp);
+        errTp.paint(
+          canvas,
+          Offset((w - errTp.width) / 2.0, (h - footerH - errTp.height) / 2.0),
+        );
+      }
 
       // Sleek compact metadata strip at bottom
       canvas.drawRect(
@@ -443,6 +521,7 @@ class OfflinePdfService {
           ..strokeWidth = 1.2,
       );
 
+      final compactHash = StorageService.shortSha256(manifestSha256);
       final timeStr = DateFormat('HH:mm dd/MM/yyyy').format(generatedAt);
       final metaParts = <String>[
         title,
@@ -457,9 +536,44 @@ class OfflinePdfService {
             CoordinateFormat.dec,
           ),
         if (address != null && address.trim().isNotEmpty) address.trim(),
-        'SHA-256 ${StorageService.shortSha256(manifestSha256)}',
       ];
 
+      final rightTp = TextPainter(
+        text: TextSpan(
+          text: AppStrings.t(
+            'Trang ${pageIndex + 1} / $totalPages',
+            'Page ${pageIndex + 1} / $totalPages',
+          ),
+          style: const TextStyle(
+            color: Color(0xFF0F172A),
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+        maxLines: 1,
+      )..layout(maxWidth: 140);
+      painters.add(rightTp);
+
+      final hashTp = TextPainter(
+        text: TextSpan(
+          text: compactHash,
+          style: const TextStyle(
+            color: Color(0xFF0F172A),
+            fontSize: 13.0,
+            fontFamily: 'monospace',
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+        maxLines: 1,
+      )..layout(maxWidth: 320);
+      painters.add(hashTp);
+
+      final leftMaxW = math.max(
+        120.0,
+        w - 28 - 28 - rightTp.width - 18 - hashTp.width - 18,
+      );
       final leftTp = TextPainter(
         text: TextSpan(
           text: metaParts.join('  •  '),
@@ -472,26 +586,20 @@ class OfflinePdfService {
         textDirection: ui.TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
-      )..layout(maxWidth: w - 180);
+      )..layout(maxWidth: leftMaxW);
       painters.add(leftTp);
       leftTp.paint(
         canvas,
         Offset(28, (h - footerH) + (footerH - leftTp.height) / 2.0),
       );
 
-      final rightTp = TextPainter(
-        text: TextSpan(
-          text: 'Trang ${pageIndex + 1} / $totalPages',
-          style: const TextStyle(
-            color: Color(0xFF0F172A),
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-          ),
+      hashTp.paint(
+        canvas,
+        Offset(
+          w - 28 - rightTp.width - 18 - hashTp.width,
+          (h - footerH) + (footerH - hashTp.height) / 2.0,
         ),
-        textDirection: ui.TextDirection.ltr,
-        maxLines: 1,
-      )..layout(maxWidth: 140);
-      painters.add(rightTp);
+      );
       rightTp.paint(
         canvas,
         Offset(
@@ -501,19 +609,28 @@ class OfflinePdfService {
       );
 
       picture = recorder.endRecording();
-      pageImage = await picture.toImage(_pageWidth, _pageHeight);
-      final raw = await pageImage.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (raw == null) {
-        throw StateError('Không thể kết xuất điểm ảnh trang quét PDF.');
+      final verifiedRgba = await WatermarkService.rasterizePictureVerified(
+        picture,
+        width: _pageWidth,
+        height: _pageHeight,
+        format: ui.ImageByteFormat.rawRgba,
+        isTransparentOverlay: false,
+      );
+      if (verifiedRgba == null) {
+        throw StateError(
+          AppStrings.t(
+            'Không thể kết xuất điểm ảnh trang quét PDF.',
+            'Unable to render scanned PDF page pixels.',
+          ),
+        );
       }
-      rgbaBytes = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
+      rgbaBytes = verifiedRgba;
     } finally {
       for (final tp in painters) {
         tp.dispose();
       }
       codec?.dispose();
       decodedPage?.dispose();
-      pageImage?.dispose();
       picture?.dispose();
     }
 
@@ -543,11 +660,6 @@ class OfflinePdfService {
     required List<ReportEvidenceItem> items,
     String? inspectorName,
   }) async {
-    if (kIsWeb) {
-      throw UnsupportedError(
-        'Dùng generateFieldReportPdfBytes trên Web.',
-      );
-    }
     final bundle = await generateVerifiedFieldReport(
       projectName: projectName,
       items: items,
@@ -556,7 +668,12 @@ class OfflinePdfService {
     );
     final outFile = bundle.file;
     if (outFile == null) {
-      throw StateError('Không thể lưu tệp báo cáo PDF.');
+      throw StateError(
+        AppStrings.t(
+          'Không thể lưu tệp báo cáo PDF.',
+          'Unable to save PDF report file.',
+        ),
+      );
     }
     return outFile;
   }
@@ -579,7 +696,6 @@ class OfflinePdfService {
     final decodedThumbs = <ui.Image?>[];
     final fallbackTimestamps = <DateTime>[];
     ui.Picture? picture;
-    ui.Image? pageImage;
     Uint8List? rgbaBytes;
 
     TextPainter layoutText(
@@ -607,9 +723,8 @@ class OfflinePdfService {
       // immediate codec disposal to keep peak memory minimal on Android.
       for (final item in pageItems) {
         ui.Image? thumb;
-        final isWebItem = kIsWeb || item.file.path.startsWith('web://');
         DateTime itemTime = item.metadata?.timestamp ?? generatedAt;
-        if (item.metadata == null && !isWebItem) {
+        if (item.metadata == null) {
           try {
             itemTime = await item.file.lastModified();
           } catch (_) {}
@@ -619,11 +734,9 @@ class OfflinePdfService {
         if (!item.isVideo && !StorageService.isVideoFile(item.file)) {
           ui.Codec? codec;
           try {
-            final Uint8List? raw = isWebItem
-                ? StorageService.instance.peekWebPhotoBytes(item.file.path)
-                : (await item.file.exists()
-                    ? await item.file.readAsBytes()
-                    : null);
+            final Uint8List? raw = await item.file.exists()
+                ? await item.file.readAsBytes()
+                : null;
             if (raw != null && raw.isNotEmpty) {
               codec = await ui.instantiateImageCodec(
                 raw,
@@ -666,7 +779,7 @@ class OfflinePdfService {
         // Full summary header card with dynamic height so 2-line project titles
         // never overlap metadata.
         final kTp = layoutText(
-          'BÁO CÁO HIỆN TRƯỜNG',
+          AppStrings.t('BÁO CÁO HIỆN TRƯỜNG', 'FIELD REPORT'),
           const TextStyle(
             color: Color(0xFF0F172A),
             fontSize: 17,
@@ -677,7 +790,10 @@ class OfflinePdfService {
         );
 
         final pageTagTp = layoutText(
-          'Trang ${pageIndex + 1}/$totalPages',
+          AppStrings.t(
+            'Trang ${pageIndex + 1}/$totalPages',
+            'Page ${pageIndex + 1}/$totalPages',
+          ),
           const TextStyle(
             color: Color(0xFF64748B),
             fontSize: 16,
@@ -702,13 +818,23 @@ class OfflinePdfService {
 
         final dateStr = DateFormat('HH:mm • dd/MM/yyyy').format(generatedAt);
         final integritySummary = tamperedCount > 0
-            ? 'Cảnh báo SHA-256: $tamperedCount tệp không khớp'
-            : 'SHA-256: $verifiedCount/$totalItemsCount toàn vẹn';
+            ? AppStrings.t(
+                'Cảnh báo SHA-256: $tamperedCount tệp không khớp',
+                'SHA-256 warning: $tamperedCount file mismatch',
+              )
+            : AppStrings.t(
+                'SHA-256: $verifiedCount/$totalItemsCount toàn vẹn',
+                'SHA-256: $verifiedCount/$totalItemsCount verified',
+              );
         final metaLine = [
-          'Ngày xuất: $dateStr',
-          '$totalItemsCount ảnh/video',
+          AppStrings.t('Ngày xuất: $dateStr', 'Exported: $dateStr'),
+          AppStrings.t('$totalItemsCount ảnh/video', '$totalItemsCount media'),
           if (totalItemsCount > 0) integritySummary,
-          if (inspectorName.isNotEmpty) 'Người thực hiện: $inspectorName',
+          if (inspectorName.isNotEmpty)
+            AppStrings.t(
+              'Người thực hiện: $inspectorName',
+              'Inspector: $inspectorName',
+            ),
         ].join('   •   ');
 
         final metaTp = layoutText(
@@ -765,7 +891,10 @@ class OfflinePdfService {
         );
 
         final titleTp = layoutText(
-          'BÁO CÁO HIỆN TRƯỜNG  •  $projectName',
+          AppStrings.t(
+            'BÁO CÁO HIỆN TRƯỜNG  •  $projectName',
+            'FIELD REPORT  •  $projectName',
+          ),
           const TextStyle(
             color: Color(0xFF0F172A),
             fontSize: 19,
@@ -778,7 +907,10 @@ class OfflinePdfService {
         titleTp.paint(canvas, Offset(marginX + 24, cursorY + 24));
 
         final pageTagTp = layoutText(
-          'Trang ${pageIndex + 1}/$totalPages',
+          AppStrings.t(
+            'Trang ${pageIndex + 1}/$totalPages',
+            'Page ${pageIndex + 1}/$totalPages',
+          ),
           const TextStyle(
             color: Color(0xFF475569),
             fontSize: 17,
@@ -796,7 +928,10 @@ class OfflinePdfService {
 
       if (pageItems.isEmpty) {
         final emptyTp = layoutText(
-          'Chưa có ảnh hoặc video nào được chọn.',
+          AppStrings.t(
+            'Chưa có ảnh hoặc video nào được chọn.',
+            'No photos or videos selected.',
+          ),
           const TextStyle(
             color: Color(0xFF64748B),
             fontSize: 22,
@@ -872,7 +1007,7 @@ class OfflinePdfService {
               Paint()..color = const Color(0xFF0F172A),
             );
             final placeholderTp = layoutText(
-              isVid ? 'VIDEO\nMP4' : 'ẢNH',
+              isVid ? 'VIDEO\nMP4' : AppStrings.t('ẢNH', 'PHOTO'),
               const TextStyle(
                 color: Colors.white,
                 fontSize: 22,
@@ -898,7 +1033,7 @@ class OfflinePdfService {
 
           final addrStr = (meta?.address != null && meta!.address!.trim().isNotEmpty)
               ? meta.address!.trim()
-              : 'Chưa có địa chỉ GPS';
+              : AppStrings.t('Chưa có địa chỉ GPS', 'No GPS address');
           final titleTp = layoutText(
             '#$itemNum • $addrStr',
             const TextStyle(
@@ -917,7 +1052,10 @@ class OfflinePdfService {
           final captureTime = fallbackTimestamps[i];
           final captureStr = DateFormat('HH:mm:ss • dd/MM/yyyy').format(captureTime);
           final timeTp = layoutText(
-            'Thời gian ghi nhận: $captureStr',
+            AppStrings.t(
+              'Thời gian ghi nhận: $captureStr',
+              'Captured: $captureStr',
+            ),
             const TextStyle(
               color: Color(0xFF475569),
               fontSize: 16,
@@ -931,7 +1069,8 @@ class OfflinePdfService {
           final gpsY = math.max(cardTop + 112, timeY + timeTp.height + 8);
 
           // Coordinates + altitude + accuracy
-          String coordLine = 'Chưa có tọa độ GPS';
+          String coordLine =
+              AppStrings.t('Chưa có tọa độ GPS', 'No GPS coordinates');
           if (meta?.latitude != null &&
               meta?.longitude != null &&
               meta!.latitude!.isFinite &&
@@ -954,7 +1093,10 @@ class OfflinePdfService {
           final extraTelemetry = <String>[
             coordLine,
             if (meta?.altitude != null && meta!.altitude!.isFinite)
-              'Cao độ ${LocationService.formatAltitudeFromNum(meta.altitude!)}',
+              AppStrings.t(
+                'Cao độ ${LocationService.formatAltitudeFromNum(meta.altitude!)}',
+                'Altitude ${LocationService.formatAltitudeFromNum(meta.altitude!)}',
+              ),
             if (accStr.isNotEmpty) accStr,
             if (meta != null &&
                 meta.zoomLevel.isFinite &&
@@ -978,8 +1120,14 @@ class OfflinePdfService {
 
           // Note line
           final noteStr = (meta?.customNote.trim().isNotEmpty ?? false)
-              ? 'Ghi chú: ${meta!.customNote.trim()}'
-              : 'Tệp: ${item.file.path.split(RegExp(r'[/\\]')).last}';
+              ? AppStrings.t(
+                  'Ghi chú: ${meta!.customNote.trim()}',
+                  'Note: ${meta.customNote.trim()}',
+                )
+              : AppStrings.t(
+                  'Tệp: ${item.file.path.split(RegExp(r'[/\\]')).last}',
+                  'File: ${item.file.path.split(RegExp(r'[/\\]')).last}',
+                );
           final noteTp = layoutText(
             noteStr,
             const TextStyle(
@@ -1011,18 +1159,21 @@ class OfflinePdfService {
             stripBg = const Color(0xFFFEF2F2);
             stripFg = const Color(0xFFDC2626);
             statusBadge = report?.status == IntegrityStatus.metadataTampered
-                ? 'CẢNH BÁO METADATA'
-                : 'CẢNH BÁO FILE SỬA';
+                ? AppStrings.t('CẢNH BÁO METADATA', 'METADATA WARNING')
+                : AppStrings.t('CẢNH BÁO FILE SỬA', 'FILE TAMPERED');
           } else if (isVerified) {
             stripBg = const Color(0xFFECFDF5);
             stripFg = const Color(0xFF059669);
             statusBadge = report?.hasFullSeal == true
-                ? 'KHỚP SHA-256 • NIÊM PHONG'
-                : 'KHỚP SHA-256';
+                ? AppStrings.t(
+                    'KHỚP SHA-256 • NIÊM PHONG',
+                    'SHA-256 MATCH • SEALED',
+                  )
+                : AppStrings.t('KHỚP SHA-256', 'SHA-256 MATCH');
           } else {
             stripBg = const Color(0xFFF1F5F9);
             stripFg = const Color(0xFF64748B);
-            statusBadge = 'CHƯA NIÊM PHONG';
+            statusBadge = AppStrings.t('CHƯA NIÊM PHONG', 'UNSEALED');
           }
 
           final hashTop = math.max(cardTop + 174, noteY + noteTp.height + 8);
@@ -1031,8 +1182,11 @@ class OfflinePdfService {
             const Radius.circular(10),
           );
           canvas.drawRRect(hashRect, Paint()..color = stripBg);
+          final compactCode = hasHash
+              ? StorageService.shortSha256(effectiveHash)
+              : null;
           final hashText = hasHash
-              ? '$statusBadge\nSHA-256: $effectiveHash'
+              ? '$statusBadge • $compactCode\nSHA-256: $effectiveHash'
               : '$statusBadge\nSHA-256: --';
           final hashTp = layoutText(
             hashText,
@@ -1044,8 +1198,6 @@ class OfflinePdfService {
               height: 1.3,
             ),
             maxWidth: textMaxW - 24,
-            maxLines: 2,
-            ellipsis: '…',
           );
           hashTp.paint(
             canvas,
@@ -1074,7 +1226,10 @@ class OfflinePdfService {
       footerLeftTp.paint(canvas, const Offset(marginX, h - 64));
 
       final footerRightTp = layoutText(
-        'Trang ${pageIndex + 1} / $totalPages',
+        AppStrings.t(
+          'Trang ${pageIndex + 1} / $totalPages',
+          'Page ${pageIndex + 1} / $totalPages',
+        ),
         const TextStyle(
           color: Color(0xFF475569),
           fontSize: 15,
@@ -1088,12 +1243,22 @@ class OfflinePdfService {
       );
 
       picture = recorder.endRecording();
-      pageImage = await picture.toImage(_pageWidth, _pageHeight);
-      final raw = await pageImage.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (raw == null) {
-        throw StateError('Không thể đọc dữ liệu điểm ảnh trang báo cáo PDF.');
+      final verifiedRgba = await WatermarkService.rasterizePictureVerified(
+        picture,
+        width: _pageWidth,
+        height: _pageHeight,
+        format: ui.ImageByteFormat.rawRgba,
+        isTransparentOverlay: false,
+      );
+      if (verifiedRgba == null) {
+        throw StateError(
+          AppStrings.t(
+            'Không thể đọc dữ liệu điểm ảnh trang báo cáo PDF.',
+            'Unable to read PDF report page pixel data.',
+          ),
+        );
       }
-      rgbaBytes = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
+      rgbaBytes = verifiedRgba;
     } finally {
       for (final tp in painters) {
         tp.dispose();
@@ -1101,7 +1266,6 @@ class OfflinePdfService {
       for (final imgItem in decodedThumbs) {
         imgItem?.dispose();
       }
-      pageImage?.dispose();
       picture?.dispose();
     }
 
@@ -1109,7 +1273,7 @@ class OfflinePdfService {
   }
 
   Future<Uint8List> _encodeRgbaToJpeg(Uint8List rgbaBytes) async {
-    if (!kIsWeb && Platform.isAndroid) {
+    if (Platform.isAndroid) {
       try {
         final nativeBytes = await _imageEncodeChannel.invokeMethod<Uint8List>(
           'encodeRgbaToJpeg',

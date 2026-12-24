@@ -127,6 +127,50 @@ void main() {
         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  FUL_20261208.jpg',
       );
     });
+
+    test('compactCodeFromSha256, shortSha256, and verifyCompactCode Crockford Base32 codec', () {
+      const abcSha =
+          'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD';
+      final compact = StorageService.compactCodeFromSha256(abcSha);
+      expect(compact, 'Q9W1-DFWF-077Y-MGA1');
+      expect(compact, matches(RegExp(r'^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$')));
+      expect(compact, isNot(contains(RegExp(r'[ILOU]'))));
+
+      final short = StorageService.shortSha256(abcSha);
+      expect(short, 'SHA:Q9W1-DFWF-077Y-MGA1');
+      expect(short, isNot(contains('...')));
+      expect(short, isNot(contains('…')));
+      expect(StorageService.shortSha256(''), '');
+      expect(StorageService.compactCodeFromSha256('not-hex'), '');
+
+      // Valid matches: canonical, lowercase, no dashes/spaces, prefixes, Crockford O->0 / I,L->1
+      expect(StorageService.verifyCompactCode(compact, abcSha), isTrue);
+      expect(StorageService.verifyCompactCode(short, abcSha), isTrue);
+      expect(
+        StorageService.verifyCompactCode('sha256: q9w1 dfwf o77y mga1', abcSha),
+        isTrue,
+      );
+      expect(
+        StorageService.verifyCompactCode('SHA-256:q9w1-dfwf-077y-mgal', abcSha),
+        isTrue,
+      );
+      expect(
+        StorageService.verifyCompactCode('SHA:Q9W1DFWF077YMGAI', abcSha),
+        isTrue,
+      );
+
+      // Tamper / mismatch rejection
+      expect(StorageService.verifyCompactCode('SHA:Q9W1-DFWF-077Y-MGA2', abcSha), isFalse);
+      expect(StorageService.verifyCompactCode('SHA:Q9W1-DFWF-077Y', abcSha), isFalse);
+      expect(StorageService.verifyCompactCode('', abcSha), isFalse);
+      expect(
+        StorageService.verifyCompactCode(
+          short,
+          'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855',
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('Tamper-evident seals, dual-hash, chain, and verification', () {
@@ -313,6 +357,93 @@ void main() {
           ],
         );
         expect(manifestHash.length, 64);
+      } finally {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test(
+        'watermarkSealCode and rawSha256 persist and verify even when saveOriginal == false',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('fulook_wm_seal_no_orig_');
+      try {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathChannel, (MethodCall call) async {
+          if (call.method == 'getApplicationDocumentsDirectory') {
+            return tempDir.path;
+          }
+          return null;
+        });
+
+        final stampedSrc = File('${tempDir.path}/stamped_only.jpg');
+        final im = img.Image(width: 48, height: 48);
+        img.fill(im, color: img.ColorRgba8(33, 150, 243, 255));
+        final stampedBytes = Uint8List.fromList(img.encodeJpg(im));
+        await stampedSrc.writeAsBytes(stampedBytes);
+
+        // Simulated pre-watermark raw capture SHA-256 when saveOriginal == false (originalRawFile == null).
+        const rawCaptureSha =
+            'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD';
+        final expectedSealCode = StorageService.shortSha256(rawCaptureSha);
+
+        final storage = StorageService.instance;
+        final saved = await storage.savePhoto(
+          stampedSrc,
+          originalRawFile: null,
+          rawSha256: rawCaptureSha,
+          watermarkSealCode: expectedSealCode,
+          metadata: MediaMetadata(
+            timestamp: DateTime(2026, 12, 14, 10, 30, 0),
+            latitude: 21.0285,
+            longitude: 105.8542,
+            burnedIn: true,
+          ),
+        );
+
+        final loaded = await storage.loadMediaMetadata(saved, bypassCache: true);
+        expect(loaded, isNotNull);
+        expect(loaded!.originalPath, isNull);
+        expect(loaded.originalSha256, rawCaptureSha);
+        expect(loaded.rawSha256, rawCaptureSha);
+        expect(loaded.watermarkSealCode, expectedSealCode);
+
+        final okReport = await storage.verifyMediaIntegrity(saved);
+        expect(okReport.status, IntegrityStatus.verified);
+        expect(okReport.watermarkSealValid, isTrue);
+
+        // Compact code verification against raw capture SHA-256 and stamped SHA-256.
+        final compactOkRaw =
+            await storage.verifyMediaWithCompactCode(saved, expectedSealCode);
+        expect(compactOkRaw.status, IntegrityStatus.verified);
+        expect(compactOkRaw.watermarkSealValid, isTrue);
+
+        final stampedCompact = StorageService.shortSha256(loaded.sha256Hash!);
+        final compactOkStamped =
+            await storage.verifyMediaWithCompactCode(saved, stampedCompact);
+        expect(compactOkStamped.status, IntegrityStatus.verified);
+        expect(compactOkStamped.watermarkSealValid, isTrue);
+
+        final compactMismatch = await storage.verifyMediaWithCompactCode(
+          saved,
+          'SHA:0000-0000-0000-0000',
+        );
+        expect(compactMismatch.status, IntegrityStatus.metadataTampered);
+        expect(compactMismatch.watermarkSealValid, isFalse);
+
+        // Tampering watermarkSealCode in sidecar triggers metadataTampered.
+        final metaFile = File(StorageService.metadataPathFor(saved.path));
+        final savedJson =
+            jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+        final tamperedMap = Map<String, dynamic>.from(savedJson)
+          ..['watermarkSealCode'] = 'SHA:0000-0000-0000-0000';
+        await metaFile.writeAsString(jsonEncode(tamperedMap), flush: true);
+
+        final tamperedReport = await storage.verifyMediaIntegrity(saved);
+        expect(tamperedReport.status, IntegrityStatus.metadataTampered);
+        expect(tamperedReport.watermarkSealValid, isFalse);
       } finally {
         if (await tempDir.exists()) {
           await tempDir.delete(recursive: true);

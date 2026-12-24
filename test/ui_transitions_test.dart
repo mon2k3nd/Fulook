@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/main.dart';
@@ -11,6 +13,19 @@ import 'package:fulook/theme/fulook_theme.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+const List<String> _mockChannels = [
+  'com.fulook.fulook/camera_lens',
+  'com.fulook.fulook/compass',
+  'com.fulook.fulook/gnss',
+  'com.fulook.fulook/level',
+  'com.fulook.fulook/env',
+  'com.fulook.fulook/environment',
+  'com.fulook.fulook/orientation',
+  'com.fulook.fulook/integrity',
+  'com.fulook.fulook/network',
+  'plugins.flutter.io/path_provider',
+];
 
 void _setViewport(WidgetTester tester, Size size) {
   tester.view.physicalSize = size;
@@ -42,21 +57,18 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await SharedPreferences.getInstance();
-    for (final ch in [
-      'com.fulook.fulook/compass',
-      'com.fulook.fulook/gnss',
-      'com.fulook.fulook/level',
-      'com.fulook.fulook/env',
-      'com.fulook.fulook/environment',
-      'com.fulook.fulook/orientation',
-      'com.fulook.fulook/integrity',
-    ]) {
+    for (final ch in _mockChannels) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
+          .setMockMethodCallHandler(MethodChannel(ch), (call) async {
+        if (ch == 'com.fulook.fulook/network') return true;
+        if (ch == 'plugins.flutter.io/path_provider') return '.';
+        return null;
+      });
     }
     LocationService.instance.debugSecurityCheckOverride = null;
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
+    LocationService.instance.debugResetEnvironmentForTest();
     await LocationService.instance.clearDistanceAnchor();
     StorageService.instance.clearMemoryCacheForTest();
     SettingsController.instance.debugResetForTest();
@@ -64,132 +76,254 @@ void main() {
   });
 
   tearDown(() async {
+    debugDefaultTargetPlatformOverride = null;
+    SettingsController.instance.debugResetForTest();
     LocationService.instance.debugSecurityCheckOverride = null;
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
+    LocationService.instance.debugResetEnvironmentForTest();
     await LocationService.instance.clearDistanceAnchor();
     StorageService.instance.clearMemoryCacheForTest();
-    for (final ch in [
-      'com.fulook.fulook/compass',
-      'com.fulook.fulook/gnss',
-      'com.fulook.fulook/level',
-      'com.fulook.fulook/env',
-      'com.fulook.fulook/environment',
-      'com.fulook.fulook/orientation',
-      'com.fulook.fulook/integrity',
-    ]) {
+    for (final ch in _mockChannels) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(ch), null);
     }
   });
 
   group('Shared FulookTransitions & Hero tag flights', () {
-    test('FulookHeroTags and FulookTransitions produce consistent tags & routes', () {
-      expect(FulookHeroTags.photoHeroTag('/a/b.jpg'), 'gallery_photo_/a/b.jpg');
-      expect(
-        FulookTransitions.slideFadeRoute<void>(page: const SizedBox()),
-        isA<PageRoute<void>>(),
-      );
-      expect(
-        FulookTransitions.verticalSheetRoute<void>(page: const SizedBox()),
-        isA<PageRoute<void>>(),
-      );
-      expect(
-        FulookTransitions.fadeScaleRoute<void>(page: const SizedBox()),
-        isA<PageRoute<void>>(),
-      );
-    });
+    test(
+      'FulookHeroTags and FulookTransitions produce consistent tags & routes',
+      () {
+        expect(
+          FulookHeroTags.photoHeroTag('/a/b.jpg'),
+          'gallery_photo_/a/b.jpg',
+        );
+        expect(
+          FulookTransitions.slideFadeRoute<void>(page: const SizedBox()),
+          isA<PageRoute<void>>(),
+        );
+        expect(
+          FulookTransitions.verticalSheetRoute<void>(page: const SizedBox()),
+          isA<PageRoute<void>>(),
+        );
+        expect(
+          FulookTransitions.fadeScaleRoute<void>(page: const SizedBox()),
+          isA<PageRoute<void>>(),
+        );
+      },
+    );
 
-    testWidgets('SettingsScreen expands/collapses Live Preview and launches StampStudioScreen with shared Hero', (tester) async {
-      _setViewport(tester, const Size(396, 858));
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildFulookTheme(FulookThemeMode.soft),
-          home: const SettingsScreen(),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 250));
+    testWidgets(
+      'SettingsScreen expands/collapses Live Preview and launches StampStudioScreen with shared Hero',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildFulookTheme(FulookThemeMode.soft),
+            home: const SettingsScreen(),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
 
-      expect(find.byKey(const ValueKey('settings_preview_canvas')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('settings_cat_stamp')));
+        await tester.pumpAndSettle();
 
-      // Toggle collapse smoothly via AnimatedSize
-      final toggleBtn = find.byKey(const ValueKey('settings_preview_toggle_btn'));
-      await tester.tap(toggleBtn);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('settings_preview_canvas')), findsNothing);
+        // Scroll to and tap Stamp Studio row -> verticalSheetRoute
+        final studioRow = find.byKey(
+          const ValueKey('settings_open_stamp_studio_btn'),
+        );
+        await tester.scrollUntilVisible(
+          studioRow,
+          150.0,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(studioRow);
+        await tester.pumpAndSettle();
+        expect(find.byType(StampStudioScreen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
-      await tester.tap(toggleBtn);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('settings_preview_canvas')), findsOneWidget);
+    testWidgets(
+      'SettingsScreen GPS & Vệ tinh launches OfflineHubScreen with shared Hero',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildFulookTheme(FulookThemeMode.soft),
+            home: const SettingsScreen(),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
 
-      // Tap Chỉnh tem -> verticalSheetRoute + shared settingsToStudioPreview Hero
-      await tester.tap(
-        find.byKey(const ValueKey('settings_preview_open_studio_btn')),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byType(StampStudioScreen), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('SettingsScreen GPS & Vệ tinh launches OfflineHubScreen with shared Hero', (tester) async {
-      _setViewport(tester, const Size(396, 858));
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildFulookTheme(FulookThemeMode.soft),
-          home: const SettingsScreen(),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 250));
-
-      await tester.tap(find.text('GPS & Vệ tinh'));
-      await tester.pumpAndSettle();
-      expect(find.byType(OfflineHubScreen), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        await tester.tap(find.text('GPS & Vệ tinh'));
+        // Use bounded pumps because OfflineHubScreen can show an indeterminate
+        // CircularProgressIndicator while scanning local storage/map cache.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(OfflineHubScreen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
-  group('SettingsScreen complete control audit', () {
-    testWidgets('0m anchor inline button works cleanly and all rows show accurate descriptions', (tester) async {
-      _setViewport(tester, const Size(396, 858));
-      LocationService.instance.debugApplyPositionForTest(_validPos());
+  group('SettingsScreen & StampStudioScreen complete control audit', () {
+    testWidgets(
+      'SettingsScreen displays honest descriptions including Tiếng chụp ảnh and Stamp Studio entry',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildFulookTheme(FulookThemeMode.soft),
+            home: const SettingsScreen(),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildFulookTheme(FulookThemeMode.soft),
-          home: const SettingsScreen(),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 250));
+        await tester.tap(find.byKey(const ValueKey('settings_cat_stamp')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('settings_open_stamp_studio_btn')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byTooltip('Quay lại').last);
+        await tester.pumpAndSettle();
 
-      final scrollable = find.byType(Scrollable).first;
-      final anchorBtn = find.byKey(const ValueKey('settings_set_anchor_btn'));
-      await tester.scrollUntilVisible(anchorBtn, 160.0, scrollable: scrollable);
-      await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('settings_cat_camera')));
+        await tester.pumpAndSettle();
+        final camScrollable = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .last;
+        await tester.scrollUntilVisible(
+          find.text('Lật gương camera trước'),
+          160.0,
+          scrollable: camScrollable,
+        );
+        await tester.pump();
 
-      expect(anchorBtn, findsOneWidget);
-      await tester.tap(anchorBtn);
-      await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('Lưu ảnh gốc'), findsOneWidget);
+        expect(find.text('Âm thanh màn trập'), findsNothing);
+        expect(find.text('Chụp bằng nút Âm lượng'), findsOneWidget);
+        expect(find.text('Lật gương camera trước'), findsOneWidget);
+        expect(
+          find.text('Nhấn phím Tăng/Giảm âm lượng trên máy để chụp hoặc quay'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byTooltip('Quay lại').last);
+        await tester.pumpAndSettle();
 
-      expect(LocationService.instance.hasDistanceAnchor, isTrue);
-      expect(
-        find.byKey(const ValueKey('settings_clear_anchor_btn')),
-        findsOneWidget,
-      );
+        final notifBtn = find.byKey(const ValueKey('settings_cat_notifications'));
+        await tester.scrollUntilVisible(
+          notifBtn,
+          160.0,
+          scrollable: find
+              .byWidgetPredicate(
+                (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+              )
+              .last,
+        );
+        await tester.tap(notifBtn);
+        await tester.pumpAndSettle();
+        expect(find.text('Tiếng chụp ảnh'), findsOneWidget);
+        expect(
+          find.text('Phát tiếng màn trập khi chụp (tắt để chụp im lặng)'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
 
-      // Verify honest platform/behavior descriptions exist
-      expect(find.text('Lưu ảnh gốc'), findsOneWidget);
-      expect(find.text('Âm thanh màn trập'), findsOneWidget);
-      expect(find.text('Chụp bằng nút Âm lượng'), findsOneWidget);
-      expect(find.text('Lật gương camera trước'), findsOneWidget);
-      expect(
-        find.textContaining('Chỉ hỗ trợ'),
-        findsWidgets,
-      );
+        // Also verify non-Android platform shows honest 'Chỉ hỗ trợ' notices
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            theme: buildFulookTheme(FulookThemeMode.soft),
+            home: SettingsScreen(key: UniqueKey()),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        final iosNotifBtn =
+            find.byKey(const ValueKey('settings_cat_notifications'));
+        await tester.scrollUntilVisible(
+          iosNotifBtn,
+          160.0,
+          scrollable: find
+              .byWidgetPredicate(
+                (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+              )
+              .last,
+        );
+        await tester.tap(iosNotifBtn);
+        await tester.pumpAndSettle();
+        expect(find.text('Tiếng chụp ảnh'), findsOneWidget);
+        expect(find.textContaining('Chỉ hỗ trợ'), findsWidgets);
+        debugDefaultTargetPlatformOverride = null;
+        SettingsController.instance.debugResetForTest();
+      },
+    );
 
-      await tester.tap(find.byKey(const ValueKey('settings_clear_anchor_btn')));
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(LocationService.instance.hasDistanceAnchor, isFalse);
-      expect(tester.takeException(), isNull);
-    });
+    testWidgets(
+      '0m anchor inline buttons in StampStudioScreen Tab 2 set and clear anchor cleanly',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        LocationService.instance.debugApplyPositionForTest(_validPos());
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildFulookTheme(FulookThemeMode.soft),
+            home: const StampStudioScreen(initialTab: 1),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+
+        final scrollable = find
+            .descendant(
+              of: find.byType(ListView).first,
+              matching: find.byType(Scrollable),
+            )
+            .first;
+
+        final anchorLabel = find.text('Khoảng cách từ mốc 0m');
+        await tester.scrollUntilVisible(
+          anchorLabel,
+          180.0,
+          scrollable: scrollable,
+        );
+        await tester.pump();
+
+        final anchorSwitch = find.descendant(
+          of: find.ancestor(of: anchorLabel, matching: find.byType(Row)).first,
+          matching: find.byType(FulookIosSwitch),
+        );
+        await tester.tap(anchorSwitch);
+        await tester.pump(const Duration(milliseconds: 250));
+
+        final setAnchorBtn = find.byKey(
+          const ValueKey('studio_set_anchor_here_btn'),
+        );
+        await tester.scrollUntilVisible(
+          setAnchorBtn,
+          160.0,
+          scrollable: scrollable,
+        );
+        await tester.pump();
+        expect(setAnchorBtn, findsOneWidget);
+        await tester.tap(setAnchorBtn);
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(LocationService.instance.hasDistanceAnchor, isTrue);
+        final clearAnchorBtn = find.byKey(
+          const ValueKey('studio_clear_anchor_btn'),
+        );
+        expect(clearAnchorBtn, findsOneWidget);
+
+        await tester.tap(clearAnchorBtn);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(LocationService.instance.hasDistanceAnchor, isFalse);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

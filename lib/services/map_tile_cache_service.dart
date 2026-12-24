@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -59,14 +60,52 @@ class MapTileCacheService {
   static const double tileSizePx = 256.0;
   static const double _maxMercatorLat = 85.05112878;
   static const int _maxMemoryTiles = 140;
-  static const int _maxConcurrentDownloads = 4;
-  static const Duration _requestTimeout = Duration(seconds: 4);
-  static const String _userAgent = 'FulookFieldCamera/1.0';
+  static const int _maxConcurrentDownloads = 6;
+  static const Duration _requestTimeout = Duration(seconds: 6);
+  static const Duration _offlineCooldown = Duration(seconds: 25);
+  static const Duration _onlineCheckCacheWindow = Duration(seconds: 5);
+  static const MethodChannel _networkChannel =
+      MethodChannel('com.fulook.fulook/network');
+  static const String _userAgent =
+      'Fulook/1.0 (https://fulook.app; mon2k3nd@gmail.com)';
 
   final LinkedHashMap<String, Uint8List> _memoryCache =
       LinkedHashMap<String, Uint8List>();
   final Map<String, Future<Uint8List?>> _inFlight = {};
+  final Queue<Completer<void>> _downloadWaiters = Queue<Completer<void>>();
   int _activeDownloads = 0;
+  DateTime? _networkCooldownUntil;
+  DateTime? _lastOnlineCheckAt;
+  bool? _lastOnlineCheckResult;
+
+  /// Whether HTTP tile downloads are temporarily paused after a network/timeout
+  /// failure or offline detection.
+  bool get isInOfflineCooldown {
+    final until = _networkCooldownUntil;
+    return until != null && DateTime.now().isBefore(until);
+  }
+
+  /// Whether the service recently observed the device to be offline or is in
+  /// its post-failure cooldown window.
+  bool get isKnownOffline {
+    if (isInOfflineCooldown) return true;
+    final checkedAt = _lastOnlineCheckAt;
+    if (_lastOnlineCheckResult == false && checkedAt != null) {
+      return DateTime.now().difference(checkedAt) < _offlineCooldown;
+    }
+    return false;
+  }
+
+  /// Clears the offline circuit-breaker cooldown (e.g. on explicit user refresh).
+  void resetOfflineCooldown() {
+    _networkCooldownUntil = null;
+    _lastOnlineCheckAt = null;
+    _lastOnlineCheckResult = null;
+  }
+
+  void _triggerOfflineCooldown() {
+    _networkCooldownUntil = DateTime.now().add(_offlineCooldown);
+  }
 
   @visibleForTesting
   Directory? debugCacheDirectory;
@@ -75,16 +114,32 @@ class MapTileCacheService {
   Future<Uint8List?> Function(int z, int x, int y)? debugTileFetcher;
 
   Directory? _resolvedDir;
+  Future<Directory?>? _dirResolveInFlight;
   HttpClient? _httpClient;
+
+  /// Releases in-memory tile bytes when the OS signals memory pressure.
+  /// Persisted disk tiles remain intact and reload lazily on demand.
+  void trimMemoryCache() {
+    _memoryCache.clear();
+  }
 
   /// Clears in-memory cache & overrides (intended for unit/widget tests).
   @visibleForTesting
   void debugResetForTest() {
     _memoryCache.clear();
     _inFlight.clear();
+    while (_downloadWaiters.isNotEmpty) {
+      final w = _downloadWaiters.removeFirst();
+      if (!w.isCompleted) w.complete();
+    }
+    _activeDownloads = 0;
     _resolvedDir = null;
+    _dirResolveInFlight = null;
+    _httpClient?.close(force: true);
+    _httpClient = null;
     debugCacheDirectory = null;
     debugTileFetcher = null;
+    resetOfflineCooldown();
   }
 
   /// Clamps latitude to standard Web Mercator bounds `[-85.05112878, 85.05112878]`.
@@ -114,8 +169,8 @@ class MapTileCacheService {
 
   /// Inverse Web Mercator mapping from normalized `[0..1]` world fraction to `(lat, lng)`.
   static ({double lat, double lng}) worldFractionToLatLng(double nx, double ny) {
-    final safeX = nx.clamp(0.0, 1.0);
-    final safeY = ny.clamp(0.0, 1.0);
+    final safeX = nx.isFinite ? nx.clamp(0.0, 1.0) : 0.5;
+    final safeY = ny.isFinite ? ny.clamp(0.0, 1.0) : 0.5;
     final lng = safeX * 360.0 - 180.0;
     final n = math.pi - 2.0 * math.pi * safeY;
     final lat = 180.0 / math.pi * math.atan(0.5 * (math.exp(n) - math.exp(-n)));
@@ -187,7 +242,11 @@ class MapTileCacheService {
     required double zoom,
     required Size viewportSize,
   }) {
-    final worldPx = tileSizePx * math.pow(2.0, zoom);
+    if (!viewportSize.width.isFinite || !viewportSize.height.isFinite) {
+      return Offset.zero;
+    }
+    final safeZoom = zoom.isFinite ? zoom.clamp(0.0, 19.0) : 13.0;
+    final worldPx = tileSizePx * math.pow(2.0, safeZoom);
     final centerFrac = latLngToWorldFraction(centerLat, centerLng);
     final ptFrac = latLngToWorldFraction(lat, lng);
     return Offset(
@@ -204,10 +263,13 @@ class MapTileCacheService {
     required double zoom,
     required Size viewportSize,
   }) {
-    final worldPx = tileSizePx * math.pow(2.0, zoom);
+    final safeZoom = zoom.isFinite ? zoom.clamp(0.0, 19.0) : 13.0;
+    final safeW = viewportSize.width.isFinite ? math.max(1.0, viewportSize.width) : 256.0;
+    final safeH = viewportSize.height.isFinite ? math.max(1.0, viewportSize.height) : 256.0;
+    final worldPx = tileSizePx * math.pow(2.0, safeZoom);
     final centerFrac = latLngToWorldFraction(centerLat, centerLng);
-    final halfW = (viewportSize.width * 0.5) / worldPx;
-    final halfH = (viewportSize.height * 0.5) / worldPx;
+    final halfW = (safeW * 0.5) / worldPx;
+    final halfH = (safeH * 0.5) / worldPx;
     final nw = worldFractionToLatLng(centerFrac.dx - halfW, centerFrac.dy - halfH);
     final se = worldFractionToLatLng(centerFrac.dx + halfW, centerFrac.dy + halfH);
     return GeoBoundsBox(
@@ -226,6 +288,12 @@ class MapTileCacheService {
     required int zoom,
     required Size viewportSize,
   }) {
+    if (!viewportSize.width.isFinite ||
+        !viewportSize.height.isFinite ||
+        viewportSize.width <= 0 ||
+        viewportSize.height <= 0) {
+      return const [];
+    }
     final safeZ = zoom.clamp(0, 19);
     final n = 1 << safeZ;
     final worldPx = tileSizePx * n;
@@ -234,12 +302,13 @@ class MapTileCacheService {
     final originX = viewportSize.width * 0.5 - centerFrac.dx * worldPx;
     final originY = viewportSize.height * 0.5 - centerFrac.dy * worldPx;
 
-    final startTileX = (-originX / tileSizePx).floor();
-    final endTileX = ((viewportSize.width - originX) / tileSizePx).floor();
+    final startTileX = (-originX / tileSizePx).floor() - 1;
+    final endTileX = ((viewportSize.width - originX) / tileSizePx).floor() + 1;
     final startTileY =
-        ((-originY / tileSizePx).floor()).clamp(0, n - 1);
+        ((-originY / tileSizePx).floor() - 1).clamp(0, n - 1);
     final endTileY =
-        (((viewportSize.height - originY) / tileSizePx).floor()).clamp(0, n - 1);
+        (((viewportSize.height - originY) / tileSizePx).floor() + 1)
+            .clamp(0, n - 1);
 
     final result = <({MapTileCoord coord, Rect rect})>[];
     for (int ty = startTileY; ty <= endTileY; ty++) {
@@ -281,19 +350,27 @@ class MapTileCacheService {
       }
       return debugCacheDirectory;
     }
-    if (kIsWeb) return null;
     if (_resolvedDir != null) return _resolvedDir;
-    try {
-      final support = await getApplicationSupportDirectory();
-      final dir = Directory('${support.path}${Platform.pathSeparator}map_tiles');
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
+    final pendingDir = _dirResolveInFlight;
+    if (pendingDir != null) return pendingDir;
+    final future = () async {
+      try {
+        final support = await getApplicationSupportDirectory();
+        final dir =
+            Directory('${support.path}${Platform.pathSeparator}map_tiles_v4');
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        _resolvedDir = dir;
+        return dir;
+      } catch (_) {
+        return null;
+      } finally {
+        _dirResolveInFlight = null;
       }
-      _resolvedDir = dir;
-      return dir;
-    } catch (_) {
-      return null;
-    }
+    }();
+    _dirResolveInFlight = future;
+    return future;
   }
 
   Future<File?> _tileFile(int z, int x, int y) async {
@@ -304,13 +381,95 @@ class MapTileCacheService {
     );
   }
 
+  /// Checks native connectivity via `com.fulook.fulook/network` (`isOnline`).
+  /// Safely returns `true` when the platform channel is unavailable (e.g. unit tests).
+  Future<bool> isOnline() async {
+    final now = DateTime.now();
+    if (_lastOnlineCheckAt != null &&
+        _lastOnlineCheckResult != null &&
+        now.difference(_lastOnlineCheckAt!) < _onlineCheckCacheWindow) {
+      return _lastOnlineCheckResult!;
+    }
+    try {
+      final result = await _networkChannel
+          .invokeMethod<bool>('isOnline')
+          .timeout(const Duration(milliseconds: 350));
+      final online = result ?? true;
+      _lastOnlineCheckAt = DateTime.now();
+      _lastOnlineCheckResult = online;
+      if (!online) {
+        _triggerOfflineCooldown();
+      }
+      return online;
+    } on MissingPluginException {
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static bool _isValidTileImageBytes(Uint8List bytes) {
+    if (bytes.length < 12) return false;
+    // PNG: 89 50 4E 47
+    if (bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return true;
+    }
+    // JPEG: FF D8 FF
+    if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+      return true;
+    }
+    // WebP: RIFF....WEBP
+    if (bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<({Uint8List? bytes, File? diskFile})> _loadDiskTile(
+    MapTileCoord coord,
+  ) async {
+    File? diskFile;
+    try {
+      diskFile = await _tileFile(coord.z, coord.x, coord.y);
+      if (diskFile != null && await diskFile.exists()) {
+        final diskBytes = await diskFile.readAsBytes();
+        if (diskBytes.length > 64) {
+          _putMemoryTile(coord.cacheKey, diskBytes);
+          return (bytes: diskBytes, diskFile: diskFile);
+        }
+      }
+    } catch (_) {}
+    return (bytes: null, diskFile: diskFile);
+  }
+
   /// Returns cached PNG tile bytes from memory/disk when available (100% offline),
-  /// otherwise downloads from OpenStreetMap and persists to disk. Returns `null`
-  /// cleanly on Web, offline uncached tiles, or errors.
-  Future<Uint8List?> getTileBytes(int z, int x, int y) {
+  /// otherwise downloads from OpenStreetMap and persists to disk unless
+  /// [cacheOnly] is `true`, the device is offline, or the circuit-breaker
+  /// cooldown is active. Returns `null` cleanly on Web, offline uncached tiles,
+  /// or errors.
+  Future<Uint8List?> getTileBytes(
+    int z,
+    int x,
+    int y, {
+    bool cacheOnly = false,
+  }) {
     final coord = MapTileCoord(z, x, y);
     final mem = peekMemoryTile(coord.z, coord.x, coord.y);
     if (mem != null) return SynchronousFuture<Uint8List?>(mem);
+
+    if (cacheOnly) {
+      return _loadDiskTile(coord).then((res) => res.bytes);
+    }
 
     final key = coord.cacheKey;
     final pending = _inFlight[key];
@@ -327,44 +486,74 @@ class MapTileCacheService {
     final key = coord.cacheKey;
 
     // 1. Persistent disk cache (works 100% offline!)
-    File? diskFile;
-    if (!kIsWeb) {
-      try {
-        diskFile = await _tileFile(coord.z, coord.x, coord.y);
-        if (diskFile != null && await diskFile.exists()) {
-          final diskBytes = await diskFile.readAsBytes();
-          if (diskBytes.length > 64) {
-            _putMemoryTile(key, diskBytes);
-            return diskBytes;
-          }
-        }
-      } catch (_) {}
+    final diskResult = await _loadDiskTile(coord);
+    if (diskResult.bytes != null) {
+      return diskResult.bytes;
+    }
+    final diskFile = diskResult.diskFile;
+
+    // 2. Circuit-breaker & connectivity check before any network fetch
+    if (isInOfflineCooldown) {
+      return null;
+    }
+    if (!await isOnline()) {
+      return null;
     }
 
-    // 2. Network fetch (or injected test fetcher) with bounded concurrency
-    if (_activeDownloads >= _maxConcurrentDownloads && debugTileFetcher == null) {
-      return null;
+    // 3. Network fetch (or injected test fetcher) with bounded concurrency queue
+    if (debugTileFetcher == null) {
+      while (_activeDownloads >= _maxConcurrentDownloads) {
+        if (isInOfflineCooldown) {
+          if (_downloadWaiters.isNotEmpty) {
+            _downloadWaiters.removeFirst().complete();
+          }
+          return null;
+        }
+        final waiter = Completer<void>();
+        _downloadWaiters.addLast(waiter);
+        await waiter.future;
+      }
+      if (isInOfflineCooldown) {
+        if (_downloadWaiters.isNotEmpty) {
+          _downloadWaiters.removeFirst().complete();
+        }
+        return null;
+      }
     }
 
     _activeDownloads++;
     try {
       Uint8List? fetched;
       if (debugTileFetcher != null) {
-        fetched = await debugTileFetcher!(coord.z, coord.x, coord.y);
-      } else if (!kIsWeb) {
+        try {
+          fetched = await debugTileFetcher!(coord.z, coord.x, coord.y);
+        } on TimeoutException {
+          _triggerOfflineCooldown();
+          return null;
+        } on SocketException {
+          _triggerOfflineCooldown();
+          return null;
+        } on HttpException {
+          _triggerOfflineCooldown();
+          return null;
+        }
+      } else {
         fetched = await _fetchFromOsm(coord);
       }
-      if (fetched == null || fetched.length <= 64) {
+      if (fetched == null ||
+          fetched.length <= 64 ||
+          !_isValidTileImageBytes(fetched)) {
         return null;
       }
 
+      _networkCooldownUntil = null;
       _putMemoryTile(key, fetched);
       if (diskFile != null) {
         try {
           await diskFile.parent.create(recursive: true);
           await diskFile.writeAsBytes(fetched, flush: true);
           _writesSincePrune++;
-          if (_writesSincePrune >= 20) {
+          if (_writesSincePrune >= 100) {
             _writesSincePrune = 0;
             unawaited(pruneDiskCacheIfNeeded());
           }
@@ -375,34 +564,102 @@ class MapTileCacheService {
       return null;
     } finally {
       _activeDownloads = math.max(0, _activeDownloads - 1);
+      if (_downloadWaiters.isNotEmpty) {
+        _downloadWaiters.removeFirst().complete();
+      }
     }
   }
 
   Future<Uint8List?> _fetchFromOsm(MapTileCoord coord) async {
+    final primary = await _fetchTileFromUri(
+      Uri.https(
+        'tile.openstreetmap.org',
+        '/${coord.z}/${coord.x}/${coord.y}.png',
+      ),
+    );
+    if (primary != null &&
+        primary.length > 64 &&
+        _isValidTileImageBytes(primary)) {
+      return primary;
+    }
+    // Fallback to CartoDB Voyager CDN if OSM rate-limits or blocks User-Agent.
+    final fallback = await _fetchTileFromUri(
+      Uri.https(
+        'basemaps.cartocdn.com',
+        '/rastertiles/voyager/${coord.z}/${coord.x}/${coord.y}.png',
+      ),
+    );
+    if (fallback != null &&
+        fallback.length > 64 &&
+        _isValidTileImageBytes(fallback)) {
+      return fallback;
+    }
+    return null;
+  }
+
+  Future<Uint8List?> _fetchTileFromUri(Uri uri) async {
     final client = _httpClient ??= HttpClient()
       ..connectionTimeout = _requestTimeout
       ..idleTimeout = const Duration(seconds: 6);
+    HttpClientRequest? req;
     try {
-      final uri = Uri.https(
-        'tile.openstreetmap.org',
-        '/${coord.z}/${coord.x}/${coord.y}.png',
-      );
-      final req = await client.getUrl(uri).timeout(_requestTimeout);
+      req = await client.getUrl(uri).timeout(_requestTimeout);
       req.headers.set(HttpHeaders.userAgentHeader, _userAgent);
       final resp = await req.close().timeout(_requestTimeout);
+      req = null;
       if (resp.statusCode != HttpStatus.ok) {
-        await resp.drain<void>();
+        await resp
+            .drain<void>()
+            .timeout(const Duration(seconds: 2), onTimeout: () {});
+        if (resp.statusCode >= 500) {
+          _triggerOfflineCooldown();
+        }
         return null;
       }
+      final completer = Completer<Uint8List?>();
       final builder = BytesBuilder(copy: false);
-      await for (final chunk in resp.timeout(_requestTimeout)) {
-        builder.add(chunk);
-        if (builder.length > 512 * 1024) {
-          return null;
-        }
-      }
-      return builder.takeBytes();
+      late final StreamSubscription<List<int>> sub;
+      sub = resp.timeout(_requestTimeout).listen(
+        (chunk) {
+          builder.add(chunk);
+          if (builder.length > 512 * 1024) {
+            builder.clear();
+            if (!completer.isCompleted) completer.complete(null);
+            unawaited(
+              sub.cancel().timeout(
+                    const Duration(seconds: 2),
+                    onTimeout: () {},
+                  ),
+            );
+          }
+        },
+        onError: (Object err, StackTrace st) {
+          if (!completer.isCompleted) completer.completeError(err, st);
+        },
+        onDone: () {
+          if (!completer.isCompleted) completer.complete(builder.takeBytes());
+        },
+        cancelOnError: true,
+      );
+      return await completer.future;
+    } on TimeoutException {
+      req?.abort();
+      _triggerOfflineCooldown();
+      return null;
+    } on SocketException {
+      req?.abort();
+      _triggerOfflineCooldown();
+      return null;
+    } on HandshakeException {
+      req?.abort();
+      _triggerOfflineCooldown();
+      return null;
+    } on HttpException {
+      req?.abort();
+      _triggerOfflineCooldown();
+      return null;
     } catch (_) {
+      req?.abort();
       return null;
     }
   }
@@ -412,7 +669,6 @@ class MapTileCacheService {
   int _writesSincePrune = 0;
 
   Future<int> getDiskCacheBytes() async {
-    if (kIsWeb) return 0;
     try {
       final root = await _resolveCacheDir();
       if (root == null || !await root.exists()) return 0;
@@ -432,19 +688,22 @@ class MapTileCacheService {
 
   Future<void> clearCache() async {
     _memoryCache.clear();
-    if (kIsWeb) return;
+    _resolvedDir = null;
+    _writesSincePrune = 0;
     try {
       final root = await _resolveCacheDir();
       if (root != null && await root.exists()) {
         await root.delete(recursive: true);
       }
-    } catch (_) {}
+      _resolvedDir = null;
+    } catch (e) {
+      debugPrint('MapTileCacheService.clearCache error: $e');
+    }
   }
 
   Future<void> pruneDiskCacheIfNeeded({
     int maxBytes = maxDiskCacheBytes,
   }) async {
-    if (kIsWeb) return;
     try {
       final root = await _resolveCacheDir();
       if (root == null || !await root.exists()) return;
@@ -470,5 +729,72 @@ class MapTileCacheService {
         } catch (_) {}
       }
     } catch (_) {}
+  }
+
+  bool _isPrefetching = false;
+  double? _lastPrefetchLat;
+  double? _lastPrefetchLng;
+  DateTime? _lastPrefetchAt;
+
+  /// Proactively downloads surrounding offline map tiles (zoom 15, 16, 17, 3x3
+  /// grid around [lat], [lng]) whenever the device is online, so mini-map and
+  /// gallery map keep working seamlessly if the user enters a no-signal zone.
+  Future<void> prefetchAreaTiles({
+    required double lat,
+    required double lng,
+  }) async {
+    if (_isPrefetching) return;
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+
+    final now = DateTime.now();
+    if (_lastPrefetchAt != null &&
+        _lastPrefetchLat != null &&
+        _lastPrefetchLng != null) {
+      final elapsed = now.difference(_lastPrefetchAt!);
+      final dLat = (lat - _lastPrefetchLat!).abs();
+      final dLng = (lng - _lastPrefetchLng!).abs();
+      // ~250m threshold (~0.0023 deg) or 3 minutes cooldown
+      if (elapsed < const Duration(minutes: 3) &&
+          dLat < 0.0023 &&
+          dLng < 0.0023) {
+        return;
+      }
+    }
+
+    _isPrefetching = true;
+    try {
+      final online = await isOnline();
+      if (!online) return;
+
+      _lastPrefetchAt = now;
+      _lastPrefetchLat = lat;
+      _lastPrefetchLng = lng;
+
+      final coords = <MapTileCoord>[];
+      for (final z in const [17, 16, 15]) {
+        final center = latLngToTile(lat, lng, z);
+        final n = 1 << z;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            final tx = ((center.x + dx) % n + n) % n;
+            final ty = (center.y + dy).clamp(0, n - 1);
+            coords.add(MapTileCoord(z, tx, ty));
+          }
+        }
+      }
+
+      // Fetch 2 tiles at a time so network & disk stay responsive
+      for (int i = 0; i < coords.length; i += 2) {
+        if (!await isOnline()) break;
+        final batch = coords.sublist(i, math.min(i + 2, coords.length));
+        await Future.wait(
+          batch.map((c) => getTileBytes(c.z, c.x, c.y, cacheOnly: false)),
+        );
+      }
+      await pruneDiskCacheIfNeeded();
+    } catch (_) {
+    } finally {
+      _isPrefetching = false;
+    }
   }
 }

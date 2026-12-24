@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../l10n/app_strings.dart';
 
 /// Visual themes for FULOOK.
 /// Default is [FulookThemeMode.soft] ("Sáng dịu" Soft Daylight).
@@ -11,11 +12,11 @@ enum FulookThemeMode {
   String get displayName {
     switch (this) {
       case FulookThemeMode.soft:
-        return 'Sáng dịu';
+        return AppStrings.t('Sáng dịu', 'Soft');
       case FulookThemeMode.white:
-        return 'Sáng trắng';
+        return AppStrings.t('Sáng trắng', 'Light');
       case FulookThemeMode.dark:
-        return 'Tối dịu';
+        return AppStrings.t('Tối dịu', 'Dark');
     }
   }
 
@@ -61,23 +62,23 @@ class FulookColors extends ThemeExtension<FulookColors> {
     required this.isDark,
   });
 
-  /// Soft Daylight (default): clean white monochrome canvas.
+  /// Soft Daylight (default): warm alabaster / eye-comfort paper canvas.
   static const FulookColors soft = FulookColors(
-    bgChrome: Color(0xFFFFFFFF),
-    bgElevated: Color(0xFFFAFAFA),
-    bgCard: Color(0xFFFFFFFF),
-    bgControl: Color(0xFFF3F4F6),
-    sky: Color(0xFFFFFFFF),
-    skyDeep: Color(0xFF18181B),
-    skyText: Color(0xFF18181B),
-    skyTint: Color(0xFFF4F4F5),
-    ink: Color(0xFF0F172A),
-    ink2: Color(0xFF475569),
-    muted: Color(0xFF94A3B8),
-    hairline: Color(0x140F172A),
-    shutterCore: Color(0xFFFFFFFF),
-    shutterBorder: Color(0xFFD4D4D8),
-    dialFade: Color(0xFFFFFFFF),
+    bgChrome: Color(0xFFF6F1E7),
+    bgElevated: Color(0xFFFDFBF7),
+    bgCard: Color(0xFFFDFBF7),
+    bgControl: Color(0xFFEBE4D6),
+    sky: Color(0xFFFDFBF7),
+    skyDeep: Color(0xFF292524),
+    skyText: Color(0xFF292524),
+    skyTint: Color(0xFFEDE6D8),
+    ink: Color(0xFF1C1917),
+    ink2: Color(0xFF57534E),
+    muted: Color(0xFF8C8479),
+    hairline: Color(0x181C1917),
+    shutterCore: Color(0xFFFDFBF7),
+    shutterBorder: Color(0xFFC8BFB0),
+    dialFade: Color(0xFFF6F1E7),
     isDark: false,
   );
 
@@ -101,22 +102,22 @@ class FulookColors extends ThemeExtension<FulookColors> {
     isDark: false,
   );
 
-  /// Soft Dark: `#0E141B` unified low-glare dark canvas with white accents.
+  /// Soft Dark: `#0E141B` unified low-glare dark canvas with high-contrast text.
   static const FulookColors dark = FulookColors(
     bgChrome: Color(0xFF0E141B),
     bgElevated: Color(0xFF131B25),
     bgCard: Color(0xFF1B2633),
-    bgControl: Color(0xFF1E293B),
+    bgControl: Color(0xFF223042),
     sky: Color(0xFFFFFFFF),
     skyDeep: Color(0xFFFFFFFF),
     skyText: Color(0xFFFFFFFF),
-    skyTint: Color(0x26FFFFFF),
-    ink: Color(0xFFF1F5F9),
-    ink2: Color(0xFF94A3B8),
-    muted: Color(0xFF64748B),
-    hairline: Color(0x14FFFFFF),
+    skyTint: Color(0x2EFFFFFF),
+    ink: Color(0xFFF8FAFC),
+    ink2: Color(0xFFCBD5E1),
+    muted: Color(0xFF94A3B8),
+    hairline: Color(0x24FFFFFF),
     shutterCore: Color(0xFFFFFFFF),
-    shutterBorder: Color(0x99FFFFFF),
+    shutterBorder: Color(0xB3FFFFFF),
     dialFade: Color(0xFF0E141B),
     isDark: true,
   );
@@ -222,22 +223,24 @@ extension FulookThemeContext on BuildContext {
 SystemUiOverlayStyle fulookSystemUiOverlay(FulookThemeMode mode) {
   final colors = FulookColors.forMode(mode);
   if (colors.isDark) {
-    return SystemUiOverlayStyle(
+    return const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: Brightness.light,
       statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: colors.bgChrome,
+      systemNavigationBarColor: Colors.transparent,
       systemNavigationBarIconBrightness: Brightness.light,
       systemNavigationBarDividerColor: Colors.transparent,
+      systemNavigationBarContrastEnforced: false,
     );
   }
-  return SystemUiOverlayStyle(
+  return const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.dark,
     statusBarBrightness: Brightness.light,
-    systemNavigationBarColor: colors.bgChrome,
+    systemNavigationBarColor: Colors.transparent,
     systemNavigationBarIconBrightness: Brightness.dark,
     systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarContrastEnforced: false,
   );
 }
 

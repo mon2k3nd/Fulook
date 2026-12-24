@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="fulook_photo"
+        android:enabled="true"
+        android:icon="@mipmap/ic_fulook"
+        android:shortcutShortLabel="@string/shortcut_photo_short"
+        android:shortcutLongLabel="@string/shortcut_photo_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.fulook.fulook"
+            android:targetClass="com.fulook.fulook.MainActivity">
+            <extra
+                android:name="fulook_launch_mode"
+                android:value="photo" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="fulook_video"
+        android:enabled="true"
+        android:icon="@mipmap/ic_fulook"
+        android:shortcutShortLabel="@string/shortcut_video_short"
+        android:shortcutLongLabel="@string/shortcut_video_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.fulook.fulook"
+            android:targetClass="com.fulook.fulook.MainActivity">
+            <extra
+                android:name="fulook_launch_mode"
+                android:value="video" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="fulook_scan"
+        android:enabled="true"
+        android:icon="@mipmap/ic_fulook"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.fulook.fulook"
+            android:targetClass="com.fulook.fulook.MainActivity">
+            <extra
+                android:name="fulook_launch_mode"
+                android:value="scan" />
+        </intent>
+    </shortcut>
+</shortcuts>

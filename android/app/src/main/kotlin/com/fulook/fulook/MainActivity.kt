@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -28,26 +29,47 @@ import android.media.CamcorderProfile
 import android.media.MediaActionSound
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
+import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.SoundEffectConstants
+import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.location.LocationCompat
 import androidx.core.location.altitude.AltitudeConverterCompat
+import androidx.core.view.WindowCompat
+import com.google.android.play.core.appupdate.AppUpdateManager
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.appupdate.AppUpdateOptions
+import com.google.android.play.core.install.InstallStateUpdatedListener
+import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.InstallStatus
+import com.google.android.play.core.install.model.UpdateAvailability
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.Crop
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
@@ -70,8 +92,10 @@ import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -96,8 +120,12 @@ class MainActivity : FlutterActivity() {
         private const val VOLUME_SHUTTER_CHANNEL = "com.fulook.fulook/volume_shutter"
         private const val VOLUME_SHUTTER_CTRL_CHANNEL = "com.fulook.fulook/volume_shutter_ctrl"
         private const val CAMERA_LENS_CHANNEL = "com.fulook.fulook/camera_lens"
+        private const val APP_UPDATE_CHANNEL = "com.fulook.fulook/app_update"
         private const val MEDIA_PICKER_CHANNEL = "com.fulook.fulook/media_picker"
+        private const val DAILY_REMINDER_CHANNEL = "com.fulook.fulook/daily_reminder"
+        private const val SEASONAL_ICON_CHANNEL = "com.fulook.fulook/seasonal_icon"
         private const val REQ_PICK_LOGO_IMAGE = 7401
+        private const val REQ_DELETE_DCIM_MEDIA = 9402
         private const val MAX_LOGO_PICKER_BYTES = 12 * 1024 * 1024
         private const val GEOCODER_API33_TIMEOUT_MS = 4000L
 
@@ -151,6 +179,11 @@ class MainActivity : FlutterActivity() {
     private var compassListener: SensorEventListener? = null
     private var compassSink: EventChannel.EventSink? = null
     private var compassActive = false
+    @Volatile
+    private var compassDeclinationDeg = 0.0
+    @Volatile
+    private var compassHasDeclination = false
+    private var lastDeclinationProbeElapsedMs = 0L
 
     // Active GNSS skyplot callback state (stored as Any? for API 21-23 class-verifier safety)
     private var gnssCallback: Any? = null
@@ -176,6 +209,19 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var isActivityInForeground = false
     private var pendingLogoPickerResult: MethodChannel.Result? = null
+    private data class QueuedDcimDelete(
+        val uris: List<Uri>,
+        val alreadyDeletedCount: Int,
+        val result: MethodChannel.Result
+    )
+
+    private var pendingDeleteDcimResult: MethodChannel.Result? = null
+    private var pendingDeleteDcimCount: Int = 0
+    private val queuedDcimDeletes = ArrayDeque<QueuedDcimDelete>()
+    private var appUpdateManager: AppUpdateManager? = null
+    private var appUpdateChannel: MethodChannel? = null
+    private var installStateListener: InstallStateUpdatedListener? = null
+    private val inAppUpdateReqCode = 9042
 
     // Cached native audio resources
     private var mediaActionSound: MediaActionSound? = null
@@ -187,14 +233,50 @@ class MainActivity : FlutterActivity() {
     private val imageEncodeExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     // Dedicated background executor for off-main-thread Android Geocoder reverse geocoding
     private val geocoderExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    // Dedicated background executor for offline MSL altitude conversion (isolated from Geocoder IPC)
+    private val mslExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    // Bounded background executor for MediaStore DCIM sync, listing, deletion, and video frame extraction
+    private val mediaIoExecutor: ExecutorService = Executors.newFixedThreadPool(3)
+    // Dedicated multi-threaded executor for camera/sensor/location capability probes (never starved by JPEG encoding)
+    private val cameraProbeExecutor: ExecutorService = Executors.newFixedThreadPool(3)
     private val burnJobQueue = ArrayDeque<PendingBurnJob>()
     private var activeBurnJob: ActiveBurnJob? = null
     @Volatile
     private var isActivityDestroyed = false
 
+    private var pendingLaunchMode: String? = null
+    private var cameraLensChannel: MethodChannel? = null
+    private var integrityBridge: IntegrityBridge? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        pendingLaunchMode = intent?.getStringExtra("fulook_launch_mode")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val mode = intent.getStringExtra("fulook_launch_mode")
+        if (!mode.isNullOrBlank()) {
+            pendingLaunchMode = mode
+            cameraLensChannel?.let { ch ->
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        ch.invokeMethod("onLaunchModeChanged", mode)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "com.fulook.fulook/native_camera_view",
+            FulookNativeCameraFactory(this, messenger)
+        )
 
         // Preload native shutter sound asynchronously so first capture click has zero latency
         getOrCreateMediaActionSound()
@@ -302,6 +384,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, IMAGE_ENCODE_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "encodeRgbaToJpeg" -> handleEncodeRgbaToJpeg(call, result)
+                "compositePhotoWithOverlay" -> handleCompositePhotoWithOverlay(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -345,16 +428,149 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "isEnabled" -> result.success(volumeShutterEnabled && isActivityInForeground)
+                "setKeepScreenOn" -> {
+                    val keepOn = call.argument<Boolean>("enabled") ?: false
+                    runOnUiThread {
+                        if (keepOn) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
 
         // 11. Back Camera Physical Focal Length Specs, Flash & Video Resolution Capabilities
-        MethodChannel(messenger, CAMERA_LENS_CHANNEL).setMethodCallHandler { call, result ->
+        val lensChannel = MethodChannel(messenger, CAMERA_LENS_CHANNEL)
+        cameraLensChannel = lensChannel
+        lensChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "consumeLaunchMode" -> {
+                    val mode = pendingLaunchMode
+                    pendingLaunchMode = null
+                    result.success(mode)
+                }
                 "getBackCameraFocalSpecs" -> handleGetBackCameraFocalSpecs(result)
                 "getVideoQualityCapabilities" -> handleGetVideoQualityCapabilities(result)
+                "getCameraHardwareSpecs" -> handleGetCameraHardwareSpecs(result)
                 "getFlashCapabilities" -> handleGetFlashCapabilities(result)
+                "saveToDcimAlbum" -> {
+                    val path = call.argument<String>("path")
+                    val album = call.argument<String>("album") ?: "Fulook"
+                    val isVideo = call.argument<Boolean>("isVideo") ?: false
+                    handleSaveToDcimAlbum(path, album, isVideo, result)
+                }
+                "listDcimAlbumPaths" -> {
+                    val album = call.argument<String>("album") ?: "Fulook"
+                    handleListDcimAlbumPaths(album, result)
+                }
+                "deleteFromDcimAlbum" -> {
+                    val fileNames = call.argument<List<String>>("fileNames") ?: emptyList()
+                    val album = call.argument<String>("album") ?: "Fulook"
+                    handleDeleteFromDcimAlbum(fileNames, album, result)
+                }
+                "extractVideoFrame" -> {
+                    val videoPath = call.argument<String>("videoPath")
+                    val positionMs = call.argument<Number>("positionMs")?.toLong() ?: 0L
+                    val maxWidth = call.argument<Number>("maxWidth")?.toInt()
+                    handleExtractVideoFrame(videoPath, positionMs, maxWidth, result)
+                }
+                "setSecureScreen" -> {
+                    val secure = call.argument<Boolean>("secure") ?: false
+                    secureScreenDesired = secure
+                    runOnUiThread {
+                        if (secure && isActivityInForeground) {
+                            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                    }
+                    result.success(null)
+                }
+                "moveTaskToBack" -> {
+                    runOnUiThread { moveTaskToBack(true) }
+                    result.success(true)
+                }
+                "setWindowBrightness" -> {
+                    val b = (call.argument<Number>("brightness") ?: -1.0).toFloat()
+                    runOnUiThread {
+                        if (isActivityDestroyed || isDestroyed || isFinishing) return@runOnUiThread
+                        try {
+                            val lp = window.attributes
+                            lp.screenBrightness = if (!b.isFinite() || b < 0f) {
+                                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                            } else {
+                                b.coerceIn(0.0f, 1.0f)
+                            }
+                            window.attributes = lp
+                        } catch (_: Exception) {}
+                    }
+                    result.success(true)
+                }
+                "openExternalUrl" -> {
+                    val url = call.argument<String>("url")
+                    if (url.isNullOrBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: ActivityNotFoundException) {
+                        val fallbackUrl = call.argument<String>("fallbackUrl")
+                        if (!fallbackUrl.isNullOrBlank()) {
+                            try {
+                                val fallbackIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(fallbackUrl),
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(fallbackIntent)
+                                result.success(true)
+                                return@setMethodCallHandler
+                            } catch (_: Exception) {}
+                        }
+                        result.success(false)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "getAppVersion" -> {
+                    val ver = try {
+                        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.4"
+                    } catch (_: Exception) {
+                        "1.0.4"
+                    }
+                    result.success(ver)
+                }
+                "checkForAppUpdate" -> {
+                    handleLegacyCheckForAppUpdate(result)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 11b. Dedicated Google Play Flexible + Immediate In-App Update MethodChannel
+        val updateChannel = MethodChannel(messenger, APP_UPDATE_CHANNEL)
+        appUpdateChannel = updateChannel
+        updateChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppBuildInfo" -> handleGetAppBuildInfo(result)
+                "checkUpdate" -> {
+                    val autoStart = call.argument<Boolean>("autoStart") ?: false
+                    val preferFlexible = call.argument<Boolean>("preferFlexible") ?: true
+                    handleCheckAppUpdate(autoStart, preferFlexible, result)
+                }
+                "startFlexibleUpdate" -> handleStartFlexibleUpdate(result)
+                "completeFlexibleUpdate" -> handleCompleteFlexibleUpdate(result)
+                "openStoreListing" -> handleOpenStoreListing(result)
                 else -> result.notImplemented()
             }
         }
@@ -399,7 +615,140 @@ class MainActivity : FlutterActivity() {
         }
 
         // 13. Hardware-Backed Android Keystore HMAC-SHA256 & Anti-Tamper Integrity Channel
-        IntegrityBridge(this).register(messenger)
+        integrityBridge = IntegrityBridge(this).also { it.register(messenger) }
+
+        // 14. Daily 21:00 Reminder AlarmManager & Permission MethodChannel
+        MethodChannel(messenger, DAILY_REMINDER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "scheduleDailyReminder" -> {
+                    val hour = call.argument<Number>("hour")?.toInt() ?: 21
+                    val minute = call.argument<Number>("minute")?.toInt() ?: 0
+                    val enabled = call.argument<Boolean>("enabled")
+                        ?: DailyReminderScheduler.isEnabled(this)
+                    if (enabled) {
+                        DailyReminderScheduler.schedule(this, hour = hour, minute = minute)
+                    } else {
+                        DailyReminderScheduler.cancel(this)
+                    }
+                    result.success(true)
+                }
+                "cancelDailyReminder" -> {
+                    DailyReminderScheduler.cancel(this)
+                    result.success(true)
+                }
+                "canScheduleExactAlarms" -> {
+                    result.success(DailyReminderScheduler.canScheduleExactAlarms(this))
+                }
+                "requestExactAlarmPermission" -> {
+                    result.success(openExactAlarmSettings())
+                }
+                "isIgnoringBatteryOptimizations" -> {
+                    result.success(isIgnoringBatteryOptimizationsCompat())
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    result.success(openIgnoreBatteryOptimizationSettings())
+                }
+                "areNotificationsEnabled" -> {
+                    result.success(areNotificationsEnabledCompat())
+                }
+                "openNotificationSettings" -> {
+                    result.success(openAppNotificationSettings())
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 15. Seasonal Dynamic Launcher Icon Channel (applied cleanly on background/onStop)
+        MethodChannel(messenger, SEASONAL_ICON_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getCurrentIcon" -> {
+                    result.success(SeasonalIconManager.getActiveIconKey(applicationContext))
+                }
+                "setSeasonalIcon" -> {
+                    val iconKey = call.argument<String>("iconKey") ?: "default"
+                    val applyNow = call.argument<Boolean>("applyImmediately") ?: false
+                    if (applyNow) {
+                        result.success(SeasonalIconManager.applyIcon(applicationContext, iconKey))
+                    } else {
+                        SeasonalIconManager.queuePendingIcon(applicationContext, iconKey)
+                        result.success(true)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun openExactAlarmSettings(): Boolean {
+        // Play Store compliance: do not request restricted SCHEDULE_EXACT_ALARM;
+        // direct user to standard app notification settings instead.
+        return openAppNotificationSettings()
+    }
+
+    private fun isIgnoringBatteryOptimizationsCompat(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun openIgnoreBatteryOptimizationSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        // Play Store compliance: avoid ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+        // (which requires the restricted REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission).
+        // Open standard App Info settings where the user may adjust battery mode voluntarily.
+        return try {
+            val appDetailsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(appDetailsIntent)
+            true
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun areNotificationsEnabledCompat(): Boolean {
+        val enabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        if (!enabled) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun openAppNotificationSettings(): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName"),
+                )
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -410,7 +759,13 @@ class MainActivity : FlutterActivity() {
             if (pending != null) {
                 val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
                 if (uri == null || isActivityDestroyed || isDestroyed || isFinishing) {
-                    pending.success(null)
+                    if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                        try {
+                            pending.success(null)
+                        } catch (_: Exception) {
+                            // Ignore if engine already detached
+                        }
+                    }
                     return
                 }
                 val replied = AtomicBoolean(false)
@@ -449,6 +804,21 @@ class MainActivity : FlutterActivity() {
                 }
                 return
             }
+        }
+        if (requestCode == REQ_DELETE_DCIM_MEDIA) {
+            val pending = pendingDeleteDcimResult
+            val count = pendingDeleteDcimCount
+            pendingDeleteDcimResult = null
+            pendingDeleteDcimCount = 0
+            if (pending != null && !isActivityDestroyed && !isDestroyed && !isFinishing) {
+                try {
+                    pending.success(if (resultCode == Activity.RESULT_OK) count else 0)
+                } catch (_: Exception) {
+                    // Ignore if engine already detached
+                }
+            }
+            drainQueuedDcimDelete()
+            return
         }
         super.onActivityResult(requestCode, resultCode, data)
     }
@@ -490,18 +860,369 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var secureScreenDesired = false
+
     override fun onResume() {
         super.onResume()
         isActivityInForeground = true
+        if (secureScreenDesired) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         // If Flutter subscribed to GNSS before location permission was granted, automatically
         // attach the callback as soon as the user dismisses the permission dialog.
         if (gnssSink != null && gnssCallback == null) {
             startGnssListener()
         }
+        appUpdateManager?.appUpdateInfo?.addOnSuccessListener { info ->
+            if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                emitAppUpdateState(
+                    state = "downloaded",
+                    availableVersionCode = info.availableVersionCode(),
+                )
+            } else if (info.updateAvailability() ==
+                UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS
+            ) {
+                try {
+                    appUpdateManager?.startUpdateFlowForResult(
+                        info,
+                        this,
+                        AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build(),
+                        inAppUpdateReqCode,
+                    )
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun ensureAppUpdateManager(): AppUpdateManager {
+        appUpdateManager?.let { return it }
+        val mgr = AppUpdateManagerFactory.create(this)
+        val listener = InstallStateUpdatedListener { state ->
+            val mapped = when (state.installStatus()) {
+                InstallStatus.PENDING -> "pending"
+                InstallStatus.DOWNLOADING -> "downloading"
+                InstallStatus.DOWNLOADED -> "downloaded"
+                InstallStatus.INSTALLING -> "installing"
+                InstallStatus.INSTALLED -> "installed"
+                InstallStatus.FAILED -> "failed"
+                InstallStatus.CANCELED -> "canceled"
+                else -> "unknown"
+            }
+            emitAppUpdateState(
+                state = mapped,
+                bytesDownloaded = state.bytesDownloaded(),
+                totalBytesToDownload = state.totalBytesToDownload(),
+                errorCode = state.installErrorCode(),
+            )
+        }
+        try {
+            mgr.registerListener(listener)
+        } catch (_: Exception) {}
+        installStateListener = listener
+        appUpdateManager = mgr
+        return mgr
+    }
+
+    private fun emitAppUpdateState(
+        state: String,
+        bytesDownloaded: Long? = null,
+        totalBytesToDownload: Long? = null,
+        availableVersionCode: Int? = null,
+        errorCode: Int? = null,
+    ) {
+        mainHandler.post {
+            if (isActivityDestroyed || isDestroyed || isFinishing) return@post
+            try {
+                val payload = HashMap<String, Any>()
+                payload["state"] = state
+                if (bytesDownloaded != null) payload["bytesDownloaded"] = bytesDownloaded
+                if (totalBytesToDownload != null) payload["totalBytesToDownload"] = totalBytesToDownload
+                if (availableVersionCode != null) payload["availableVersionCode"] = availableVersionCode
+                if (errorCode != null) payload["errorCode"] = errorCode
+                appUpdateChannel?.invokeMethod("onUpdateState", payload)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun handleGetAppBuildInfo(result: MethodChannel.Result) {
+        try {
+            val pkgInfo = packageManager.getPackageInfo(packageName, 0)
+            val versionName = pkgInfo.versionName ?: "1.0.4"
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode.toLong()
+            }
+            val installer = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    packageManager.getInstallSourceInfo(packageName).installingPackageName
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getInstallerPackageName(packageName)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            result.success(
+                mapOf(
+                    "versionName" to versionName,
+                    "versionCode" to versionCode,
+                    "installerPackage" to (installer ?: ""),
+                    "packageName" to packageName,
+                ),
+            )
+        } catch (_: Exception) {
+            result.success(
+                mapOf(
+                    "versionName" to "1.0.4",
+                    "versionCode" to 13L,
+                    "installerPackage" to "",
+                    "packageName" to packageName,
+                ),
+            )
+        }
+    }
+
+    private fun handleLegacyCheckForAppUpdate(result: MethodChannel.Result) {
+        handleCheckAppUpdate(autoStart = true, preferFlexible = true, result = object : MethodChannel.Result {
+            override fun success(res: Any?) {
+                val map = res as? Map<*, *>
+                val st = map?.get("status")?.toString() ?: "unavailable"
+                val legacy = when (st) {
+                    "downloading", "updating_immediate", "installing", "downloaded" -> "updating"
+                    "available", "available_store" -> "available_store"
+                    "up_to_date" -> "up_to_date"
+                    else -> "unavailable"
+                }
+                result.success(legacy)
+            }
+
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                result.success("unavailable")
+            }
+
+            override fun notImplemented() {
+                result.success("unavailable")
+            }
+        })
+    }
+
+    private fun handleCheckAppUpdate(
+        autoStart: Boolean,
+        preferFlexible: Boolean,
+        result: MethodChannel.Result,
+    ) {
+        try {
+            val manager = ensureAppUpdateManager()
+            manager.appUpdateInfo
+                .addOnSuccessListener { info ->
+                    if (isActivityDestroyed || isDestroyed || isFinishing) {
+                        result.success(mapOf("status" to "unavailable"))
+                        return@addOnSuccessListener
+                    }
+                    val avail = info.updateAvailability()
+                    val installStatus = info.installStatus()
+                    val availCode = info.availableVersionCode()
+                    val priority = info.updatePriority()
+                    val staleness = info.clientVersionStalenessDays() ?: 0
+                    val canFlex = info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)
+                    val canImm = info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)
+
+                    if (installStatus == InstallStatus.DOWNLOADED) {
+                        emitAppUpdateState(state = "downloaded", availableVersionCode = availCode)
+                        result.success(
+                            mapOf(
+                                "status" to "downloaded",
+                                "availableVersionCode" to availCode,
+                            ),
+                        )
+                        return@addOnSuccessListener
+                    }
+
+                    if (installStatus == InstallStatus.DOWNLOADING || installStatus == InstallStatus.PENDING) {
+                        result.success(
+                            mapOf(
+                                "status" to "downloading",
+                                "availableVersionCode" to availCode,
+                            ),
+                        )
+                        return@addOnSuccessListener
+                    }
+
+                    if (avail == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS && canImm) {
+                        try {
+                            manager.startUpdateFlowForResult(
+                                info,
+                                this,
+                                AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build(),
+                                inAppUpdateReqCode,
+                            )
+                            result.success(
+                                mapOf(
+                                    "status" to "updating_immediate",
+                                    "availableVersionCode" to availCode,
+                                ),
+                            )
+                        } catch (_: Exception) {
+                            result.success(mapOf("status" to "available_store", "availableVersionCode" to availCode))
+                        }
+                        return@addOnSuccessListener
+                    }
+
+                    if (avail == UpdateAvailability.UPDATE_AVAILABLE) {
+                        if (autoStart) {
+                            val urgent = canImm && (priority >= 4 || staleness >= 14)
+                            val targetType = when {
+                                urgent -> AppUpdateType.IMMEDIATE
+                                preferFlexible && canFlex -> AppUpdateType.FLEXIBLE
+                                canImm -> AppUpdateType.IMMEDIATE
+                                else -> null
+                            }
+                            if (targetType != null) {
+                                try {
+                                    manager.startUpdateFlowForResult(
+                                        info,
+                                        this,
+                                        AppUpdateOptions.newBuilder(targetType).build(),
+                                        inAppUpdateReqCode,
+                                    )
+                                    val statusStr = if (targetType == AppUpdateType.FLEXIBLE) {
+                                        "downloading"
+                                    } else {
+                                        "updating_immediate"
+                                    }
+                                    result.success(
+                                        mapOf(
+                                            "status" to statusStr,
+                                            "availableVersionCode" to availCode,
+                                            "updateType" to if (targetType == AppUpdateType.FLEXIBLE) "flexible" else "immediate",
+                                        ),
+                                    )
+                                } catch (_: Exception) {
+                                    result.success(mapOf("status" to "available_store", "availableVersionCode" to availCode))
+                                }
+                            } else {
+                                result.success(mapOf("status" to "available_store", "availableVersionCode" to availCode))
+                            }
+                        } else {
+                            result.success(
+                                mapOf(
+                                    "status" to "available",
+                                    "availableVersionCode" to availCode,
+                                    "canFlexible" to canFlex,
+                                    "canImmediate" to canImm,
+                                    "priority" to priority,
+                                    "stalenessDays" to staleness,
+                                ),
+                            )
+                        }
+                        return@addOnSuccessListener
+                    }
+
+                    result.success(mapOf("status" to "up_to_date"))
+                }
+                .addOnFailureListener {
+                    result.success(mapOf("status" to "unavailable"))
+                }
+        } catch (_: Exception) {
+            result.success(mapOf("status" to "unavailable"))
+        }
+    }
+
+    private fun handleStartFlexibleUpdate(result: MethodChannel.Result) {
+        try {
+            val manager = ensureAppUpdateManager()
+            manager.appUpdateInfo
+                .addOnSuccessListener { info ->
+                    if (isActivityDestroyed || isDestroyed || isFinishing) {
+                        result.success("unavailable")
+                        return@addOnSuccessListener
+                    }
+                    if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                        emitAppUpdateState(state = "downloaded", availableVersionCode = info.availableVersionCode())
+                        result.success("downloaded")
+                        return@addOnSuccessListener
+                    }
+                    if (info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE &&
+                        info.updateAvailability() != UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS
+                    ) {
+                        result.success("up_to_date")
+                        return@addOnSuccessListener
+                    }
+                    val targetType = when {
+                        info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) -> AppUpdateType.FLEXIBLE
+                        info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE) -> AppUpdateType.IMMEDIATE
+                        else -> null
+                    }
+                    if (targetType == null) {
+                        result.success("available_store")
+                        return@addOnSuccessListener
+                    }
+                    try {
+                        manager.startUpdateFlowForResult(
+                            info,
+                            this,
+                            AppUpdateOptions.newBuilder(targetType).build(),
+                            inAppUpdateReqCode,
+                        )
+                        result.success(if (targetType == AppUpdateType.FLEXIBLE) "downloading" else "updating_immediate")
+                    } catch (_: Exception) {
+                        result.success("available_store")
+                    }
+                }
+                .addOnFailureListener {
+                    result.success("unavailable")
+                }
+        } catch (_: Exception) {
+            result.success("unavailable")
+        }
+    }
+
+    private fun handleCompleteFlexibleUpdate(result: MethodChannel.Result) {
+        try {
+            val manager = ensureAppUpdateManager()
+            emitAppUpdateState(state = "installing")
+            manager.completeUpdate()
+                .addOnSuccessListener { result.success(true) }
+                .addOnFailureListener { result.success(false) }
+        } catch (_: Exception) {
+            result.success(false)
+        }
+    }
+
+    private fun handleOpenStoreListing(result: MethodChannel.Result) {
+        val marketUri = Uri.parse("market://details?id=$packageName")
+        val webUri = Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, marketUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            result.success(true)
+        } catch (_: Exception) {
+            try {
+                val webIntent = Intent(Intent.ACTION_VIEW, webUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(webIntent)
+                result.success(true)
+            } catch (_: Exception) {
+                result.success(false)
+            }
+        }
     }
 
     override fun onPause() {
         isActivityInForeground = false
+        window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        try {
+            val lp = window?.attributes
+            if (lp != null && lp.screenBrightness >= 0f) {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window?.attributes = lp
+            }
+        } catch (_: Exception) {}
         super.onPause()
     }
 
@@ -513,6 +1234,18 @@ class MainActivity : FlutterActivity() {
         pauseGnssListener()
         pauseLevelListener()
         pauseEnvListener()
+        // Never switch launcher <activity-alias> during configuration changes,
+        // active system pickers/dialogs, or video watermark burn jobs, because
+        // some Android OEM launchers terminate the task when the active alias
+        // is disabled mid-transition.
+        val isBusyWithModalOrWork = isChangingConfigurations ||
+            pendingLogoPickerResult != null ||
+            pendingDeleteDcimResult != null ||
+            activeBurnJob != null ||
+            burnJobQueue.isNotEmpty()
+        if (!isBusyWithModalOrWork) {
+            SeasonalIconManager.applyPendingIfNeeded(applicationContext)
+        }
         super.onStop()
     }
 
@@ -528,6 +1261,23 @@ class MainActivity : FlutterActivity() {
                 // Ignore if engine already detached
             }
         }
+        pendingDeleteDcimResult?.let { pending ->
+            pendingDeleteDcimResult = null
+            pendingDeleteDcimCount = 0
+            try {
+                pending.success(0)
+            } catch (_: Exception) {
+                // Ignore if engine already detached
+            }
+        }
+        while (queuedDcimDeletes.isNotEmpty()) {
+            val q = queuedDcimDeletes.removeFirst()
+            try {
+                q.result.success(q.alreadyDeletedCount)
+            } catch (_: Exception) {
+                // Ignore if engine already detached
+            }
+        }
         stopOrientationListener()
         stopCompassListener()
         stopGnssListener()
@@ -535,9 +1285,23 @@ class MainActivity : FlutterActivity() {
         stopEnvListener()
         releaseAudioResources()
         cancelAllTransformers()
+        integrityBridge?.dispose()
+        integrityBridge = null
+        cameraLensChannel = null
+        appUpdateChannel = null
+        installStateListener?.let { listener ->
+            try {
+                appUpdateManager?.unregisterListener(listener)
+            } catch (_: Exception) {}
+        }
+        installStateListener = null
+        appUpdateManager = null
         videoBurnExecutor.shutdownNow()
         imageEncodeExecutor.shutdownNow()
         geocoderExecutor.shutdownNow()
+        mslExecutor.shutdownNow()
+        mediaIoExecutor.shutdownNow()
+        cameraProbeExecutor.shutdownNow()
         connectivityManager = null
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -721,6 +1485,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun updateCompassDeclinationFromLocation(loc: Location) {
+        if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) return
+        if (loc.latitude == 0.0 && loc.longitude == 0.0) return
+        try {
+            val field = GeomagneticField(
+                loc.latitude.toFloat(),
+                loc.longitude.toFloat(),
+                if (loc.hasAltitude()) loc.altitude.toFloat() else 0f,
+                System.currentTimeMillis()
+            )
+            val dec = field.declination.toDouble()
+            if (dec.isFinite()) {
+                compassDeclinationDeg = dec
+                compassHasDeclination = true
+            }
+        } catch (_: Exception) {
+            // Ignore GeomagneticField computation failures
+        }
+    }
+
     private fun startCompassListener() {
         val targetSink = compassSink ?: return
         val sm = getOrCreateSensorManager()
@@ -748,6 +1532,9 @@ class MainActivity : FlutterActivity() {
         }
 
         val (declinationDeg, hasDeclination) = resolveMagneticDeclinationDeg()
+        compassDeclinationDeg = declinationDeg
+        compassHasDeclination = hasDeclination
+        lastDeclinationProbeElapsedMs = SystemClock.elapsedRealtime()
         compassActive = true
 
         val listener = object : SensorEventListener {
@@ -762,6 +1549,7 @@ class MainActivity : FlutterActivity() {
             private var smoothCos = 1.0
             private var lastEmittedDeg: Double? = null
             private var lastEmittedAccuracy: Int? = null
+            private var lastEmittedTrueNorth: Boolean? = null
             private var lastEmitTimeMs = 0L
             private var currentAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
 
@@ -779,6 +1567,8 @@ class MainActivity : FlutterActivity() {
                 lastEmittedAccuracy = accuracy
                 lastEmittedDeg = null
                 lastEmitTimeMs = nowMs
+                val trueNorth = compassHasDeclination
+                lastEmittedTrueNorth = trueNorth
                 mainHandler.post {
                     if (compassActive && compassListener === this && compassSink === targetSink) {
                         targetSink.success(
@@ -786,7 +1576,7 @@ class MainActivity : FlutterActivity() {
                                 "heading" to null,
                                 "accuracy" to accuracy,
                                 "hasHardware" to true,
-                                "isTrueNorth" to hasDeclination
+                                "isTrueNorth" to trueNorth
                             )
                         )
                     }
@@ -877,21 +1667,35 @@ class MainActivity : FlutterActivity() {
                     smoothCos = COMPASS_SMOOTHING_ALPHA * cosVal + (1.0 - COMPASS_SMOOTHING_ALPHA) * smoothCos
                 }
 
+                val nowMs = SystemClock.elapsedRealtime()
+                if (!compassHasDeclination && nowMs - lastDeclinationProbeElapsedMs >= 5000L) {
+                    lastDeclinationProbeElapsedMs = nowMs
+                    val (resolvedDec, resolvedOk) = resolveMagneticDeclinationDeg()
+                    if (resolvedOk) {
+                        compassDeclinationDeg = resolvedDec
+                        compassHasDeclination = true
+                    }
+                }
+
+                val trueNorth = compassHasDeclination
+                val activeDeclinationDeg = compassDeclinationDeg
                 val magneticDeg = ((Math.toDegrees(atan2(smoothSin, smoothCos)) % 360.0) + 360.0) % 360.0
-                val filteredDeg = ((magneticDeg + declinationDeg) % 360.0 + 360.0) % 360.0
+                val filteredDeg = ((magneticDeg + activeDeclinationDeg) % 360.0 + 360.0) % 360.0
                 if (filteredDeg.isNaN() || filteredDeg.isInfinite()) return
 
-                val nowMs = SystemClock.elapsedRealtime()
                 val prev = lastEmittedDeg
                 val accuracyChanged = lastEmittedAccuracy != currentAccuracy
+                val trueNorthChanged = lastEmittedTrueNorth != trueNorth
                 val shouldEmit = prev == null ||
                     accuracyChanged ||
+                    trueNorthChanged ||
                     (nowMs - lastEmitTimeMs >= COMPASS_MIN_EMIT_INTERVAL_MS &&
                         angularDistanceDouble(filteredDeg, prev) >= COMPASS_MIN_EMIT_DELTA_DEG)
 
                 if (shouldEmit) {
                     lastEmittedDeg = filteredDeg
                     lastEmittedAccuracy = currentAccuracy
+                    lastEmittedTrueNorth = trueNorth
                     lastEmitTimeMs = nowMs
                     val acc = currentAccuracy
                     mainHandler.post {
@@ -901,7 +1705,7 @@ class MainActivity : FlutterActivity() {
                                     "heading" to filteredDeg,
                                     "accuracy" to acc,
                                     "hasHardware" to true,
-                                    "isTrueNorth" to hasDeclination
+                                    "isTrueNorth" to trueNorth
                                 )
                             )
                         }
@@ -972,13 +1776,21 @@ class MainActivity : FlutterActivity() {
         val outputPath = call.argument<String>("outputPath")?.trim().orEmpty()
         val watermarkPngPath = call.argument<String>("watermarkPngPath")?.trim().orEmpty()
         val position = call.argument<String>("position")?.trim().orEmpty().ifEmpty { "bottomLeft" }
-        val marginFraction = (call.argument<Number>("marginFraction")?.toDouble() ?: 0.04)
+        val marginFraction = (call.argument<Number>("marginFraction")?.toDouble() ?: 0.014)
             .coerceIn(0.0, 0.25)
         val referenceWidth = (call.argument<Number>("referenceWidth")?.toDouble() ?: 720.0)
             .coerceIn(240.0, 3840.0)
+        val overlayPadPx = (call.argument<Number>("overlayPadPx")?.toFloat() ?: 0f)
+            .coerceIn(0f, 512f)
+        val secondaryPngPath = call.argument<String>("secondaryPngPath")?.trim().orEmpty()
+        val secondaryPosition = call.argument<String>("secondaryPosition")?.trim().orEmpty().ifEmpty { "bottomRight" }
+        val secondaryOverlayPadPx = (call.argument<Number>("secondaryOverlayPadPx")?.toFloat() ?: 0f)
+            .coerceIn(0f, 512f)
+        val targetAspectRatio = call.argument<Number>("targetAspectRatio")?.toDouble()
+            ?.takeIf { it.isFinite() && it in 0.2..5.0 }
 
-        if (inputPath.isEmpty() || outputPath.isEmpty() || watermarkPngPath.isEmpty()) {
-            result.error("INVALID_ARGS", "inputPath, outputPath, and watermarkPngPath are required.", null)
+        if (inputPath.isEmpty() || outputPath.isEmpty() || (watermarkPngPath.isEmpty() && targetAspectRatio == null)) {
+            result.error("INVALID_ARGS", "inputPath, outputPath, and watermarkPngPath or targetAspectRatio are required.", null)
             return
         }
 
@@ -996,6 +1808,7 @@ class MainActivity : FlutterActivity() {
         try {
             videoBurnExecutor.execute {
                 var watermarkBitmap: Bitmap? = null
+                var secondaryBitmapLocal: Bitmap? = null
                 try {
                     if (isActivityDestroyed) {
                         replyErrorOnMain("CANCELLED", "Activity destroyed before watermark burn-in started.")
@@ -1003,77 +1816,144 @@ class MainActivity : FlutterActivity() {
                     }
 
                     val inputFile = File(inputPath)
-                    val watermarkFile = File(watermarkPngPath)
                     val finalOutputFile = File(outputPath).absoluteFile
 
                     if (!inputFile.exists() || inputFile.length() == 0L) {
                         replyErrorOnMain("INPUT_NOT_FOUND", "Input video not found: $inputPath")
                         return@execute
                     }
-                    if (!watermarkFile.exists() || watermarkFile.length() == 0L) {
-                        replyErrorOnMain("WATERMARK_NOT_FOUND", "Watermark PNG not found: $watermarkPngPath")
-                        return@execute
+
+                    var decodedBitmap: Bitmap? = null
+                    if (watermarkPngPath.isNotEmpty()) {
+                        val watermarkFile = File(watermarkPngPath)
+                        if (!watermarkFile.exists() || watermarkFile.length() == 0L) {
+                            replyErrorOnMain("WATERMARK_NOT_FOUND", "Watermark PNG not found: $watermarkPngPath")
+                            return@execute
+                        }
+
+                        // Decode watermark PNG off the UI thread, guarding invalid/corrupted bitmaps
+                        val bitmapOptions = BitmapFactory.Options().apply {
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        decodedBitmap = try {
+                            BitmapFactory.decodeFile(watermarkFile.absolutePath, bitmapOptions)
+                        } catch (_: OutOfMemoryError) {
+                            null
+                        } ?: run {
+                            replyErrorOnMain("DECODE_ERROR", "Failed to decode watermark PNG: $watermarkPngPath")
+                            return@execute
+                        }
+                        watermarkBitmap = decodedBitmap
+
+                        if (decodedBitmap.width <= 0 || decodedBitmap.height <= 0) {
+                            decodedBitmap.recycle()
+                            watermarkBitmap = null
+                            replyErrorOnMain("DECODE_ERROR", "Decoded watermark bitmap has invalid dimensions.")
+                            return@execute
+                        }
                     }
 
-                    // Decode watermark PNG off the UI thread, guarding invalid/corrupted bitmaps
-                    val bitmapOptions = BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    val decodedBitmap: Bitmap = try {
-                        BitmapFactory.decodeFile(watermarkFile.absolutePath, bitmapOptions)
-                    } catch (_: OutOfMemoryError) {
-                        null
-                    } ?: run {
-                        replyErrorOnMain("DECODE_ERROR", "Failed to decode watermark PNG: $watermarkPngPath")
-                        return@execute
-                    }
-                    watermarkBitmap = decodedBitmap
-
-                    if (decodedBitmap.width <= 0 || decodedBitmap.height <= 0) {
-                        decodedBitmap.recycle()
-                        watermarkBitmap = null
-                        replyErrorOnMain("DECODE_ERROR", "Decoded watermark bitmap has invalid dimensions.")
-                        return@execute
+                    var decodedSecondaryBitmap: Bitmap? = null
+                    if (secondaryPngPath.isNotEmpty()) {
+                        val secFile = File(secondaryPngPath)
+                        if (secFile.exists() && secFile.length() > 0L) {
+                            val secOpts = BitmapFactory.Options().apply {
+                                inPreferredConfig = Bitmap.Config.ARGB_8888
+                            }
+                            decodedSecondaryBitmap = try {
+                                BitmapFactory.decodeFile(secFile.absolutePath, secOpts)
+                            } catch (_: OutOfMemoryError) {
+                                null
+                            }
+                            if (decodedSecondaryBitmap != null &&
+                                (decodedSecondaryBitmap.width <= 0 || decodedSecondaryBitmap.height <= 0)
+                            ) {
+                                decodedSecondaryBitmap.recycle()
+                                decodedSecondaryBitmap = null
+                            }
+                            secondaryBitmapLocal = decodedSecondaryBitmap
+                        }
                     }
 
                     // Inspect video display dimensions (accounting for rotation metadata!)
-                    val (displayW, displayH) = readVideoDisplaySize(inputFile)
+                    val (rawDisplayW, rawDisplayH) = readVideoDisplaySize(inputFile)
+                    var displayW = rawDisplayW
+                    var displayH = rawDisplayH
+                    var cropEffect: Crop? = null
+                    var presentationEffect: Presentation? = null
 
-                    // Compute uniform aspect-preserving scale factor matching WatermarkService (minDim / referenceWidth).
-                    // Media3's OverlayMatrixProvider already scales by (bmpW / displayW, bmpH / displayH), so
-                    // uniform scale (s, s) preserves exact bitmap aspect ratio on both portrait & landscape videos.
-                    val minDim = min(displayW, displayH).toFloat()
-                    val maxMargin = minDim * 0.25f
-                    val minMargin = min(8f, maxMargin)
-                    val marginPx = (minDim * marginFraction.toFloat()).coerceIn(minMargin, maxMargin)
-                    val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 6.0f)
-
-                    val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
-                    val maxAvailHeight = displayH.toFloat() * 0.45f
-                    val maxScaleX = maxAvailWidth / decodedBitmap.width.toFloat()
-                    val maxScaleY = maxAvailHeight / decodedBitmap.height.toFloat()
-                    val finalScale = minOf(targetScale, maxScaleX, maxScaleY).coerceAtLeast(0.05f)
-
-                    // Media3 StaticOverlaySettings uses OpenGL NDC [-1, 1]:
-                    //   x: -1 = left, +1 = right
-                    //   y: -1 = bottom, +1 = top
-                    // Pixel margin converted to NDC spans: 2 * marginPx / displayDim
-                    val marginNdcX = ((marginPx / displayW.toFloat()) * 2f).coerceIn(0f, 0.5f)
-                    val marginNdcY = ((marginPx / displayH.toFloat()) * 2f).coerceIn(0f, 0.5f)
-
-                    val (bgAnchorX, bgAnchorY, ovAnchorX, ovAnchorY) = when (position) {
-                        "bottomRight" -> Quad(1f - marginNdcX, -1f + marginNdcY, 1f, -1f)
-                        "topLeft" -> Quad(-1f + marginNdcX, 1f - marginNdcY, -1f, 1f)
-                        "topRight" -> Quad(1f - marginNdcX, 1f - marginNdcY, 1f, 1f)
-                        else -> Quad(-1f + marginNdcX, -1f + marginNdcY, -1f, -1f) // bottomLeft (default)
+                    if (targetAspectRatio != null && rawDisplayW > 0 && rawDisplayH > 0) {
+                        val currentAspect = rawDisplayW.toDouble() / rawDisplayH.toDouble()
+                        if (kotlin.math.abs(currentAspect - targetAspectRatio) > 0.015) {
+                            if (targetAspectRatio < currentAspect) {
+                                val keepX = (targetAspectRatio / currentAspect).toFloat().coerceIn(0.15f, 1.0f)
+                                cropEffect = Crop(-keepX, keepX, -1f, 1f)
+                                displayW = ((rawDisplayW * keepX).toInt() and 0x7FFFFFFE).coerceAtLeast(16)
+                            } else {
+                                val keepY = (currentAspect / targetAspectRatio).toFloat().coerceIn(0.15f, 1.0f)
+                                cropEffect = Crop(-1f, 1f, -keepY, keepY)
+                                displayH = ((rawDisplayH * keepY).toInt() and 0x7FFFFFFE).coerceAtLeast(16)
+                            }
+                            presentationEffect = Presentation.createForWidthAndHeight(
+                                displayW,
+                                displayH,
+                                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                            )
+                        }
                     }
 
-                    val overlaySettings = StaticOverlaySettings.Builder()
-                        .setBackgroundFrameAnchor(bgAnchorX, bgAnchorY)
-                        .setOverlayFrameAnchor(ovAnchorX, ovAnchorY)
-                        .setScale(finalScale, finalScale)
-                        .setAlphaScale(1.0f)
-                        .build()
+                    fun buildOverlaySettingsFor(
+                        bmp: Bitmap,
+                        pos: String,
+                        padPx: Float
+                    ): StaticOverlaySettings {
+                        val minDim = min(displayW, displayH).toFloat()
+                        val maxMargin = minDim * 0.25f
+                        val minMargin = min(8f, maxMargin)
+                        val marginPx = (minDim * marginFraction.toFloat()).coerceIn(minMargin, maxMargin)
+                        val targetScale = (minDim / referenceWidth.toFloat()).coerceIn(0.6f, 6.0f)
+
+                        val safePadX = padPx.coerceAtMost((bmp.width - 2) * 0.45f).coerceAtLeast(0f)
+                        val safePadY = padPx.coerceAtMost((bmp.height - 2) * 0.45f).coerceAtLeast(0f)
+                        val contentW = (bmp.width.toFloat() - 2f * safePadX).coerceAtLeast(1f)
+                        val contentH = (bmp.height.toFloat() - 2f * safePadY).coerceAtLeast(1f)
+
+                        val maxAvailWidth = (displayW.toFloat() - 2f * marginPx).coerceAtLeast(displayW * 0.5f)
+                        val maxAvailHeight = displayH.toFloat() * 0.45f
+                        val maxScaleX = maxAvailWidth / contentW
+                        val maxScaleY = maxAvailHeight / contentH
+                        val finalScale = minOf(targetScale, maxScaleX, maxScaleY).coerceAtLeast(0.05f)
+
+                        val marginNdcX = ((marginPx / displayW.toFloat()) * 2f).coerceIn(0f, 0.5f)
+                        val marginNdcY = ((marginPx / displayH.toFloat()) * 2f).coerceIn(0f, 0.5f)
+                        val padNdcX = ((safePadX / bmp.width.toFloat()) * 2f).coerceIn(0f, 0.9f)
+                        val padNdcY = ((safePadY / bmp.height.toFloat()) * 2f).coerceIn(0f, 0.9f)
+                        val ovLeft = -1f + padNdcX
+                        val ovRight = 1f - padNdcX
+                        val ovBottom = -1f + padNdcY
+                        val ovTop = 1f - padNdcY
+
+                        val (bgAnchorX, bgAnchorY, ovAnchorX, ovAnchorY) = when (pos) {
+                            "bottomRight" -> Quad(1f - marginNdcX, -1f + marginNdcY, ovRight, ovBottom)
+                            "topLeft" -> Quad(-1f + marginNdcX, 1f - marginNdcY, ovLeft, ovTop)
+                            "topRight" -> Quad(1f - marginNdcX, 1f - marginNdcY, ovRight, ovTop)
+                            else -> Quad(-1f + marginNdcX, -1f + marginNdcY, ovLeft, ovBottom)
+                        }
+
+                        return StaticOverlaySettings.Builder()
+                            .setBackgroundFrameAnchor(bgAnchorX, bgAnchorY)
+                            .setOverlayFrameAnchor(ovAnchorX, ovAnchorY)
+                            .setScale(finalScale, finalScale)
+                            .setAlphaScale(1.0f)
+                            .build()
+                    }
+
+                    val overlaySettings: StaticOverlaySettings? =
+                        decodedBitmap?.let { buildOverlaySettingsFor(it, position, overlayPadPx) }
+                    val secondaryOverlaySettings: StaticOverlaySettings? =
+                        decodedSecondaryBitmap?.let {
+                            buildOverlaySettingsFor(it, secondaryPosition, secondaryOverlayPadPx)
+                        }
 
                     // Ensure parent directory exists and handle in-place overwrite safely via temp output file
                     val outputParent = finalOutputFile.parentFile
@@ -1096,16 +1976,24 @@ class MainActivity : FlutterActivity() {
                         needsTempSwap = needsTempSwap,
                         bitmap = decodedBitmap,
                         overlaySettings = overlaySettings,
+                        secondaryBitmap = decodedSecondaryBitmap,
+                        secondaryOverlaySettings = secondaryOverlaySettings,
+                        cropEffect = cropEffect,
+                        presentationEffect = presentationEffect,
                         result = result,
                         replied = replied
                     )
                     // Ownership transferred to PendingBurnJob / main-thread queue
                     watermarkBitmap = null
+                    secondaryBitmapLocal = null
 
                     mainHandler.post {
                         if (isActivityDestroyed || isDestroyed || isFinishing) {
-                            if (!decodedBitmap.isRecycled) {
-                                decodedBitmap.recycle()
+                            decodedBitmap?.let { bmp ->
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                            decodedSecondaryBitmap?.let { bmp ->
+                                if (!bmp.isRecycled) bmp.recycle()
                             }
                             if (replied.compareAndSet(false, true)) {
                                 result.error("CANCELLED", "Activity destroyed before watermark export started.", null)
@@ -1117,6 +2005,11 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (t: Throwable) {
                     watermarkBitmap?.let { bmp ->
+                        if (!bmp.isRecycled) {
+                            bmp.recycle()
+                        }
+                    }
+                    secondaryBitmapLocal?.let { bmp ->
                         if (!bmp.isRecycled) {
                             bmp.recycle()
                         }
@@ -1141,11 +2034,22 @@ class MainActivity : FlutterActivity() {
                 job.workOutputFile.delete()
             }
 
-            val bitmapOverlay = BitmapOverlay.createStaticBitmapOverlay(job.bitmap, job.overlaySettings)
-            val overlayEffect = OverlayEffect(listOf<TextureOverlay>(bitmapOverlay))
+            val videoEffects = mutableListOf<Effect>()
+            job.cropEffect?.let { videoEffects.add(it) }
+            job.presentationEffect?.let { videoEffects.add(it) }
+            val overlays = mutableListOf<TextureOverlay>()
+            if (job.bitmap != null && job.overlaySettings != null) {
+                overlays.add(BitmapOverlay.createStaticBitmapOverlay(job.bitmap, job.overlaySettings))
+            }
+            if (job.secondaryBitmap != null && job.secondaryOverlaySettings != null) {
+                overlays.add(BitmapOverlay.createStaticBitmapOverlay(job.secondaryBitmap, job.secondaryOverlaySettings))
+            }
+            if (overlays.isNotEmpty()) {
+                videoEffects.add(OverlayEffect(overlays))
+            }
             val effects = Effects(
                 /* audioProcessors = */ emptyList(),
-                /* videoEffects = */ listOf(overlayEffect)
+                /* videoEffects = */ videoEffects
             )
             val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(job.inputFile)))
                 .setEffects(effects)
@@ -1158,8 +2062,11 @@ class MainActivity : FlutterActivity() {
                         if (activeBurnJob?.transformer === transformerRef) {
                             activeBurnJob = null
                         }
-                        if (!job.bitmap.isRecycled) {
-                            job.bitmap.recycle()
+                        job.bitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                        job.secondaryBitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
                         }
 
                         var finalSuccess = true
@@ -1181,16 +2088,20 @@ class MainActivity : FlutterActivity() {
                             }
                         }
 
-                        if (job.replied.compareAndSet(false, true)) {
-                            if (finalSuccess && job.finalOutputFile.exists() && job.finalOutputFile.length() > 0L) {
-                                job.result.success(job.finalOutputFile.absolutePath)
-                            } else {
-                                job.result.error(
-                                    "EXPORT_EMPTY",
-                                    swapError ?: "Exported video file is missing or empty.",
-                                    null
-                                )
-                            }
+                        if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                            job.replied.compareAndSet(false, true)
+                        ) {
+                            try {
+                                if (finalSuccess && job.finalOutputFile.exists() && job.finalOutputFile.length() > 0L) {
+                                    job.result.success(job.finalOutputFile.absolutePath)
+                                } else {
+                                    job.result.error(
+                                        "EXPORT_EMPTY",
+                                        swapError ?: "Exported video file is missing or empty.",
+                                        null
+                                    )
+                                }
+                            } catch (_: Exception) {}
                         }
                         startNextBurnJobIfIdle()
                     }
@@ -1203,18 +2114,25 @@ class MainActivity : FlutterActivity() {
                         if (activeBurnJob?.transformer === transformerRef) {
                             activeBurnJob = null
                         }
-                        if (!job.bitmap.isRecycled) {
-                            job.bitmap.recycle()
+                        job.bitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                        job.secondaryBitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
                         }
                         if (job.workOutputFile.exists()) {
                             job.workOutputFile.delete()
                         }
-                        if (job.replied.compareAndSet(false, true)) {
-                            job.result.error(
-                                "TRANSFORMER_ERROR",
-                                exportException.message ?: "Video watermark export failed",
-                                exportException.errorCodeName
-                            )
+                        if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                            job.replied.compareAndSet(false, true)
+                        ) {
+                            try {
+                                job.result.error(
+                                    "TRANSFORMER_ERROR",
+                                    exportException.message ?: "Video watermark export failed",
+                                    exportException.errorCodeName
+                                )
+                            } catch (_: Exception) {}
                         }
                         startNextBurnJobIfIdle()
                     }
@@ -1225,6 +2143,7 @@ class MainActivity : FlutterActivity() {
             activeBurnJob = ActiveBurnJob(
                 transformer = transformer,
                 bitmap = job.bitmap,
+                secondaryBitmap = job.secondaryBitmap,
                 workOutputFile = job.workOutputFile,
                 result = job.result,
                 replied = job.replied
@@ -1234,14 +2153,21 @@ class MainActivity : FlutterActivity() {
             if (activeBurnJob?.transformer === transformerRef) {
                 activeBurnJob = null
             }
-            if (!job.bitmap.isRecycled) {
-                job.bitmap.recycle()
+            job.bitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            job.secondaryBitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
             }
             if (job.workOutputFile.exists()) {
                 job.workOutputFile.delete()
             }
-            if (job.replied.compareAndSet(false, true)) {
-                job.result.error("BURN_INIT_ERROR", t.message ?: "Failed to start video watermark burn-in", null)
+            if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                job.replied.compareAndSet(false, true)
+            ) {
+                try {
+                    job.result.error("BURN_INIT_ERROR", t.message ?: "Failed to start video watermark burn-in", null)
+                } catch (_: Exception) {}
             }
             startNextBurnJobIfIdle()
         }
@@ -1251,8 +2177,11 @@ class MainActivity : FlutterActivity() {
     private fun cancelAllTransformers() {
         while (burnJobQueue.isNotEmpty()) {
             val pending = burnJobQueue.removeFirst()
-            if (!pending.bitmap.isRecycled) {
-                pending.bitmap.recycle()
+            pending.bitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            pending.secondaryBitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
             }
             if (pending.replied.compareAndSet(false, true)) {
                 pending.result.error("CANCELLED", "Video watermark export cancelled on teardown.", null)
@@ -1271,7 +2200,9 @@ class MainActivity : FlutterActivity() {
                 current.workOutputFile.delete()
             }
             if (current.replied.compareAndSet(false, true)) {
-                current.result.error("CANCELLED", "Video watermark export cancelled on teardown.", null)
+                try {
+                    current.result.error("CANCELLED", "Video watermark export cancelled on teardown.", null)
+                } catch (_: Exception) {}
             }
         }
     }
@@ -1364,7 +2295,9 @@ class MainActivity : FlutterActivity() {
         if (isGpsEnabled) {
             val wakeListener = object : LocationListener {
                 override fun onLocationChanged(location: Location) {
-                    // Active GNSS wake pulse; position updates flow via Geolocator.
+                    if (!compassHasDeclination) {
+                        updateCompassDeclinationFromLocation(location)
+                    }
                 }
 
                 override fun onProviderEnabled(provider: String) {}
@@ -1504,11 +2437,16 @@ class MainActivity : FlutterActivity() {
                     )
                 }
 
+                val nowGpsEnabled = try {
+                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                } catch (_: Exception) {
+                    isGpsEnabled
+                }
                 val avgCn0DbHz = if (cn0Count > 0) cn0Sum / cn0Count else null
                 val statusTag = when {
                     usedCount > 0 -> "locked"
                     totalCount > 0 -> "tracking"
-                    !isGpsEnabled -> "provider_disabled"
+                    !nowGpsEnabled -> "provider_disabled"
                     else -> "acquiring"
                 }
 
@@ -1516,9 +2454,9 @@ class MainActivity : FlutterActivity() {
                     "usedCount" to usedCount,
                     "totalCount" to totalCount,
                     "satellites" to satellites,
-                    "isProviderActive" to gpsWakeActive,
+                    "isProviderActive" to (gpsWakeActive && nowGpsEnabled),
                     "permissionGranted" to true,
-                    "gpsProviderEnabled" to isGpsEnabled,
+                    "gpsProviderEnabled" to nowGpsEnabled,
                     "avgCn0DbHz" to avgCn0DbHz,
                     "status" to statusTag
                 )
@@ -1933,6 +2871,313 @@ class MainActivity : FlutterActivity() {
     // =========================================================================
     // 8. Native RGBA -> JPEG Encoder (libjpeg-turbo via Android Bitmap)
     // =========================================================================
+
+    private fun handleCompositePhotoWithOverlay(
+        call: MethodCall,
+        result: MethodChannel.Result
+    ) {
+        val photoBytes = call.argument<ByteArray>("photoBytes")
+        val overlayBytes = call.argument<ByteArray>("overlayBytes")
+        val overlayLayers = call.argument<List<Map<String, Any?>>>("overlayLayers")
+        val quarterTurns = call.argument<Int>("quarterTurns") ?: 0
+        val mirror = call.argument<Boolean>("mirror") ?: false
+        val targetRatio = call.argument<Double>("targetRatio")
+        val colorMatrixList = call.argument<List<Double>>("colorMatrix")
+        val quality = (call.argument<Int>("quality") ?: 92).coerceIn(50, 100)
+
+        if (photoBytes == null || photoBytes.isEmpty()) {
+            result.success(null)
+            return
+        }
+
+        try {
+            imageEncodeExecutor.execute {
+                if (isActivityDestroyed) {
+                    mainHandler.post {
+                        if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                            try {
+                                result.success(null)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    return@execute
+                }
+                var outBytes: ByteArray? = null
+            var oomMessage: String? = null
+            var srcBitmap: Bitmap? = null
+            var orientedBitmap: Bitmap? = null
+            var outBitmap: Bitmap? = null
+            var overlayBitmap: Bitmap? = null
+            try {
+                var exifRotateDeg = 0
+                var exifFlipX = false
+                var srcExif: android.media.ExifInterface? = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    try {
+                        val exif = android.media.ExifInterface(
+                            java.io.ByteArrayInputStream(photoBytes)
+                        )
+                        srcExif = exif
+                        val ori = exif.getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL
+                        )
+                        when (ori) {
+                            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> exifRotateDeg = 90
+                            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> exifRotateDeg = 180
+                            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> exifRotateDeg = 270
+                            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> exifFlipX = true
+                            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                                exifRotateDeg = 180
+                                exifFlipX = true
+                            }
+                            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+                                exifRotateDeg = 270
+                                exifFlipX = true
+                            }
+                            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+                                exifRotateDeg = 90
+                                exifFlipX = true
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+
+                val boundsOpts = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                BitmapFactory.decodeByteArray(photoBytes, 0, photoBytes.size, boundsOpts)
+                var sampleSize = 1
+                val maxSrcDim = kotlin.math.max(boundsOpts.outWidth, boundsOpts.outHeight)
+                while (maxSrcDim / sampleSize > 4096) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                srcBitmap = BitmapFactory.decodeByteArray(photoBytes, 0, photoBytes.size, decodeOpts)
+                if (srcBitmap == null) {
+                    mainHandler.post {
+                        if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                            try {
+                                result.success(null)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    return@execute
+                }
+
+                val extraRotDeg = ((-quarterTurns % 4) * 90)
+                val totalRot = ((exifRotateDeg + extraRotDeg) % 360 + 360) % 360
+                if (totalRot != 0 || exifFlipX || mirror) {
+                    val m = Matrix()
+                    if (exifFlipX) m.postScale(-1f, 1f)
+                    if (totalRot != 0) m.postRotate(totalRot.toFloat())
+                    if (mirror) m.postScale(-1f, 1f)
+                    orientedBitmap = Bitmap.createBitmap(
+                        srcBitmap, 0, 0, srcBitmap.width, srcBitmap.height, m, true
+                    )
+                    if (orientedBitmap != srcBitmap) {
+                        srcBitmap.recycle()
+                        srcBitmap = null
+                    }
+                } else {
+                    orientedBitmap = srcBitmap
+                    srcBitmap = null
+                }
+
+                val base = orientedBitmap
+                val bw = base.width
+                val bh = base.height
+                var cropLeft = 0
+                var cropTop = 0
+                var cropW = bw
+                var cropH = bh
+
+                if (targetRatio != null && targetRatio > 0.0) {
+                    val isLandscapePhoto = bw > bh
+                    val effectiveRatio = if (isLandscapePhoto) 1.0 / targetRatio else targetRatio
+                    val curRatio = bw.toDouble() / bh.toDouble()
+                    if (kotlin.math.abs(curRatio - effectiveRatio) > 0.01) {
+                        if (curRatio > effectiveRatio) {
+                            cropW = (bh * effectiveRatio).toInt().coerceIn(1, bw)
+                            cropLeft = ((bw - cropW) / 2).coerceAtLeast(0)
+                        } else {
+                            cropH = (bw / effectiveRatio).toInt().coerceIn(1, bh)
+                            cropTop = ((bh - cropH) / 2).coerceAtLeast(0)
+                        }
+                    }
+                }
+
+                outBitmap = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(outBitmap)
+                val paint = android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+                )
+                if (colorMatrixList != null && colorMatrixList.size == 20) {
+                    val floats = FloatArray(20) { idx -> colorMatrixList[idx].toFloat() }
+                    paint.colorFilter = android.graphics.ColorMatrixColorFilter(floats)
+                }
+                canvas.drawBitmap(
+                    base,
+                    android.graphics.Rect(cropLeft, cropTop, cropLeft + cropW, cropTop + cropH),
+                    android.graphics.RectF(0f, 0f, cropW.toFloat(), cropH.toFloat()),
+                    paint
+                )
+                if (orientedBitmap !== outBitmap && !orientedBitmap.isRecycled) {
+                    orientedBitmap.recycle()
+                }
+                orientedBitmap = null
+
+                if (!overlayLayers.isNullOrEmpty()) {
+                    val ovPaint = android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+                    )
+                    for (layer in overlayLayers) {
+                        val rgba = layer["rgba"] as? ByteArray ?: continue
+                        val lw = (layer["width"] as? Number)?.toInt() ?: 0
+                        val lh = (layer["height"] as? Number)?.toInt() ?: 0
+                        if (lw <= 0 || lh <= 0 || rgba.size < lw * lh * 4) continue
+                        val lFrac = (layer["left"] as? Number)?.toFloat() ?: 0f
+                        val tFrac = (layer["top"] as? Number)?.toFloat() ?: 0f
+                        val rFrac = (layer["right"] as? Number)?.toFloat() ?: 1f
+                        val bFrac = (layer["bottom"] as? Number)?.toFloat() ?: 1f
+                        var layerBmp: Bitmap? = null
+                        try {
+                            layerBmp = Bitmap.createBitmap(lw, lh, Bitmap.Config.ARGB_8888).apply {
+                                setHasAlpha(true)
+                                copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+                            }
+                            val dstRect = android.graphics.RectF(
+                                lFrac * cropW.toFloat(),
+                                tFrac * cropH.toFloat(),
+                                rFrac * cropW.toFloat(),
+                                bFrac * cropH.toFloat()
+                            )
+                            canvas.drawBitmap(
+                                layerBmp,
+                                android.graphics.Rect(0, 0, lw, lh),
+                                dstRect,
+                                ovPaint
+                            )
+                        } finally {
+                            if (layerBmp != null && !layerBmp.isRecycled) {
+                                layerBmp.recycle()
+                            }
+                        }
+                    }
+                } else if (overlayBytes != null && overlayBytes.isNotEmpty()) {
+                    overlayBitmap = BitmapFactory.decodeByteArray(
+                        overlayBytes, 0, overlayBytes.size
+                    )
+                    if (overlayBitmap != null) {
+                        val ovPaint = android.graphics.Paint(
+                            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+                        )
+                        val ovRatio = overlayBitmap.width.toDouble() / kotlin.math.max(1, overlayBitmap.height)
+                        val cropRatio = cropW.toDouble() / kotlin.math.max(1, cropH)
+                        val dstRect = if (kotlin.math.abs(ovRatio - cropRatio) > 0.03) {
+                            val scale = kotlin.math.min(
+                                cropW.toFloat() / kotlin.math.max(1, overlayBitmap.width),
+                                cropH.toFloat() / kotlin.math.max(1, overlayBitmap.height)
+                            )
+                            val drawW = overlayBitmap.width * scale
+                            val drawH = overlayBitmap.height * scale
+                            val left = (cropW - drawW) / 2f
+                            val top = (cropH - drawH) / 2f
+                            android.graphics.RectF(left, top, left + drawW, top + drawH)
+                        } else {
+                            android.graphics.RectF(0f, 0f, cropW.toFloat(), cropH.toFloat())
+                        }
+                        canvas.drawBitmap(
+                            overlayBitmap,
+                            android.graphics.Rect(0, 0, overlayBitmap.width, overlayBitmap.height),
+                            dstRect,
+                            ovPaint
+                        )
+                    }
+                }
+
+                val outStream = java.io.ByteArrayOutputStream()
+                outBitmap.compress(Bitmap.CompressFormat.JPEG, quality, outStream)
+                val rawJpeg = outStream.toByteArray()
+                outBytes = if (srcExif != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    var exifTempFile: File? = null
+                    try {
+                        exifTempFile = File.createTempFile("fulook_exif_", ".jpg", cacheDir)
+                        exifTempFile.writeBytes(rawJpeg)
+                        val dstExif = android.media.ExifInterface(exifTempFile.absolutePath)
+                        val tags = arrayOf(
+                            android.media.ExifInterface.TAG_MAKE,
+                            android.media.ExifInterface.TAG_MODEL,
+                            "ISOSpeedRatings",
+                            android.media.ExifInterface.TAG_EXPOSURE_TIME,
+                            android.media.ExifInterface.TAG_FOCAL_LENGTH,
+                            android.media.ExifInterface.TAG_F_NUMBER,
+                            android.media.ExifInterface.TAG_DATETIME_ORIGINAL
+                        )
+                        var copied = false
+                        for (tag in tags) {
+                            val v = srcExif.getAttribute(tag)
+                            if (!v.isNullOrBlank()) {
+                                dstExif.setAttribute(tag, v)
+                                copied = true
+                            }
+                        }
+                        if (copied) {
+                            dstExif.setAttribute(
+                                android.media.ExifInterface.TAG_ORIENTATION,
+                                android.media.ExifInterface.ORIENTATION_NORMAL.toString()
+                            )
+                            dstExif.saveAttributes()
+                            exifTempFile.readBytes()
+                        } else {
+                            rawJpeg
+                        }
+                    } catch (_: Exception) {
+                        rawJpeg
+                    } finally {
+                        try {
+                            exifTempFile?.delete()
+                        } catch (_: Exception) {}
+                    }
+                } else {
+                    rawJpeg
+                }
+            } catch (oom: OutOfMemoryError) {
+                outBytes = null
+                oomMessage = oom.message ?: "Out of memory during photo compositing."
+            } catch (_: Throwable) {
+                outBytes = null
+            } finally {
+                try { srcBitmap?.recycle() } catch (_: Exception) {}
+                try { orientedBitmap?.recycle() } catch (_: Exception) {}
+                try { outBitmap?.recycle() } catch (_: Exception) {}
+                try { overlayBitmap?.recycle() } catch (_: Exception) {}
+            }
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        if (oomMessage != null) {
+                            result.error("OOM", oomMessage, null)
+                        } else {
+                            result.success(outBytes)
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            }
+        } catch (_: Exception) {
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(null)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
 
     private fun handleEncodeRgbaToJpeg(call: MethodCall, result: MethodChannel.Result) {
         if (isActivityDestroyed || isDestroyed || isFinishing) {
@@ -2401,7 +3646,7 @@ class MainActivity : FlutterActivity() {
 
     @SuppressLint("MissingPermission")
     private fun handleFastLastKnownLocation(result: MethodChannel.Result) {
-        try {
+        runOffMainThread(result, null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val hasFine = applicationContext.checkSelfPermission(
                     Manifest.permission.ACCESS_FINE_LOCATION
@@ -2410,8 +3655,7 @@ class MainActivity : FlutterActivity() {
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 ) == PackageManager.PERMISSION_GRANTED
                 if (!hasFine && !hasCoarse) {
-                    result.success(null)
-                    return
+                    return@runOffMainThread null
                 }
             }
 
@@ -2419,8 +3663,7 @@ class MainActivity : FlutterActivity() {
                 ?: applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
                 .also { locationManager = it }
             if (lm == null) {
-                result.success(null)
-                return
+                return@runOffMainThread null
             }
 
             val nowMs = System.currentTimeMillis()
@@ -2459,42 +3702,72 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-            val chosen = best
-            if (chosen == null) {
-                result.success(null)
-                return
-            }
+            val chosen = best ?: return@runOffMainThread null
 
-            result.success(
-                hashMapOf<String, Any?>(
-                    "latitude" to chosen.latitude,
-                    "longitude" to chosen.longitude,
-                    "accuracy" to if (chosen.hasAccuracy()) chosen.accuracy.toDouble() else 0.0,
-                    "altitude" to if (chosen.hasAltitude()) chosen.altitude else 0.0,
-                    "altitudeAccuracy" to if (LocationCompat.hasVerticalAccuracy(chosen)) {
-                        LocationCompat.getVerticalAccuracyMeters(chosen).toDouble()
-                    } else {
-                        0.0
-                    },
-                    "mslAltitude" to if (LocationCompat.hasMslAltitude(chosen)) {
-                        LocationCompat.getMslAltitudeMeters(chosen)
-                    } else {
-                        null
-                    },
-                    "mslAltitudeAccuracy" to if (LocationCompat.hasMslAltitudeAccuracy(chosen)) {
-                        LocationCompat.getMslAltitudeAccuracyMeters(chosen).toDouble()
-                    } else {
-                        null
-                    },
-                    "timeMs" to chosen.time
-                )
+            hashMapOf<String, Any?>(
+                "latitude" to chosen.latitude,
+                "longitude" to chosen.longitude,
+                "accuracy" to if (chosen.hasAccuracy()) chosen.accuracy.toDouble() else 0.0,
+                "altitude" to if (chosen.hasAltitude()) chosen.altitude else 0.0,
+                "altitudeAccuracy" to if (LocationCompat.hasVerticalAccuracy(chosen)) {
+                    LocationCompat.getVerticalAccuracyMeters(chosen).toDouble()
+                } else {
+                    0.0
+                },
+                "mslAltitude" to if (LocationCompat.hasMslAltitude(chosen)) {
+                    LocationCompat.getMslAltitudeMeters(chosen)
+                } else {
+                    null
+                },
+                "mslAltitudeAccuracy" to if (LocationCompat.hasMslAltitudeAccuracy(chosen)) {
+                    LocationCompat.getMslAltitudeAccuracyMeters(chosen).toDouble()
+                } else {
+                    null
+                },
+                "timeMs" to chosen.time
             )
+        }
+    }
+
+    private fun <T> runOffMainThread(
+        result: MethodChannel.Result,
+        fallback: T,
+        block: () -> T
+    ) {
+        if (isActivityDestroyed || isDestroyed || isFinishing) {
+            return
+        }
+        val replied = AtomicBoolean(false)
+        fun reply(value: T) {
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                    replied.compareAndSet(false, true)
+                ) {
+                    try {
+                        result.success(value)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        try {
+            cameraProbeExecutor.execute {
+                if (isActivityDestroyed || isDestroyed || isFinishing) return@execute
+                val out = try {
+                    block()
+                } catch (_: Exception) {
+                    fallback
+                }
+                reply(out)
+            }
         } catch (_: Exception) {
-            result.success(null)
+            reply(fallback)
         }
     }
 
     private fun handleConvertToMslAltitude(call: MethodCall, result: MethodChannel.Result) {
+        if (isActivityDestroyed || isDestroyed || isFinishing) {
+            return
+        }
         val lat = call.argument<Number>("latitude")?.toDouble()
         val lng = call.argument<Number>("longitude")?.toDouble()
         val alt = call.argument<Number>("altitude")?.toDouble()
@@ -2529,10 +3802,24 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        val replied = AtomicBoolean(false)
+        fun replyOnMain(value: Any?) {
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                    replied.compareAndSet(false, true)
+                ) {
+                    try {
+                        result.success(value)
+                    } catch (_: Exception) {
+                        // Ignore if engine already detached
+                    }
+                }
+            }
+        }
+
         try {
-            geocoderExecutor.execute {
-                if (isActivityDestroyed) {
-                    mainHandler.post { result.success(null) }
+            mslExecutor.execute {
+                if (isActivityDestroyed || isDestroyed || isFinishing) {
                     return@execute
                 }
                 val converted = try {
@@ -2552,79 +3839,463 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                     null
                 }
-                mainHandler.post {
-                    if (!isActivityDestroyed) {
-                        result.success(converted)
-                    }
-                }
+                replyOnMain(converted)
             }
         } catch (_: Exception) {
-            result.success(null)
+            if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
+                replied.compareAndSet(false, true)
+            ) {
+                try {
+                    result.success(null)
+                } catch (_: Exception) {
+                    // Ignore if engine already detached
+                }
+            }
         }
     }
 
-    private fun handleGetBackCameraFocalSpecs(result: MethodChannel.Result) {
-        try {
-            val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            if (manager == null) {
-                result.success(emptyMap<String, Double>())
-                return
+    private data class BackCameraSpec(
+        val id: String,
+        val eq35mm: Double,
+        val hasFlash: Boolean,
+        val rawFocal: Float,
+        val hasPhysicalSensor: Boolean,
+        val sensorOrientation: Int,
+        val minZoomRatio: Float,
+        val maxPixels: Long,
+        val minFocusDiopters: Float,
+        val horizontalFovDeg: Double,
+        val isLikelyMacro: Boolean,
+        val isBindableByCameraX: Boolean,
+    )
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun queryCameraXBindableIds(): Set<String> {
+        return try {
+            val provider = ProcessCameraProvider.getInstance(applicationContext)
+                .get(1500L, TimeUnit.MILLISECONDS)
+            val ids = LinkedHashSet<String>()
+            for (info in provider.availableCameraInfos) {
+                try {
+                    val cid = Camera2CameraInfo.from(info).cameraId
+                    if (cid.isNotEmpty()) ids.add(cid)
+                } catch (_: Exception) {}
             }
-            val map = HashMap<String, Double>()
-            for (id in manager.cameraIdList) {
+            ids
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    private fun isUsableBackPhotoLens(
+        chars: CameraCharacteristics,
+        requireMinResolution: Boolean = true
+    ): Boolean {
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        if (caps != null) {
+            if (!caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)) {
+                return false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MONOCHROME)
+            ) {
+                return false
+            }
+        }
+        if (requireMinResolution) {
+            val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val jpegSizes = streamMap?.getOutputSizes(android.graphics.ImageFormat.JPEG)
+            val maxPhoto = jpegSizes?.maxByOrNull { it.width.toLong() * it.height.toLong() }
+            if (maxPhoto != null) {
+                val maxDim = maxOf(maxPhoto.width, maxPhoto.height)
+                val pixels = maxPhoto.width.toLong() * maxPhoto.height.toLong()
+                // Filter out 2MP (1600x1200 = 1.92MP) macro/depth/aux sensors; keep 3MP/5MP/8MP+ ultrawides.
+                if (maxDim < 1800 && pixels < 3_000_000L) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun buildBackCameraSpec(
+        id: String,
+        chars: CameraCharacteristics,
+        bindableIds: Set<String>,
+        requireMinResolution: Boolean,
+    ): BackCameraSpec? {
+        val facing = chars.get(CameraCharacteristics.LENS_FACING)
+        if (facing != CameraCharacteristics.LENS_FACING_BACK) return null
+        if (!isUsableBackPhotoLens(chars, requireMinResolution = requireMinResolution)) return null
+        val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+        val sensor = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val sensorWidth = sensor?.width ?: 0f
+        val hasPhysSensor = sensorWidth > 0f
+        val validFocals = focals?.filter { it > 0f } ?: emptyList()
+        if (validFocals.isEmpty()) return null
+        fun toEq35mm(focal: Float): Double =
+            if (hasPhysSensor) {
+                (36.0 * focal) / sensorWidth
+            } else {
+                focal * 6.0
+            }
+        // Logical multi-cameras list all sub-lens focals; prefer standard wide
+        // (20..35mm eq) closest to 25mm when multiple exist so primary camera isn't tagged ultrawide.
+        var chosenFocal = validFocals.first()
+        val eq35mm = if (validFocals.size > 1) {
+            val paired = validFocals
+                .map { f -> f to toEq35mm(f) }
+                .filter { it.second.isFinite() && it.second > 0.0 }
+            val best = paired
+                .filter { it.second in 20.0..35.0 }
+                .minByOrNull { kotlin.math.abs(it.second - 25.0) }
+                ?: paired.minByOrNull { it.second }
+                ?: return null
+            chosenFocal = best.first
+            best.second
+        } else {
+            toEq35mm(validFocals.first())
+        }
+        if (!eq35mm.isFinite() || eq35mm <= 0.0) return null
+        val hasFlash = try {
+            chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } catch (_: Exception) {
+            false
+        }
+        val orientation = try {
+            chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        } catch (_: Exception) {
+            90
+        }
+        val minZoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.lower ?: 1.0f
+            } catch (_: Exception) {
+                1.0f
+            }
+        } else {
+            1.0f
+        }
+        val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val jpegSizes = streamMap?.getOutputSizes(android.graphics.ImageFormat.JPEG)
+        val maxPhoto = jpegSizes?.maxByOrNull { it.width.toLong() * it.height.toLong() }
+        val maxPixels = if (maxPhoto != null) {
+            maxPhoto.width.toLong() * maxPhoto.height.toLong()
+        } else {
+            0L
+        }
+        val minFocusDiopters = try {
+            chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        } catch (_: Exception) {
+            0f
+        }
+        val horizontalFovDeg = if (hasPhysSensor && chosenFocal > 0f) {
+            Math.toDegrees(2.0 * atan((sensorWidth / (2.0 * chosenFocal)).toDouble()))
+        } else {
+            0.0
+        }
+        // Dedicated macro lenses (e.g. Samsung A52-A55 / Redmi Note 5MP macro) focus
+        // strictly at 3-7cm (>= 14 diopters) with narrower FOV (< 85°), whereas real
+        // ultrawides focus to infinity (0..12 diopters) with FOV >= 90°.
+        val isLikelyMacro = minFocusDiopters >= 14.0f &&
+            (horizontalFovDeg <= 0.0 || horizontalFovDeg < 85.0)
+        val isBindable = bindableIds.isEmpty() || bindableIds.contains(id)
+        return BackCameraSpec(
+            id = id,
+            eq35mm = eq35mm,
+            hasFlash = hasFlash,
+            rawFocal = chosenFocal,
+            hasPhysicalSensor = hasPhysSensor,
+            sensorOrientation = orientation,
+            minZoomRatio = minZoom,
+            maxPixels = maxPixels,
+            minFocusDiopters = minFocusDiopters,
+            horizontalFovDeg = horizontalFovDeg,
+            isLikelyMacro = isLikelyMacro,
+            isBindableByCameraX = isBindable,
+        )
+    }
+
+    private fun handleGetBackCameraFocalSpecs(result: MethodChannel.Result) {
+        runOffMainThread(result, emptyMap<String, Any>()) {
+            val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                ?: return@runOffMainThread emptyMap<String, Any>()
+            val cameraIds = try {
+                manager.cameraIdList
+            } catch (_: Exception) {
+                emptyArray<String>()
+            }
+            val bindableIds = queryCameraXBindableIds()
+            val specs = ArrayList<BackCameraSpec>()
+            for (id in cameraIds) {
                 try {
                     val chars = manager.getCameraCharacteristics(id)
-                    val facing = chars.get(CameraCharacteristics.LENS_FACING)
-                    if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
-                    val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                    val sensor = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-                    val validFocals = focals?.filter { it > 0f } ?: emptyList()
-                    if (validFocals.isEmpty()) continue
-                    fun toEq35mm(focal: Float): Double =
-                        if (sensor != null && sensor.width > 0f) {
-                            (36.0 * focal) / sensor.width
-                        } else {
-                            focal * 6.0
-                        }
-                    // Logical multi-cameras list all sub-lens focals; prefer standard wide
-                    // (20..35mm eq) when multiple exist so primary camera "0" isn't tagged ultrawide.
-                    val eq35mm = if (validFocals.size > 1) {
-                        val eqList = validFocals.map { toEq35mm(it) }.filter { it.isFinite() && it > 0.0 }
-                        eqList.firstOrNull { it in 20.0..35.0 } ?: eqList.minOrNull() ?: continue
-                    } else {
-                        toEq35mm(validFocals.first())
-                    }
-                    if (eq35mm.isFinite() && eq35mm > 0.0) {
-                        map[id] = eq35mm
-                    }
+                    buildBackCameraSpec(
+                        id = id,
+                        chars = chars,
+                        bindableIds = bindableIds,
+                        requireMinResolution = true,
+                    )?.let { specs.add(it) }
                 } catch (_: Exception) {
                 }
             }
-            result.success(map)
-        } catch (_: Exception) {
-            result.success(emptyMap<String, Double>())
+            // Fallback for ultra-low-end legacy devices where all back cameras are < 1800px.
+            if (specs.isEmpty()) {
+                for (id in cameraIds) {
+                    try {
+                        val chars = manager.getCameraCharacteristics(id)
+                        buildBackCameraSpec(
+                            id = id,
+                            chars = chars,
+                            bindableIds = bindableIds,
+                            requireMinResolution = false,
+                        )?.let { specs.add(it) }
+                    } catch (_: Exception) {}
+                }
+            }
+            if (specs.isEmpty()) {
+                return@runOffMainThread emptyMap<String, Any>()
+            }
+            // Prefer CameraX-bindable back cameras with flash & logical zoom-out when selecting primary lens (~25mm).
+            val bindableSpecs = specs.filter { it.isBindableByCameraX }
+            val candidateBase = if (bindableSpecs.isNotEmpty()) bindableSpecs else specs
+            val nonMacroBase = candidateBase.filter { !it.isLikelyMacro }
+            val safeBase = if (nonMacroBase.isNotEmpty()) nonMacroBase else candidateBase
+            val flashSpecs = safeBase.filter { it.hasFlash }
+            val mainPool = if (flashSpecs.isNotEmpty()) flashSpecs else safeBase
+            val logicalZoomMainPool = mainPool.filter { it.minZoomRatio > 0.1f && it.minZoomRatio < 0.95f }
+            val preferredMainPool = if (logicalZoomMainPool.isNotEmpty()) logicalZoomMainPool else mainPool
+            val mainSpec = preferredMainPool
+                .filter { it.eq35mm in 20.0..35.0 }
+                .minByOrNull { kotlin.math.abs(it.eq35mm - 25.0) }
+                ?: preferredMainPool.minByOrNull { kotlin.math.abs(it.eq35mm - 25.0) }
+            val mainId = mainSpec?.id
+            val map = LinkedHashMap<String, Any>()
+            val backOrientations = LinkedHashMap<String, Int>()
+            if (mainSpec != null) {
+                map[mainSpec.id] = mainSpec.eq35mm
+                map["__recommendedMainId"] = mainSpec.id
+                backOrientations[mainSpec.id] = mainSpec.sensorOrientation
+            }
+            data class UwCandidate(
+                val id: String,
+                val effectiveEq: Double,
+                val isBindable: Boolean,
+                val maxPixels: Long,
+                val horizontalFovDeg: Double,
+                val orientation: Int,
+            )
+            val uwCandidates = ArrayList<UwCandidate>()
+            for (spec in specs) {
+                if (spec.id == mainId) continue
+                if (spec.isLikelyMacro) continue
+                // When SENSOR_INFO_PHYSICAL_SIZE is missing/zero or misreported on an OEM aux lens,
+                // compute eq35mm via raw focal-length ratio relative to the main lens.
+                val rawFocalRatio = if (mainSpec != null && mainSpec.rawFocal > 0f && spec.rawFocal > 0f) {
+                    (spec.rawFocal / mainSpec.rawFocal).toDouble()
+                } else {
+                    1.0
+                }
+                val isWiderByRawFocal = mainSpec != null && rawFocalRatio > 0.15 && rawFocalRatio < 0.78
+                val isWiderByFov = spec.horizontalFovDeg >= 88.0 &&
+                    (mainSpec == null || mainSpec.horizontalFovDeg <= 0.0 ||
+                        spec.horizontalFovDeg > mainSpec.horizontalFovDeg + 12.0)
+                var effectiveEq = if (!spec.hasPhysicalSensor && mainSpec != null && mainSpec.rawFocal > 0f) {
+                    mainSpec.eq35mm * rawFocalRatio
+                } else {
+                    spec.eq35mm
+                }
+                if (mainSpec != null && (isWiderByRawFocal || isWiderByFov) &&
+                    effectiveEq >= mainSpec.eq35mm * 0.85
+                ) {
+                    val ratioToUse = if (isWiderByRawFocal) rawFocalRatio else 0.55
+                    effectiveEq = (mainSpec.eq35mm * ratioToUse).coerceIn(8.0, mainSpec.eq35mm * 0.80)
+                }
+                if (!effectiveEq.isFinite() || effectiveEq <= 0.0) continue
+                val isUltrawideCandidate = mainSpec != null &&
+                    ((effectiveEq >= 4.0 && effectiveEq < mainSpec.eq35mm * 0.88) ||
+                        isWiderByRawFocal ||
+                        isWiderByFov)
+                if (isUltrawideCandidate) {
+                    uwCandidates.add(
+                        UwCandidate(
+                            id = spec.id,
+                            effectiveEq = effectiveEq,
+                            isBindable = spec.isBindableByCameraX,
+                            maxPixels = spec.maxPixels,
+                            horizontalFovDeg = spec.horizontalFovDeg,
+                            orientation = spec.sensorOrientation,
+                        )
+                    )
+                }
+                if (flashSpecs.isEmpty() || spec.hasFlash || isUltrawideCandidate) {
+                    // Keep flash-capable lenses and verified ultrawide lenses; omit non-flash
+                    // macro/depth/virtual lenses so they are never picked as main.
+                    map[spec.id] = effectiveEq
+                    backOrientations[spec.id] = spec.sensorOrientation
+                }
+            }
+            if (backOrientations.isNotEmpty()) {
+                map["__backOrientations"] = backOrientations
+            }
+            if (bindableIds.isNotEmpty()) {
+                map["__cameraXBindableIds"] = bindableIds.toList()
+            }
+            map["__buildFingerprint"] = Build.FINGERPRINT
+
+            var hasLogicalZoomOut = false
+            var hiddenUltrawideDetected = false
+            if (mainSpec != null) {
+                try {
+                    val mainChars = manager.getCameraCharacteristics(mainSpec.id)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val zoomRange = mainChars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                        if (zoomRange != null && zoomRange.lower > 0.1f && zoomRange.lower < 0.95f) {
+                            map["__nativeMinZoom"] = zoomRange.lower.toDouble()
+                            hasLogicalZoomOut = true
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val caps = mainChars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                        val isLogical = caps?.contains(
+                            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
+                        ) == true
+                        val physIds = mainChars.physicalCameraIds
+                        if (isLogical || physIds.isNotEmpty()) {
+                            var minPhysEq = Double.MAX_VALUE
+                            var minPhysId: String? = null
+                            for (physId in physIds) {
+                                try {
+                                    val pChars = manager.getCameraCharacteristics(physId)
+                                    val pSpec = buildBackCameraSpec(
+                                        id = physId,
+                                        chars = pChars,
+                                        bindableIds = bindableIds,
+                                        requireMinResolution = true,
+                                    ) ?: continue
+                                    if (pSpec.isLikelyMacro) continue
+                                    val pEq = if (pSpec.hasPhysicalSensor) {
+                                        pSpec.eq35mm
+                                    } else if (mainSpec.rawFocal > 0f) {
+                                        mainSpec.eq35mm * (pSpec.rawFocal / mainSpec.rawFocal)
+                                    } else {
+                                        pSpec.eq35mm
+                                    }
+                                    if (pEq.isFinite() && pEq >= 4.0 && pEq < minPhysEq) {
+                                        minPhysEq = pEq
+                                        minPhysId = physId
+                                    }
+                                } catch (_: Exception) {
+                                }
+                            }
+                            if (minPhysEq < mainSpec.eq35mm * 0.88) {
+                                map["__logicalUltrawideRatio"] =
+                                    (minPhysEq / mainSpec.eq35mm).coerceIn(0.4, 0.7)
+                                val physBindable = minPhysId != null &&
+                                    cameraIds.contains(minPhysId) &&
+                                    (bindableIds.isEmpty() || bindableIds.contains(minPhysId))
+                                if (physBindable && minPhysId != null && minPhysEq < mainSpec.eq35mm * 0.85) {
+                                    map["__physicalUltrawideId"] = minPhysId
+                                    if (!map.containsKey(minPhysId)) {
+                                        map[minPhysId] = minPhysEq
+                                        val pOrient = try {
+                                            manager.getCameraCharacteristics(minPhysId)
+                                                .get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                                        } catch (_: Exception) {
+                                            90
+                                        }
+                                        backOrientations[minPhysId] = pOrient
+                                        map["__backOrientations"] = backOrientations
+                                    }
+                                    if (uwCandidates.none { it.id == minPhysId }) {
+                                        uwCandidates.add(
+                                            UwCandidate(
+                                                id = minPhysId,
+                                                effectiveEq = minPhysEq,
+                                                isBindable = true,
+                                                maxPixels = 8_000_000L,
+                                                horizontalFovDeg = 110.0,
+                                                orientation = backOrientations[minPhysId] ?: 90,
+                                            )
+                                        )
+                                    }
+                                } else if (!hasLogicalZoomOut) {
+                                    hiddenUltrawideDetected = true
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+
+                // Also probe common hidden OEM auxiliary camera IDs (Xiaomi/OPPO/Vivo)
+                // purely to distinguish OEM firmware locks from hardware absence.
+                if (!hasLogicalZoomOut && uwCandidates.none { it.isBindable }) {
+                    val probeIds = listOf("2", "3", "4", "5", "6", "20", "21", "22")
+                    for (hid in probeIds) {
+                        if (cameraIds.contains(hid)) continue
+                        try {
+                            val hChars = manager.getCameraCharacteristics(hid)
+                            val hSpec = buildBackCameraSpec(
+                                id = hid,
+                                chars = hChars,
+                                bindableIds = bindableIds,
+                                requireMinResolution = true,
+                            ) ?: continue
+                            if (!hSpec.isLikelyMacro && hSpec.eq35mm < mainSpec.eq35mm * 0.82) {
+                                hiddenUltrawideDetected = true
+                                break
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+
+            // Rank dedicated ultrawide candidates: CameraX-bindable first, then real high-res
+            // ultrawide (>= 7MP) over smaller aux sensors, then closest to ~13-16mm wide FOV.
+            val bestUw = uwCandidates
+                .sortedWith(
+                    compareByDescending<UwCandidate> { it.isBindable }
+                        .thenByDescending { it.maxPixels >= 7_000_000L }
+                        .thenByDescending { it.horizontalFovDeg >= 95.0 }
+                        .thenBy { kotlin.math.abs(it.effectiveEq - 14.0) }
+                )
+                .firstOrNull()
+            if (bestUw != null && bestUw.isBindable) {
+                map["__recommendedUltrawideId"] = bestUw.id
+            }
+            val uwStatus = when {
+                hasLogicalZoomOut -> "logical_zoom"
+                bestUw != null && bestUw.isBindable -> "dedicated_lens"
+                hiddenUltrawideDetected -> "oem_locked"
+                else -> "none"
+            }
+            map["__ultrawideStatus"] = uwStatus
+            map
         }
     }
 
     private fun handleGetFlashCapabilities(result: MethodChannel.Result) {
-        try {
+        runOffMainThread(result, emptyMap<String, Boolean>()) {
             val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            if (manager == null) {
-                result.success(emptyMap<String, Boolean>())
-                return
+                ?: return@runOffMainThread emptyMap<String, Boolean>()
+            val map = LinkedHashMap<String, Boolean>()
+            val cameraIds = try {
+                manager.cameraIdList
+            } catch (_: Exception) {
+                emptyArray<String>()
             }
-            val map = HashMap<String, Boolean>()
-            for (id in manager.cameraIdList) {
-                try {
+            for (id in cameraIds) {
+                val available = try {
                     val chars = manager.getCameraCharacteristics(id)
-                    val available = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                    map[id] = available
+                    chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                 } catch (_: Exception) {
+                    false
                 }
+                map[id] = available
             }
-            result.success(map)
-        } catch (_: Exception) {
-            result.success(emptyMap<String, Boolean>())
+            map
         }
     }
 
@@ -2654,12 +4325,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleGetVideoQualityCapabilities(result: MethodChannel.Result) {
-        try {
+        runOffMainThread(result, emptyMap<String, List<String>>()) {
             val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            if (manager == null) {
-                result.success(emptyMap<String, List<String>>())
-                return
-            }
+                ?: return@runOffMainThread emptyMap<String, List<String>>()
             val map = HashMap<String, List<String>>()
             for (id in manager.cameraIdList) {
                 try {
@@ -2714,9 +4382,569 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                 }
             }
-            result.success(map)
+            map
+        }
+    }
+
+    private fun handleGetCameraHardwareSpecs(result: MethodChannel.Result) {
+        runOffMainThread(result, emptyList<Map<String, Any>>()) {
+            val manager = applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                ?: return@runOffMainThread emptyList<Map<String, Any>>()
+            val list = mutableListOf<Map<String, Any>>()
+            for (id in manager.cameraIdList) {
+                try {
+                    val chars = manager.getCameraCharacteristics(id)
+                    val facingInt = chars.get(CameraCharacteristics.LENS_FACING)
+                    val facing = when (facingInt) {
+                        CameraCharacteristics.LENS_FACING_FRONT -> "front"
+                        CameraCharacteristics.LENS_FACING_EXTERNAL -> "external"
+                        else -> "back"
+                    }
+                    val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    val jpegSizes = streamMap?.getOutputSizes(android.graphics.ImageFormat.JPEG)
+                    val maxPhoto = jpegSizes?.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                    val maxW = maxPhoto?.width ?: 0
+                    val maxH = maxPhoto?.height ?: 0
+                    val photoMp = if (maxW > 0 && maxH > 0) (maxW * maxH) / 1_000_000.0 else 0.0
+
+                    var minZ = 1.0
+                    var maxZ = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f).toDouble()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val range = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                        if (range != null) {
+                            minZ = range.lower.toDouble()
+                            maxZ = range.upper.toDouble()
+                        }
+                    }
+
+                    val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    val hwInt = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+                    val hwLevel = when (hwInt) {
+                        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
+                        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
+                        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
+                        else -> "LEGACY"
+                    }
+
+                    val recorderSizes = streamMap?.getOutputSizes(MediaRecorder::class.java)
+                    fun supportsVid(w: Int, h: Int): Boolean {
+                        val arr = recorderSizes ?: return false
+                        return arr.any { maxOf(it.width, it.height) >= w && minOf(it.width, it.height) >= h }
+                    }
+                    val vidQualities = mutableListOf<String>()
+                    if (supportsVid(1280, 720)) vidQualities.add("720p")
+                    if (supportsVid(1920, 1080)) vidQualities.add("1080p")
+                    if (supportsVid(3840, 2160)) vidQualities.add("4K")
+                    if (vidQualities.isEmpty()) vidQualities.add("720p")
+
+                    val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    var maxFps = 30
+                    if (fpsRanges != null) {
+                        for (r in fpsRanges) {
+                            if (r.upper > maxFps) maxFps = r.upper
+                        }
+                    }
+                    val eisModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                    val supportsEis = eisModes?.any {
+                        it == android.hardware.camera2.CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    } == true
+
+                    val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    val isBackwardCompatible = caps == null ||
+                        caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)
+
+                    list.add(
+                        mapOf(
+                            "id" to id,
+                            "facing" to facing,
+                            "maxPhotoWidth" to maxW,
+                            "maxPhotoHeight" to maxH,
+                            "photoMp" to photoMp,
+                            "minZoom" to minZ,
+                            "maxZoom" to maxZ,
+                            "hasFlash" to hasFlash,
+                            "hardwareLevel" to hwLevel,
+                            "videoQualities" to vidQualities,
+                            "maxFps" to maxFps,
+                            "supportsEis" to supportsEis,
+                            "isBackwardCompatible" to isBackwardCompatible
+                        )
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            list
+        }
+    }
+
+    private fun handleSaveToDcimAlbum(
+        path: String?,
+        album: String,
+        isVideo: Boolean,
+        result: MethodChannel.Result
+    ) {
+        if (path.isNullOrBlank()) {
+            result.success(false)
+            return
+        }
+        val safeAlbum = album.trim().ifEmpty { "Fulook" }
+        try {
+            mediaIoExecutor.execute {
+                if (isActivityDestroyed || isDestroyed || isFinishing) return@execute
+                var ok = false
+            try {
+                val srcFile = File(path)
+                if (srcFile.exists() && srcFile.length() > 0L) {
+                    val fileName = srcFile.name
+                    val ext = srcFile.extension.lowercase(Locale.US)
+                    val mimeType = when {
+                        isVideo -> "video/mp4"
+                        ext == "png" -> "image/png"
+                        ext == "webp" -> "image/webp"
+                        else -> "image/jpeg"
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val resolver = applicationContext.contentResolver
+                        val collection = if (isVideo) {
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        } else {
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        }
+                        val nowMs = System.currentTimeMillis()
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                            put(
+                                MediaStore.MediaColumns.RELATIVE_PATH,
+                                "${Environment.DIRECTORY_DCIM}/$safeAlbum"
+                            )
+                            put(MediaStore.MediaColumns.DATE_ADDED, nowMs / 1000L)
+                            put(MediaStore.MediaColumns.DATE_MODIFIED, nowMs / 1000L)
+                            if (isVideo) {
+                                put(MediaStore.Video.Media.DATE_TAKEN, nowMs)
+                            } else {
+                                put(MediaStore.Images.Media.DATE_TAKEN, nowMs)
+                            }
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                        val uri = resolver.insert(collection, values)
+                        if (uri != null) {
+                            try {
+                                val out = resolver.openOutputStream(uri)
+                                    ?: throw java.io.IOException("Failed to open MediaStore OutputStream")
+                                out.use { stream ->
+                                    srcFile.inputStream().use { input ->
+                                        input.copyTo(stream, 16384)
+                                    }
+                                }
+                                val doneValues = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                }
+                                resolver.update(uri, doneValues, null, null)
+                                ok = true
+                            } catch (_: Exception) {
+                                try {
+                                    resolver.delete(uri, null, null)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    } else if (ContextCompat.checkSelfPermission(
+                            applicationContext,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        @Suppress("DEPRECATION")
+                        val dcimRoot = Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DCIM
+                        )
+                        val albumDir = File(dcimRoot, safeAlbum)
+                        if (!albumDir.exists()) albumDir.mkdirs()
+                        var destFile = File(albumDir, fileName)
+                        if (destFile.exists()) {
+                            val base = srcFile.nameWithoutExtension
+                            destFile = File(albumDir, "${base}_${System.currentTimeMillis()}.$ext")
+                        }
+                        srcFile.inputStream().use { input ->
+                            destFile.outputStream().use { out ->
+                                input.copyTo(out, 16384)
+                            }
+                        }
+                        MediaScannerConnection.scanFile(
+                            applicationContext,
+                            arrayOf(destFile.absolutePath),
+                            arrayOf(mimeType),
+                            null
+                        )
+                        ok = true
+                    }
+                }
+            } catch (_: Exception) {
+                ok = false
+            }
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(ok)
+                    } catch (_: Exception) {}
+                }
+            }
+            }
         } catch (_: Exception) {
-            result.success(emptyMap<String, List<String>>())
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(false)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private fun handleDeleteFromDcimAlbum(
+        fileNames: List<String>,
+        album: String,
+        result: MethodChannel.Result
+    ) {
+        if (fileNames.isEmpty()) {
+            result.success(0)
+            return
+        }
+        val safeAlbum = album.trim().ifEmpty { "Fulook" }
+        val targetNames = fileNames.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (targetNames.isEmpty()) {
+            result.success(0)
+            return
+        }
+        try {
+            mediaIoExecutor.execute {
+                if (isActivityDestroyed || isDestroyed || isFinishing) return@execute
+                var deletedCount = 0
+            val pendingSystemUris = ArrayList<Uri>()
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = applicationContext.contentResolver
+                    val collections = listOf(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    )
+                    val projection = arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME
+                    )
+                    val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                    val selectionArgs = arrayOf("${Environment.DIRECTORY_DCIM}/$safeAlbum%")
+                    for (collection in collections) {
+                        try {
+                            resolver.query(collection, projection, selection, selectionArgs, null)
+                                ?.use { cursor ->
+                                    val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                                    while (cursor.moveToNext()) {
+                                        if (idCol < 0 || nameCol < 0) continue
+                                        val name = cursor.getString(nameCol) ?: continue
+                                        if (!targetNames.contains(name)) continue
+                                        val id = cursor.getLong(idCol)
+                                        val uri = Uri.withAppendedPath(collection, id.toString())
+                                        try {
+                                            val rows = resolver.delete(uri, null, null)
+                                            if (rows > 0) deletedCount += rows
+                                        } catch (_: SecurityException) {
+                                            pendingSystemUris.add(uri)
+                                        }
+                                    }
+                                }
+                        } catch (_: Exception) {
+                        }
+                    }
+                } else if (ContextCompat.checkSelfPermission(
+                        applicationContext,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    @Suppress("DEPRECATION")
+                    val dcimRoot = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DCIM
+                    )
+                    val albumDir = File(dcimRoot, safeAlbum)
+                    if (albumDir.exists()) {
+                        val removedPaths = ArrayList<String>()
+                        for (name in targetNames) {
+                            val target = File(albumDir, name)
+                            if (target.exists() && target.delete()) {
+                                deletedCount++
+                                removedPaths.add(target.absolutePath)
+                            }
+                        }
+                        if (removedPaths.isNotEmpty()) {
+                            MediaScannerConnection.scanFile(
+                                applicationContext,
+                                removedPaths.toTypedArray(),
+                                null,
+                                null
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            mainHandler.post {
+                if (pendingSystemUris.isNotEmpty() &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    !isActivityDestroyed &&
+                    !isDestroyed &&
+                    !isFinishing
+                ) {
+                    if (pendingDeleteDcimResult == null) {
+                        launchDcimDeletePrompt(pendingSystemUris, deletedCount, result)
+                    } else {
+                        queuedDcimDeletes.addLast(
+                            QueuedDcimDelete(pendingSystemUris, deletedCount, result)
+                        )
+                    }
+                    return@post
+                }
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(deletedCount)
+                    } catch (_: Exception) {}
+                }
+            }
+            }
+        } catch (_: Exception) {
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(0)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private fun launchDcimDeletePrompt(
+        uris: List<Uri>,
+        alreadyDeletedCount: Int,
+        result: MethodChannel.Result
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            isActivityDestroyed ||
+            isDestroyed ||
+            isFinishing
+        ) {
+            try {
+                result.success(alreadyDeletedCount)
+            } catch (_: Exception) {}
+            return
+        }
+        try {
+            val pi = MediaStore.createDeleteRequest(
+                applicationContext.contentResolver,
+                uris
+            )
+            pendingDeleteDcimResult = result
+            pendingDeleteDcimCount = alreadyDeletedCount + uris.size
+            startIntentSenderForResult(
+                pi.intentSender,
+                REQ_DELETE_DCIM_MEDIA,
+                null,
+                0,
+                0,
+                0
+            )
+        } catch (_: Exception) {
+            pendingDeleteDcimResult = null
+            pendingDeleteDcimCount = 0
+            try {
+                result.success(alreadyDeletedCount)
+            } catch (_: Exception) {}
+            drainQueuedDcimDelete()
+        }
+    }
+
+    private fun drainQueuedDcimDelete() {
+        if (pendingDeleteDcimResult != null || queuedDcimDeletes.isEmpty()) return
+        if (isActivityDestroyed || isDestroyed || isFinishing) {
+            queuedDcimDeletes.clear()
+            return
+        }
+        val next = queuedDcimDeletes.removeFirst()
+        launchDcimDeletePrompt(next.uris, next.alreadyDeletedCount, next.result)
+    }
+
+    private fun handleExtractVideoFrame(
+        videoPath: String?,
+        positionMs: Long,
+        maxWidth: Int?,
+        result: MethodChannel.Result
+    ) {
+        if (videoPath.isNullOrBlank()) {
+            result.success(null)
+            return
+        }
+        try {
+            mediaIoExecutor.execute {
+                if (isActivityDestroyed || isDestroyed || isFinishing) return@execute
+                var bytes: ByteArray? = null
+                val retriever = MediaMetadataRetriever()
+                var frame: Bitmap? = null
+                var scaled: Bitmap? = null
+                try {
+                    retriever.setDataSource(videoPath)
+                    val timeUs = (positionMs.coerceAtLeast(0L)) * 1000L
+                    val reqMax = maxWidth?.coerceIn(64, 2048)
+                    frame = if (reqMax != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            timeUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            reqMax,
+                            reqMax
+                        ) ?: retriever.getScaledFrameAtTime(
+                            -1L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            reqMax,
+                            reqMax
+                        )
+                    } else {
+                        retriever.getFrameAtTime(
+                            timeUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        ) ?: retriever.getFrameAtTime(-1L)
+                    }
+                    if (frame != null) {
+                        var toCompress = frame
+                        if (reqMax != null && (frame.width > reqMax || frame.height > reqMax)) {
+                            val ratio = reqMax.toFloat() / kotlin.math.max(frame.width, frame.height).toFloat()
+                            val tw = (frame.width * ratio).toInt().coerceAtLeast(1)
+                            val th = (frame.height * ratio).toInt().coerceAtLeast(1)
+                            val scaledBmp = Bitmap.createScaledBitmap(frame, tw, th, true)
+                            scaled = scaledBmp
+                            toCompress = scaledBmp
+                        }
+                        val out = java.io.ByteArrayOutputStream()
+                        val quality = if (reqMax != null) 78 else 94
+                        toCompress.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                        bytes = out.toByteArray()
+                    }
+                } catch (_: Exception) {
+                    bytes = null
+                } finally {
+                    if (scaled != null && scaled !== frame && !scaled.isRecycled) {
+                        scaled.recycle()
+                    }
+                    if (frame != null && !frame.isRecycled) {
+                        frame.recycle()
+                    }
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {
+                    }
+                }
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(bytes)
+                    } catch (_: Exception) {}
+                }
+            }
+            }
+        } catch (_: Exception) {
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(null)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private fun handleListDcimAlbumPaths(album: String, result: MethodChannel.Result) {
+        val safeAlbum = album.trim().ifEmpty { "Fulook" }
+        try {
+            mediaIoExecutor.execute {
+                if (isActivityDestroyed || isDestroyed || isFinishing) return@execute
+                val paths = ArrayList<String>()
+            try {
+                val resolver = applicationContext.contentResolver
+                val isQPlus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                val projection = if (isQPlus) {
+                    arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        MediaStore.MediaColumns.DISPLAY_NAME
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    arrayOf(MediaStore.MediaColumns.DATA)
+                }
+                val selection = if (isQPlus) {
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                } else {
+                    @Suppress("DEPRECATION")
+                    "${MediaStore.MediaColumns.DATA} LIKE ?"
+                }
+                val selectionArgs = arrayOf(
+                    if (isQPlus) "${Environment.DIRECTORY_DCIM}/$safeAlbum%" else "%/$safeAlbum/%"
+                )
+                val queryUris = arrayOf(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                )
+                for (uri in queryUris) {
+                    try {
+                        resolver.query(
+                            uri,
+                            projection,
+                            selection,
+                            selectionArgs,
+                            "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                        )?.use { cursor ->
+                            if (isQPlus) {
+                                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                                val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                                val extRoot = Environment.getExternalStorageDirectory().absolutePath
+                                while (cursor.moveToNext()) {
+                                    val rel = if (relCol >= 0 && !cursor.isNull(relCol)) cursor.getString(relCol) else null
+                                    val name = if (nameCol >= 0 && !cursor.isNull(nameCol)) cursor.getString(nameCol) else null
+                                    if (!rel.isNullOrBlank() && !name.isNullOrBlank()) {
+                                        val cleanRel = rel.trimEnd('/')
+                                        paths.add("$extRoot/$cleanRel/$name")
+                                    } else if (idCol >= 0 && !cursor.isNull(idCol)) {
+                                        val id = cursor.getLong(idCol)
+                                        paths.add(Uri.withAppendedPath(uri, id.toString()).toString())
+                                    }
+                                }
+                            } else {
+                                @Suppress("DEPRECATION")
+                                val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                                if (idx >= 0) {
+                                    while (cursor.moveToNext()) {
+                                        val p = cursor.getString(idx)
+                                        if (!p.isNullOrBlank()) paths.add(p)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {}
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(paths)
+                    } catch (_: Exception) {}
+                }
+            }
+            }
+        } catch (_: Exception) {
+            mainHandler.post {
+                if (!isActivityDestroyed && !isDestroyed && !isFinishing) {
+                    try {
+                        result.success(emptyList<String>())
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 
@@ -2727,15 +4955,20 @@ class MainActivity : FlutterActivity() {
         val finalOutputFile: File,
         val workOutputFile: File,
         val needsTempSwap: Boolean,
-        val bitmap: Bitmap,
-        val overlaySettings: StaticOverlaySettings,
+        val bitmap: Bitmap?,
+        val overlaySettings: StaticOverlaySettings?,
+        val secondaryBitmap: Bitmap?,
+        val secondaryOverlaySettings: StaticOverlaySettings?,
+        val cropEffect: Crop?,
+        val presentationEffect: Presentation?,
         val result: MethodChannel.Result,
         val replied: AtomicBoolean
     )
 
     private data class ActiveBurnJob(
         val transformer: Transformer,
-        val bitmap: Bitmap,
+        val bitmap: Bitmap?,
+        val secondaryBitmap: Bitmap?,
         val workOutputFile: File,
         val result: MethodChannel.Result,
         val replied: AtomicBoolean

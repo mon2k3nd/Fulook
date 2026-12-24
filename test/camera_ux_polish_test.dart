@@ -1,12 +1,14 @@
+import 'dart:io';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/camera_screen.dart';
 import 'package:fulook/screens/scan_review_screen.dart';
 import 'package:fulook/services/location_service.dart';
-import 'package:fulook/services/scan_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/fulook_watermark_widget.dart';
@@ -20,6 +22,20 @@ void _setViewport(WidgetTester tester, Size size) {
     tester.view.resetPhysicalSize();
     tester.view.resetDevicePixelRatio();
   });
+}
+
+Finder _findShutterButton() {
+  return find.byWidgetPredicate(
+    (w) =>
+        w is GestureDetector &&
+        w.onTap != null &&
+        w.onLongPressStart != null,
+  );
+}
+
+Future<void> _resetToVietnameseDefaults() async {
+  await SettingsController.instance.resetToDefaults();
+  await SettingsController.instance.setLanguage(AppLanguage.vi);
 }
 
 Future<void> _pumpCamera(
@@ -56,8 +72,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SettingsController.instance.debugResetForTest();
+    AppStrings.updateFromLanguage(AppLanguage.vi);
+    SharedPreferences.setMockInitialValues({'fulook_app_language_v1': 'vi'});
     await SharedPreferences.getInstance();
+    await SettingsController.instance.load();
+    await SettingsController.instance.update(
+      SettingsController.instance.settings.copyWith(language: AppLanguage.vi),
+      immediate: true,
+    );
+    AppStrings.updateFromLanguage(AppLanguage.vi);
     for (final ch in [
       'com.fulook.fulook/compass',
       'com.fulook.fulook/gnss',
@@ -68,6 +92,7 @@ void main() {
       'com.fulook.fulook/volume_shutter_ctrl',
       'com.fulook.fulook/audio',
       'com.fulook.fulook/camera_lens',
+      'com.fulook.fulook/daily_reminder',
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
@@ -87,10 +112,11 @@ void main() {
     LocationService.instance.debugResetSavedPlacesForTest();
     StorageService.instance.clearMemoryCacheForTest();
     SettingsController.instance.debugResetForTest();
-    await SettingsController.instance.resetToDefaults();
+    await _resetToVietnameseDefaults();
   });
 
   tearDown(() {
+    AppStrings.updateFromLanguage(AppLanguage.system);
     LocationService.instance.debugSecurityCheckOverride = null;
     LocationService.instance.debugSetCompassHeading(null);
     LocationService.instance.debugResetSavedPlacesForTest();
@@ -125,7 +151,7 @@ void main() {
           ]) {
             _setViewport(tester, const Size(396, 858));
             await tester.runAsync(() async {
-              await SettingsController.instance.resetToDefaults();
+              await _resetToVietnameseDefaults();
               await SettingsController.instance.updateSettings(
                 showCompassHud: true,
                 watermarkPosition: pos,
@@ -163,25 +189,26 @@ void main() {
             await tester.tap(find.byKey(const ValueKey('top_filter_btn')));
             await tester.pump(const Duration(milliseconds: 240));
 
-            // 2. Expand bottom Zoom Dial -> watermark stays strictly fixed
-            await tester.tap(find.descendant(
-              of: find.byKey(const ValueKey('compact_zoom')),
-              matching: find.text('1×'),
-            ));
+            // 2. Open Flash quick-picker bar -> neither watermark nor compass moves
+            await tester.tap(find.byTooltip('Đèn Flash'));
             await tester.pump();
             await tester.pump(const Duration(milliseconds: 260));
-            expect(
-                find.byKey(const ValueKey('expanded_vernier')), findsOneWidget);
+            expect(find.byKey(const ValueKey('flash_picker_bar')),
+                findsOneWidget);
             expect(tester.getRect(wmFinder).top, closeTo(wmBase.top, 0.2));
             expect(
                 tester.getRect(wmFinder).bottom, closeTo(wmBase.bottom, 0.2));
             expect(
                 tester.getRect(compassFinder).top, closeTo(compassBase.top, 0.2));
 
-            // 3. Long-press viewfinder for AE/AF lock -> watermark & compass fixed
+            // Close flash bar
+            await tester.tap(find.byTooltip('Đèn Flash'));
+            await tester.pump(const Duration(milliseconds: 240));
+
+            // 3. Long-press viewfinder for focus/EV -> watermark & compass fixed
             await tester.longPressAt(const Offset(198, 420));
             await tester.pump(const Duration(milliseconds: 240));
-            expect(find.text('Khóa nét/sáng (AE/AF)'), findsOneWidget);
+            expect(bridge.getHasCustomTapFocusPoint(), isTrue);
             expect(tester.getRect(wmFinder).top, closeTo(wmBase.top, 0.2));
             expect(
                 tester.getRect(wmFinder).bottom, closeTo(wmBase.bottom, 0.2));
@@ -202,7 +229,7 @@ void main() {
           for (final vp in const [Size(320, 568), Size(396, 858)]) {
             _setViewport(tester, vp);
             await tester
-                .runAsync(() => SettingsController.instance.resetToDefaults());
+                .runAsync(() => _resetToVietnameseDefaults());
             await _pumpCamera(tester, themeMode: themeMode);
 
             final filterBtn = find.byKey(const ValueKey('top_filter_btn'));
@@ -247,39 +274,38 @@ void main() {
     );
 
     testWidgets(
-      'Bottom zoom dial opens in control deck zone with zero dark pill boxes on viewfinder HUDs',
+      'Pinch zoom & AE/AF lock on viewfinder render with zero dark #0F172A pill boxes on HUDs',
       (tester) async {
         _setViewport(tester, const Size(396, 858));
         await tester
-            .runAsync(() => SettingsController.instance.resetToDefaults());
+            .runAsync(() => _resetToVietnameseDefaults());
 
         late CameraScreenDebugBridge bridge;
         await _pumpCamera(tester, onBridge: (b) => bridge = b);
+        for (int i = 0; i < 8; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
         bridge.enableDemoMode();
         await tester.pump(const Duration(milliseconds: 100));
 
-        // Expand zoom dial
-        await tester.tap(find.descendant(
-          of: find.byKey(const ValueKey('compact_zoom')),
-          matching: find.text('1×'),
-        ));
-        await tester.pump(const Duration(milliseconds: 260));
-
-        final dialFinder = find.byKey(const ValueKey('expanded_vernier'));
-        expect(dialFinder, findsOneWidget);
-        final wmRect = tester.getRect(find.byType(FulookWatermarkWidget));
-        final dialRect = tester.getRect(dialFinder);
-        expect(dialRect.top, greaterThanOrEqualTo(wmRect.bottom));
-
-        // Drag & fling horizontally on dial -> updates focal readout without dark pill
-        await tester.fling(dialFinder, const Offset(-80, 0), 420);
+        // Two-finger pinch zoom gesture on viewfinder
+        final g1 = await tester.startGesture(const Offset(160, 420));
+        final g2 = await tester.startGesture(const Offset(236, 420));
+        await g1.moveBy(const Offset(-40, 0));
+        await g2.moveBy(const Offset(40, 0));
+        await tester.pump(const Duration(milliseconds: 120));
+        await g1.up();
+        await g2.up();
         await tester.pump(const Duration(milliseconds: 120));
         expect(tester.takeException(), isNull);
-        expect(find.textContaining('mm'), findsOneWidget);
 
-        // Trigger AE/AF lock + EV drag -> zero dark #0F172A pills
+        // Trigger focus/EV overlay -> zero dark #0F172A pills
         await tester.longPressAt(const Offset(198, 420));
         await tester.pump(const Duration(milliseconds: 200));
+        expect(bridge.getHasCustomTapFocusPoint(), isTrue);
         final darkHudPills = find.byWidgetPredicate(
           (w) =>
               w is Container &&
@@ -295,13 +321,16 @@ void main() {
       (tester) async {
         _setViewport(tester, const Size(396, 858));
         await tester
-            .runAsync(() => SettingsController.instance.resetToDefaults());
+            .runAsync(() => _resetToVietnameseDefaults());
 
         late CameraScreenDebugBridge bridge;
         await _pumpCamera(tester, onBridge: (b) => bridge = b);
 
         expect(bridge.getSessionUnseenCount(), 0);
-        expect(find.byKey(const ValueKey('gallery_unseen_badge')), findsNothing);
+        final unseenBadge = find.byKey(const ValueKey('gallery_unseen_badge'));
+        expect(unseenBadge, findsNothing);
+        // Portrait compact zoom dial renders alongside the bottom deck
+        expect(find.byKey(const ValueKey('compact_zoom')), findsOneWidget);
 
         // Simulate 2 saved captures in this session
         bridge.simulateSavedCapture();
@@ -310,18 +339,27 @@ void main() {
         expect(bridge.getFlyingThumbCount(), greaterThanOrEqualTo(1));
         await tester.pump(const Duration(milliseconds: 450));
         expect(bridge.getSessionUnseenCount(), 1);
-        expect(find.byKey(const ValueKey('gallery_unseen_badge')), findsOneWidget);
-        expect(find.text('1'), findsOneWidget);
+        expect(unseenBadge, findsOneWidget);
+        expect(
+          find.descendant(of: unseenBadge, matching: find.text('1')),
+          findsOneWidget,
+        );
 
         bridge.simulateSavedCapture(isVideo: true);
         await tester.pump(const Duration(milliseconds: 500));
         expect(bridge.getSessionUnseenCount(), 2);
-        expect(find.text('2'), findsOneWidget);
+        expect(
+          find.descendant(of: unseenBadge, matching: find.text('2')),
+          findsOneWidget,
+        );
 
         // > 99 caps display at 99+
         bridge.setSessionUnseenForTest(105);
         await tester.pump();
-        expect(find.text('99+'), findsOneWidget);
+        expect(
+          find.descendant(of: unseenBadge, matching: find.text('99+')),
+          findsOneWidget,
+        );
 
         // Tapping gallery button resets unseen counter immediately to 0
         await tester.tap(find.byIcon(Icons.photo_library_outlined));
@@ -331,11 +369,11 @@ void main() {
     );
 
     testWidgets(
-      'Flash modes cycle reliably, Photo uses high-res presets, and tap-to-focus auto-unlocks after settle',
+      'Flash quick-picker bar selects each mode directly, Photo uses high-res presets, and tap-to-focus auto-unlocks after settle',
       (tester) async {
         _setViewport(tester, const Size(396, 858));
         await tester.runAsync(() async {
-          await SettingsController.instance.resetToDefaults();
+          await _resetToVietnameseDefaults();
           await SettingsController.instance.updateSettings(
             videoQuality: VideoQualityPreset.hd720,
           );
@@ -343,27 +381,47 @@ void main() {
 
         late CameraScreenDebugBridge bridge;
         await _pumpCamera(tester, onBridge: (b) => bridge = b);
+        for (int i = 0; i < 8; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
         bridge.enableDemoMode();
         await tester.pump(const Duration(milliseconds: 100));
 
-        // Photo mode always starts with ResolutionPreset.max (never degraded by hd720)
-        expect(bridge.getPhotoResolutionFallbacks().first, ResolutionPreset.max);
+        // Photo mode always uses high-res presets (never degraded by hd720)
+        final fallbacks = bridge.getPhotoResolutionFallbacks();
+        expect(fallbacks.first, ResolutionPreset.max);
+        expect(fallbacks, contains(ResolutionPreset.veryHigh));
+        expect(fallbacks, isNot(contains(ResolutionPreset.medium)));
 
-        // Flash cycles: off -> auto -> always -> torch -> off
+        // Flash quick-picker bar opens on tap and each chip selects its mode directly
         final flashBtn = find.byTooltip('Đèn Flash');
+        final flashBar = find.byKey(const ValueKey('flash_picker_bar'));
         expect(bridge.getFlashMode(), FlashMode.off);
-        await tester.tap(flashBtn);
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(bridge.getFlashMode(), FlashMode.auto);
-        await tester.tap(flashBtn);
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(bridge.getFlashMode(), FlashMode.always);
-        await tester.tap(flashBtn);
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(bridge.getFlashMode(), FlashMode.torch);
-        await tester.tap(flashBtn);
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(bridge.getFlashMode(), FlashMode.off);
+        expect(flashBar, findsNothing);
+
+        Future<void> selectFlashChip(String chipKey, FlashMode expected) async {
+          await tester.tap(flashBtn);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 220));
+          expect(flashBar, findsOneWidget);
+          expect(find.byKey(const ValueKey('flash_chip_off')), findsOneWidget);
+          expect(find.byKey(const ValueKey('flash_chip_auto')), findsOneWidget);
+          expect(find.byKey(const ValueKey('flash_chip_always')), findsOneWidget);
+          expect(find.byKey(const ValueKey('flash_chip_torch')), findsOneWidget);
+
+          await tester.tap(find.byKey(ValueKey(chipKey)));
+          await tester.pump(const Duration(milliseconds: 220));
+          expect(bridge.getFlashMode(), expected);
+          expect(flashBar, findsNothing);
+        }
+
+        await selectFlashChip('flash_chip_always', FlashMode.always);
+        await selectFlashChip('flash_chip_auto', FlashMode.auto);
+        await selectFlashChip('flash_chip_torch', FlashMode.torch);
+        await selectFlashChip('flash_chip_off', FlashMode.off);
 
         // Mode switch Photo <-> Video shows zero CircularProgressIndicator spinner
         await tester.tap(find.text('VIDEO'));
@@ -389,7 +447,7 @@ void main() {
       (tester) async {
         _setViewport(tester, const Size(396, 858));
         await tester
-            .runAsync(() => SettingsController.instance.resetToDefaults());
+            .runAsync(() => _resetToVietnameseDefaults());
 
         late CameraScreenDebugBridge bridge;
         await _pumpCamera(tester, onBridge: (b) => bridge = b);
@@ -423,7 +481,7 @@ void main() {
         ]) {
           _setViewport(tester, vp);
           await tester.runAsync(() async {
-            await SettingsController.instance.resetToDefaults();
+            await _resetToVietnameseDefaults();
             await SettingsController.instance
                 .updateSettings(showCompassHud: true);
           });
@@ -443,59 +501,132 @@ void main() {
 
           expect(
               find.byKey(const ValueKey('scan_framing_guide')), findsOneWidget);
+          expect(wmFinder, findsNothing);
+          expect(
+              tester.getRect(compassFinder).top, closeTo(compassBase.top, 0.2));
+
+          await tester.tap(find.text('ẢNH'));
+          await tester.pump(const Duration(milliseconds: 260));
+          expect(wmFinder, findsOneWidget);
           expect(tester.getRect(wmFinder).top, closeTo(wmBase.top, 0.2));
           expect(
               tester.getRect(wmFinder).bottom, closeTo(wmBase.bottom, 0.2));
-          expect(
-              tester.getRect(compassFinder).top, closeTo(compassBase.top, 0.2));
         }
       },
     );
 
     testWidgets(
-      'mode switcher centers ANH + VIDEO under shutter and flanks TRUOC-SAU & SCAN on 320px and 396px',
+      'mode switcher orders ANH, VIDEO, TRUOC-SAU & SCAN cleanly inside viewport on 320px and 396px',
       (tester) async {
         for (final vp in const [Size(320, 568), Size(396, 858)]) {
           _setViewport(tester, vp);
           await tester
-              .runAsync(() => SettingsController.instance.resetToDefaults());
+              .runAsync(() => _resetToVietnameseDefaults());
           await _pumpCamera(tester);
 
-          final shutterRect = tester.getRect(
-            find.byKey(const ValueKey('camera_shutter_btn')),
-          );
-          final compareRect = tester.getRect(find.text('TRƯỚC-SAU'));
+          final shutterRect = tester.getRect(_findShutterButton());
           final photoRect = tester.getRect(find.text('ẢNH'));
           final videoRect = tester.getRect(find.text('VIDEO'));
+          final compareRect = tester.getRect(find.text('TRƯỚC-SAU'));
           final scanRect = tester.getRect(find.text('SCAN'));
 
-          expect(compareRect.left, greaterThanOrEqualTo(0.0));
+          expect(photoRect.left, greaterThanOrEqualTo(0.0));
           expect(scanRect.right, lessThanOrEqualTo(vp.width));
-          expect(compareRect.right, lessThan(photoRect.left));
           expect(photoRect.right, lessThan(videoRect.left));
-          expect(videoRect.right, lessThan(scanRect.left));
+          expect(videoRect.right, lessThan(compareRect.left));
+          expect(compareRect.right, lessThan(scanRect.left));
 
-          final pairCenterX =
-              (tester.getRect(find.byKey(const ValueKey('mode_tab_photo'))).left +
-                      tester
-                          .getRect(find.byKey(const ValueKey('mode_tab_video')))
-                          .right) /
-                  2.0;
-          expect(pairCenterX, closeTo(shutterRect.center.dx, 2.0));
+          final trackCenterX = (photoRect.left + scanRect.right) / 2.0;
+          expect(trackCenterX, closeTo(shutterRect.center.dx, 16.0));
           expect(tester.takeException(), isNull);
         }
       },
     );
 
     testWidgets(
-      '1-tap SCAN shutter saves directly, increments unseen counter, and opens ScanReviewScreen only when tapping Chinh / PDF',
+      'Rapid shutter presses are never dropped while capture/flying animations run',
       (tester) async {
         _setViewport(tester, const Size(396, 858));
         await tester
-            .runAsync(() => SettingsController.instance.resetToDefaults());
+            .runAsync(() => _resetToVietnameseDefaults());
+        LocationService.instance.debugSecurityCheckOverride =
+            DeviceSecurityCheckResult(
+          isSupportedPlatform: true,
+          isAutoTimeEnabled: true,
+          isAutoTimeZoneEnabled: true,
+          isLocationEnabled: true,
+          isMockLocationDetected: false,
+          isTimeDriftDetected: false,
+          gpsTimeDriftSeconds: 0,
+          checkedAt: DateTime.now(),
+        );
 
         late CameraScreenDebugBridge bridge;
         await _pumpCamera(tester, onBridge: (b) => bridge = b);
+        for (int i = 0; i < 8; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        bridge.enableDemoMode();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        final shutterBtn = _findShutterButton();
+        expect(shutterBtn, findsOneWidget);
+        expect(bridge.getFlyingThumbCount(), 0);
+
+        // Tap shutter 4 times rapidly (50ms apart) while 420ms flights are running
+        for (int i = 1; i <= 4; i++) {
+          await tester.tap(shutterBtn);
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(bridge.getFlyingThumbCount(), i);
+        }
+        expect(tester.takeException(), isNull);
+
+        // Allow all 4 concurrent flights to finish cleanly
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(bridge.getFlyingThumbCount(), 0);
+
+        // Rapid saved-capture updates also accumulate without dropping counts
+        for (int i = 1; i <= 3; i++) {
+          bridge.simulateSavedCapture();
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(bridge.getSessionUnseenCount(), i);
+          expect(bridge.getFlyingThumbCount(), i);
+        }
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(bridge.getFlyingThumbCount(), 0);
+        expect(bridge.getSessionUnseenCount(), 3);
+      },
+    );
+
+    testWidgets(
+      'SCAN shutter opens ScanReviewScreen, preserves multi-page batch pill, and clears on save or cancel',
+      (tester) async {
+        _setViewport(tester, const Size(396, 858));
+        await tester
+            .runAsync(() => _resetToVietnameseDefaults());
+        LocationService.instance.debugSecurityCheckOverride =
+            DeviceSecurityCheckResult(
+          isSupportedPlatform: true,
+          isAutoTimeEnabled: true,
+          isAutoTimeZoneEnabled: true,
+          isLocationEnabled: true,
+          isMockLocationDetected: false,
+          isTimeDriftDetected: false,
+          gpsTimeDriftSeconds: 0,
+          checkedAt: DateTime.now(),
+        );
+
+        late CameraScreenDebugBridge bridge;
+        await _pumpCamera(tester, onBridge: (b) => bridge = b);
+        for (int i = 0; i < 8; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
         bridge.enableDemoMode();
         await tester.pump(const Duration(milliseconds: 100));
 
@@ -503,33 +634,23 @@ void main() {
         await tester.pump(const Duration(milliseconds: 240));
         expect(
             find.byKey(const ValueKey('scan_framing_guide')), findsOneWidget);
-        expect(find.text('Rõ nét'), findsOneWidget);
-
-        // Quick toggle chip Rõ nét <-> Đen trắng
-        await tester.tap(find.byKey(const ValueKey('scan_enhance_toggle')));
-        await tester.pump(const Duration(milliseconds: 80));
-        expect(find.text('Đen trắng'), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('scan_enhance_toggle')));
-        await tester.pump(const Duration(milliseconds: 80));
-        expect(find.text('Rõ nét'), findsOneWidget);
-
         expect(bridge.getSessionUnseenCount(), 0);
 
-        await tester.tap(find.byKey(const ValueKey('camera_shutter_btn')));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 700)),
-        );
-        await tester.pump(const Duration(milliseconds: 300));
+        Future<void> captureAndWaitForReview() async {
+          await tester.tap(_findShutterButton());
+          for (int i = 0;
+              i < 10 && find.byType(ScanReviewScreen).evaluate().isEmpty;
+              i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 150)),
+            );
+            await tester.pump(const Duration(milliseconds: 150));
+          }
+          await tester.pump(const Duration(milliseconds: 300));
+        }
 
-        // 1-tap scan MUST NOT force ScanReviewScreen open
-        expect(find.byType(ScanReviewScreen), findsNothing);
-        expect(bridge.getSessionUnseenCount(), 1);
-        expect(find.text('Đã lưu ảnh scan'), findsOneWidget);
-        expect(find.byKey(const ValueKey('scan_edit_pdf_btn')), findsOneWidget);
-
-        // Tapping optional "Chỉnh / PDF" opens ScanReviewScreen
-        await tester.tap(find.byKey(const ValueKey('scan_edit_pdf_btn')));
-        await tester.pump(const Duration(milliseconds: 450));
+        // Capture page 1 -> opens ScanReviewScreen
+        await captureAndWaitForReview();
         expect(find.byType(ScanReviewScreen), findsOneWidget);
 
         // Pop back with ScanReviewOutcome.addMorePages -> shows batch pill
@@ -540,73 +661,51 @@ void main() {
             scannedPages: [Uint8List.fromList([1, 2, 3])],
           ),
         );
-        await tester.pump(const Duration(milliseconds: 350));
+        for (int i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
         expect(find.byType(ScanReviewScreen), findsNothing);
         expect(find.text('Đang quét: 1 trang'), findsOneWidget);
 
-        // Clear batch pill cleanly
+        // Shooting again while pending batch is non-empty opens ScanReviewScreen with existing page
+        await captureAndWaitForReview();
+        final reviewFinder = find.byType(ScanReviewScreen);
+        expect(reviewFinder, findsOneWidget);
+        final reviewWidget = tester.widget<ScanReviewScreen>(reviewFinder);
+        expect(reviewWidget.existingPages.length, 1);
+
+        // Pop with 2 saved files -> increments unseen counter by 2 and clears batch pill
+        navState.pop(
+          ScanReviewResult(
+            outcome: ScanReviewOutcome.savedImages,
+            savedFiles: [File('scan_p1.jpg'), File('scan_p2.jpg')],
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        expect(find.byType(ScanReviewScreen), findsNothing);
+        expect(find.text('Đang quét: 1 trang'), findsNothing);
+        expect(bridge.getSessionUnseenCount(), 2);
+
+        // Test clear batch pill button after another addMorePages return
+        await captureAndWaitForReview();
+        navState.pop(
+          ScanReviewResult(
+            outcome: ScanReviewOutcome.addMorePages,
+            scannedPages: [Uint8List.fromList([4, 5, 6])],
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        expect(find.text('Đang quét: 1 trang'), findsOneWidget);
+
         await tester.tap(find.byKey(const ValueKey('scan_batch_clear_btn')));
         await tester.pump(const Duration(milliseconds: 160));
         expect(find.text('Đang quét: 1 trang'), findsNothing);
-      },
-    );
-
-    testWidgets(
-      'SCAN mode live quad detection animates detected label/overlay and fades back cleanly without moving watermark or compass',
-      (tester) async {
-        _setViewport(tester, const Size(396, 858));
-        await tester.runAsync(() async {
-          await SettingsController.instance.resetToDefaults();
-          await SettingsController.instance
-              .updateSettings(showCompassHud: true);
-        });
-
-        late CameraScreenDebugBridge bridge;
-        await _pumpCamera(tester, onBridge: (b) => bridge = b);
-        bridge.enableDemoMode();
-        await tester.pump(const Duration(milliseconds: 100));
-
-        final wmFinder = find.byType(FulookWatermarkWidget);
-        final compassFinder =
-            find.byKey(const ValueKey('compass_hud_compact'));
-        final wmBase = tester.getRect(wmFinder);
-        final compassBase = tester.getRect(compassFinder);
-
-        await tester.tap(find.text('SCAN'));
-        await tester.pump(const Duration(milliseconds: 240));
-        expect(
-            find.byKey(const ValueKey('scan_framing_guide')), findsOneWidget);
-        expect(find.text('Đã nhận diện tài liệu'), findsNothing);
-
-        // Simulate detected document contour
-        bridge.setLiveScanQuadForTest(
-          const ScanQuad(
-            topLeft: Offset(0.14, 0.20),
-            topRight: Offset(0.84, 0.18),
-            bottomRight: Offset(0.88, 0.78),
-            bottomLeft: Offset(0.12, 0.80),
-            autoDetected: true,
-          ),
-        );
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(tester.takeException(), isNull);
-        expect(find.text('Đã nhận diện tài liệu'), findsOneWidget);
-        expect(
-            find.byKey(const ValueKey('scan_framing_guide')), findsOneWidget);
-
-        // Watermark & compass remain strictly unmoved
-        expect(tester.getRect(wmFinder).top, closeTo(wmBase.top, 0.2));
-        expect(tester.getRect(wmFinder).bottom, closeTo(wmBase.bottom, 0.2));
-        expect(
-            tester.getRect(compassFinder).top, closeTo(compassBase.top, 0.2));
-
-        // Simulate document lost -> fades back to static brackets
-        bridge.setLiveScanQuadForTest(ScanQuad.defaultInset);
-        await tester.pump(const Duration(milliseconds: 320));
-        expect(tester.takeException(), isNull);
-        expect(find.text('Đã nhận diện tài liệu'), findsNothing);
-        expect(
-            find.byKey(const ValueKey('scan_framing_guide')), findsOneWidget);
       },
     );
   });

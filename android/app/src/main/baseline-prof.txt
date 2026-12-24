@@ -1,0 +1,9 @@
+HSPLcom/fulook/fulook/MainActivity;->**(**)**
+HSPLio/flutter/embedding/android/FlutterActivity;->**(**)**
+HSPLio/flutter/embedding/engine/FlutterEngine;->**(**)**
+HSPLio/flutter/embedding/engine/FlutterJNI;->**(**)**
+HSPLandroidx/camera/core/**->**(**)**
+HSPLandroidx/camera/camera2/**->**(**)**
+HSPLandroidx/camera/lifecycle/**->**(**)**
+HSPLio/flutter/plugins/camerax/**->**(**)**
+HSPLio/flutter/plugins/sharedpreferences/**->**(**)**

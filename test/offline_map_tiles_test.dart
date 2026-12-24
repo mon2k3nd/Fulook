@@ -187,11 +187,20 @@ void main() {
 
       // 2. Cached/fetched OSM tiles render underneath pins + show attribution + pin tap opens callout
       MapTileCacheService.instance.debugResetForTest();
-      final tempDir = await Directory.systemTemp.createTemp('fulook_map_ui_');
+      final tempDir = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('fulook_map_ui_'),
+      ))!;
       addTearDown(() async {
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        PaintingBinding.instance.imageCache.clear();
+        await tester.runAsync(() async {
+          if (await tempDir.exists()) {
+            try {
+              await tempDir.delete(recursive: true);
+            } on FileSystemException {
+              // Windows may briefly retain a file handle on recently decoded tile images.
+            }
+          }
+        });
       });
       MapTileCacheService.instance.debugCacheDirectory = tempDir;
       MapTileCacheService.instance.debugTileFetcher =
@@ -217,7 +226,19 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      for (int i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        if (find
+            .byKey(const ValueKey('offline_map_osm_attribution'))
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+      }
+      await tester.pump(const Duration(milliseconds: 100));
 
       expect(
         find.byKey(const ValueKey('offline_map_osm_attribution')),

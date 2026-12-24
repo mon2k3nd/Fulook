@@ -4,6 +4,8 @@ import 'package:camera/camera.dart' show ResolutionPreset;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../l10n/app_strings.dart';
+import '../services/daily_reminder_service.dart';
 import '../theme/fulook_theme.dart';
 
 /// Supported viewfinder composition grid overlay types.
@@ -15,11 +17,11 @@ enum GridOverlayType {
   String get displayName {
     switch (this) {
       case GridOverlayType.none:
-        return 'Tắt';
+        return AppStrings.t('Tắt', 'Off');
       case GridOverlayType.thirds:
         return '3×3';
       case GridOverlayType.crosshair:
-        return 'Tâm điểm';
+        return AppStrings.t('Tâm điểm', 'Crosshair');
     }
   }
 }
@@ -34,13 +36,53 @@ enum WatermarkPosition {
   String get displayName {
     switch (this) {
       case WatermarkPosition.bottomLeft:
-        return 'Góc trái dưới';
+        return AppStrings.t('Góc trái dưới', 'Bottom left');
       case WatermarkPosition.bottomRight:
-        return 'Góc phải dưới';
+        return AppStrings.t('Góc phải dưới', 'Bottom right');
       case WatermarkPosition.topLeft:
-        return 'Góc trái trên';
+        return AppStrings.t('Góc trái trên', 'Top left');
       case WatermarkPosition.topRight:
-        return 'Góc phải trên';
+        return AppStrings.t('Góc phải trên', 'Top right');
+    }
+  }
+
+  /// Opposite horizontal corner on the same vertical edge.
+  WatermarkPosition get oppositeHorizontal {
+    switch (this) {
+      case WatermarkPosition.bottomLeft:
+        return WatermarkPosition.bottomRight;
+      case WatermarkPosition.bottomRight:
+        return WatermarkPosition.bottomLeft;
+      case WatermarkPosition.topLeft:
+        return WatermarkPosition.topRight;
+      case WatermarkPosition.topRight:
+        return WatermarkPosition.topLeft;
+    }
+  }
+}
+
+/// Supported visual shapes for the live/burned GPS Mini-Map.
+enum MiniMapShape {
+  mistyCorner,
+  circle,
+  roundedSquare,
+  square;
+
+  /// Only non-built-in framed shapes (`circle`, `roundedSquare`, `square`)
+  /// allow selecting an independent corner position. The built-in corner
+  /// dissolve map (`mistyCorner`) always anchors opposite the watermark.
+  bool get allowsCustomPosition => this != MiniMapShape.mistyCorner;
+
+  String get displayName {
+    switch (this) {
+      case MiniMapShape.mistyCorner:
+        return AppStrings.t('Mờ góc', 'Misty corner');
+      case MiniMapShape.circle:
+        return AppStrings.t('Tròn', 'Circle');
+      case MiniMapShape.roundedSquare:
+        return AppStrings.t('Bo góc', 'Rounded');
+      case MiniMapShape.square:
+        return AppStrings.t('Vuông', 'Square');
     }
   }
 }
@@ -61,7 +103,7 @@ enum CameraAspectRatio {
       case CameraAspectRatio.ratio1_1:
         return '1:1';
       case CameraAspectRatio.ratioFull:
-        return 'Đầy màn';
+        return 'Full';
     }
   }
 
@@ -100,11 +142,11 @@ enum CoordinateFormat {
   String get displayName {
     switch (this) {
       case CoordinateFormat.dec:
-        return 'Thập phân (DEC)';
+        return AppStrings.t('Thập phân (DEC)', 'Decimal (DEC)');
       case CoordinateFormat.dms:
-        return 'Độ Phút Giây (DMS)';
+        return AppStrings.t('Độ Phút Giây (DMS)', 'Deg Min Sec (DMS)');
       case CoordinateFormat.utm:
-        return 'Lưới chiếu (UTM)';
+        return AppStrings.t('Lưới chiếu (UTM)', 'UTM Grid (UTM)');
     }
   }
 
@@ -128,9 +170,27 @@ enum WatermarkShadowStyle {
   String get displayName {
     switch (this) {
       case WatermarkShadowStyle.soft:
-        return 'Mềm';
+        return AppStrings.t('Mềm', 'Soft');
       case WatermarkShadowStyle.crisp:
-        return 'Nét rõ';
+        return AppStrings.t('Nét rõ', 'Crisp');
+    }
+  }
+}
+
+/// Supported photo capture quality presets.
+enum PhotoQualityPreset {
+  fast,
+  balanced,
+  high;
+
+  String get displayName {
+    switch (this) {
+      case PhotoQualityPreset.fast:
+        return AppStrings.t('Nhanh', 'Fast');
+      case PhotoQualityPreset.balanced:
+        return AppStrings.t('Cân bằng', 'Balanced');
+      case PhotoQualityPreset.high:
+        return AppStrings.t('Tối đa', 'Maximum');
     }
   }
 }
@@ -186,15 +246,15 @@ enum CameraFilterPreset {
   String get displayName {
     switch (this) {
       case CameraFilterPreset.none:
-        return 'Gốc';
+        return AppStrings.t('Gốc', 'Original');
       case CameraFilterPreset.vivid:
-        return 'Rõ nét';
+        return AppStrings.t('Rõ nét', 'Vivid');
       case CameraFilterPreset.document:
-        return 'Tài liệu';
+        return AppStrings.t('Tài liệu', 'Document');
       case CameraFilterPreset.night:
-        return 'Sáng đêm';
+        return AppStrings.t('Sáng đêm', 'Night');
       case CameraFilterPreset.warm:
-        return 'Phim dịu';
+        return AppStrings.t('Phim dịu', 'Warm film');
     }
   }
 
@@ -239,13 +299,13 @@ enum CameraFilterPreset {
 /// Persisted user theme, watermark, and camera preferences.
 @immutable
 class SettingsModel {
-  static const List<String> watermarkStyleNames = [
-    'Hiện đại',
-    'Tối giản',
-    'Kỹ thuật',
-    'Nghiệm thu',
-    'Bản đồ mini',
-  ];
+  static List<String> get watermarkStyleNames => [
+        AppStrings.t('Hiện đại', 'Modern'),
+        AppStrings.t('Tối giản', 'Minimal'),
+        AppStrings.t('Kỹ thuật', 'Technical'),
+        AppStrings.t('Nghiệm thu', 'Inspection'),
+        AppStrings.t('Bản đồ mini', 'Mini map'),
+      ];
 
   static const List<int> accentPaletteValues = [
     0xFFFFFFFF,
@@ -256,7 +316,10 @@ class SettingsModel {
   ];
 
   final bool showWatermark;
+  /// Whether the Fulook/custom brand logo is rendered on the watermark.
   final bool showAppName;
+  /// Legacy brand text field retained for serialized metadata compatibility
+  /// (watermark renders logo only; brand text customization is disabled).
   final String appName;
   final bool showDateTime;
   final bool showCoordinates;
@@ -266,11 +329,11 @@ class SettingsModel {
   final bool showAccuracy;
   final GridOverlayType gridType;
   final int timerSeconds;
-  final bool touchToCapture;
   final bool burstMode;
   final int intervalSeconds;
   final bool showCompassHud;
   final String? activeSavedPlaceId;
+  final int? customDateTimeMs;
   final bool showCustomNote;
   final String customNote;
   final WatermarkPosition watermarkPosition;
@@ -290,6 +353,11 @@ class SettingsModel {
   final String inspectorName;
   final double fontScalePercent;
   final double stampBgOpacity;
+  final bool showMiniMap;
+  final double miniMapOpacity;
+  final double miniMapSizePercent;
+  final MiniMapShape miniMapShape;
+  final WatermarkPosition miniMapPosition;
   final int accentBarColorValue;
   final WatermarkShadowStyle shadowStyle;
   final bool showLevel;
@@ -299,15 +367,24 @@ class SettingsModel {
   final bool volumeKeyShutter;
   final bool mirrorFrontCamera;
   final VideoQualityPreset videoQuality;
+  final PhotoQualityPreset photoQuality;
+  final int videoFps;
+  final bool videoStabilization;
+  final bool fieldGloveMode;
   final bool useCustomAddress;
   final String customAddress;
+  final bool useCustomMapPin;
+  final double? customMapLatitude;
+  final double? customMapLongitude;
   final CameraFilterPreset colorFilter;
-  final bool showCounter;
-  final int photoCounter;
   final bool showAnchorDistance;
   final String customLogoBase64;
   final double logoSizePercent;
   final bool compassHudBackground;
+  final bool includeProjectInFilename;
+  final bool hasSeenOnboarding;
+  final bool dailyReminderEnabled;
+  final AppLanguage language;
 
   const SettingsModel({
     this.showWatermark = true,
@@ -321,11 +398,11 @@ class SettingsModel {
     this.showAccuracy = false,
     this.gridType = GridOverlayType.none,
     this.timerSeconds = 0,
-    this.touchToCapture = false,
     this.burstMode = false,
     this.intervalSeconds = 0,
     this.showCompassHud = false,
     this.activeSavedPlaceId,
+    this.customDateTimeMs,
     this.showCustomNote = false,
     this.customNote = '',
     this.watermarkPosition = WatermarkPosition.bottomLeft,
@@ -336,7 +413,7 @@ class SettingsModel {
     this.showSeconds = false,
     this.showWeekday = true,
     this.coordinateFormat = CoordinateFormat.dec,
-    this.showHash = false,
+    this.showHash = true,
     this.showSensorData = false,
     this.showProject = false,
     this.projectName = '',
@@ -344,35 +421,242 @@ class SettingsModel {
     this.inspectorName = '',
     this.fontScalePercent = 100.0,
     this.stampBgOpacity = 0.0,
+    this.showMiniMap = false,
+    this.miniMapOpacity = 0.62,
+    this.miniMapSizePercent = 100.0,
+    this.miniMapShape = MiniMapShape.mistyCorner,
+    this.miniMapPosition = WatermarkPosition.bottomRight,
     this.accentBarColorValue = 0xFFFFFFFF,
     this.shadowStyle = WatermarkShadowStyle.soft,
     this.showLevel = false,
-    this.saveOriginal = true,
-    this.shutterSound = true,
+    this.saveOriginal = false,
+    this.shutterSound = false,
     this.offlineMode = true,
     this.volumeKeyShutter = true,
-    this.mirrorFrontCamera = true,
+    this.mirrorFrontCamera = false,
     this.videoQuality = VideoQualityPreset.fhd1080,
-    bool useCustomAddress = false,
-    String customAddress = '',
+    this.photoQuality = PhotoQualityPreset.balanced,
+    this.videoFps = 30,
+    this.videoStabilization = true,
+    this.fieldGloveMode = false,
+    this.useCustomAddress = false,
+    this.customAddress = '',
+    this.useCustomMapPin = false,
+    this.customMapLatitude,
+    this.customMapLongitude,
     this.colorFilter = CameraFilterPreset.none,
-    this.showCounter = false,
-    this.photoCounter = 1,
     this.showAnchorDistance = false,
     this.customLogoBase64 = '',
     this.logoSizePercent = 100.0,
     this.compassHudBackground = false,
-  })  : useCustomAddress = false,
-        customAddress = '';
+    this.includeProjectInFilename = false,
+    this.hasSeenOnboarding = true,
+    this.dailyReminderEnabled = true,
+    this.language = AppLanguage.system,
+  });
 
   /// Backward-compatible boolean view of [gridType].
   bool get showGrid => gridType != GridOverlayType.none;
 
+  bool get hasMiniMapEnabled => showMiniMap || watermarkStyle == 4;
+
+  /// True when Mini-Map is active using the built-in corner-fade dissolve style.
+  bool get isAttachedMistyMiniMap =>
+      hasMiniMapEnabled && miniMapShape == MiniMapShape.mistyCorner;
+
+  /// True when Mini-Map is active with an independently framed shape
+  /// (`circle`, `roundedSquare`, or `square`) that supports custom corner position.
+  bool get isStandaloneMiniMap =>
+      hasMiniMapEnabled && miniMapShape != MiniMapShape.mistyCorner;
+
+  /// The 3 corners available for a standalone Mini-Map (always excludes the
+  /// corner currently occupied by [watermarkPosition]).
+  List<WatermarkPosition> get availableMiniMapPositions =>
+      WatermarkPosition.values
+          .where((p) => p != watermarkPosition)
+          .toList(growable: false);
+
+  /// Guaranteed collision-free corner for a standalone Mini-Map: never shares
+  /// the same corner as [watermarkPosition].
+  WatermarkPosition get effectiveMiniMapPosition =>
+      miniMapPosition == watermarkPosition
+          ? watermarkPosition.oppositeHorizontal
+          : miniMapPosition;
+
   String get watermarkStyleDisplayName =>
       watermarkStyleNames[watermarkStyle.clamp(0, watermarkStyleNames.length - 1)];
 
-  /// Address is strictly automatic GPS-only (manual override is disabled).
-  String effectiveAddress(String? gpsAddress) => gpsAddress ?? '';
+  bool get hasCustomAddress =>
+      useCustomAddress && customAddress.trim().isNotEmpty;
+
+  String effectiveAddress(String? gpsAddress) =>
+      hasCustomAddress ? customAddress.trim() : (gpsAddress ?? '');
+
+  /// True when a Pro custom map pin coordinate is active and valid.
+  bool get hasCustomMapPin =>
+      useCustomMapPin &&
+      customMapLatitude != null &&
+      customMapLongitude != null &&
+      customMapLatitude!.isFinite &&
+      customMapLongitude!.isFinite &&
+      customMapLatitude! >= -85.0511 &&
+      customMapLatitude! <= 85.0511 &&
+      customMapLongitude! >= -180.0 &&
+      customMapLongitude! <= 180.0;
+
+  /// Effective `(latitude, longitude)` rendered on the Mini-Map:
+  /// returns the Pro custom map pin when active, otherwise falls back to live GPS.
+  ({double latitude, double longitude})? effectiveMiniMapCoords({
+    double? gpsLat,
+    double? gpsLng,
+  }) {
+    if (hasCustomMapPin) {
+      return (latitude: customMapLatitude!, longitude: customMapLongitude!);
+    }
+    if (gpsLat != null &&
+        gpsLng != null &&
+        gpsLat.isFinite &&
+        gpsLng.isFinite &&
+        (gpsLat != 0.0 || gpsLng != 0.0)) {
+      return (latitude: gpsLat, longitude: gpsLng);
+    }
+    return null;
+  }
+
+  /// Compact snapshot of the stamp, Mini-Map, and aspect-ratio framing
+  /// configuration stored alongside captured photos so Before–After Compare
+  /// mode can offer 1-tap restoration of the exact Before-photo setup.
+  Map<String, dynamic> toStampAndMapSnapshot() {
+    return {
+      'showWatermark': showWatermark,
+      'watermarkStyle': watermarkStyle,
+      'watermarkPosition': watermarkPosition.name,
+      'aspectRatio': aspectRatio.name,
+      'showAppName': showAppName,
+      'showDateTime': showDateTime,
+      'use24HourFormat': use24HourFormat,
+      'showSeconds': showSeconds,
+      'showWeekday': showWeekday,
+      'showAddress': showAddress,
+      'showCoordinates': showCoordinates,
+      'coordinateFormat': coordinateFormat.name,
+      'showAltitude': showAltitude,
+      'showAccuracy': showAccuracy,
+      'showHeading': showHeading,
+      'showHash': showHash,
+      'showSensorData': showSensorData,
+      'showAnchorDistance': showAnchorDistance,
+      'showProject': showProject,
+      'projectName': projectName,
+      'showInspector': showInspector,
+      'inspectorName': inspectorName,
+      'showCustomNote': showCustomNote,
+      'customNote': customNote,
+      'fontScalePercent': fontScalePercent,
+      'stampBgOpacity': stampBgOpacity,
+      'accentBarColorValue': accentBarColorValue,
+      'shadowStyle': shadowStyle.name,
+      'showMiniMap': hasMiniMapEnabled,
+      'miniMapShape': miniMapShape.name,
+      'miniMapPosition': effectiveMiniMapPosition.name,
+      'miniMapSizePercent': miniMapSizePercent,
+      'miniMapOpacity': miniMapOpacity,
+      'useCustomMapPin': hasCustomMapPin,
+      if (hasCustomMapPin) 'customMapLatitude': customMapLatitude,
+      if (hasCustomMapPin) 'customMapLongitude': customMapLongitude,
+      'useCustomAddress': hasCustomAddress,
+      if (hasCustomAddress) 'customAddress': customAddress.trim(),
+    };
+  }
+
+  /// Applies a [toStampAndMapSnapshot] map onto this [SettingsModel] while
+  /// keeping device/app preferences (theme, language, audio, storage) intact.
+  SettingsModel applyStampAndMapSnapshot(Map<String, dynamic> snap) {
+    bool? optBool(String k) => snap[k] is bool ? snap[k] as bool : null;
+    int? optInt(String k) => snap[k] is num ? (snap[k] as num).toInt() : null;
+    double? optDouble(String k) {
+      final v = snap[k];
+      if (v is num) {
+        final d = v.toDouble();
+        return d.isFinite ? d : null;
+      }
+      return null;
+    }
+
+    String? optStr(String k) => snap[k] is String ? snap[k] as String : null;
+    T? optEnum<T extends Enum>(String k, List<T> values) {
+      final raw = snap[k];
+      if (raw is! String) return null;
+      for (final v in values) {
+        if (v.name == raw) return v;
+      }
+      return null;
+    }
+
+    final parsedRatio = optEnum('aspectRatio', CameraAspectRatio.values) ??
+        switch (optStr('aspectRatio')) {
+          '4:3' => CameraAspectRatio.ratio4_3,
+          '16:9' => CameraAspectRatio.ratio16_9,
+          '1:1' => CameraAspectRatio.ratio1_1,
+          'Full' => CameraAspectRatio.ratioFull,
+          _ => null,
+        };
+    final hasPinField = snap.containsKey('useCustomMapPin');
+    final wantPin = optBool('useCustomMapPin') == true &&
+        optDouble('customMapLatitude') != null &&
+        optDouble('customMapLongitude') != null;
+    final hasCustomAddrField = snap.containsKey('useCustomAddress');
+    final wantCustomAddr = optBool('useCustomAddress') == true &&
+        (optStr('customAddress')?.trim().isNotEmpty ?? false);
+
+    return copyWith(
+      showWatermark: optBool('showWatermark'),
+      watermarkStyle: optInt('watermarkStyle'),
+      watermarkPosition: optEnum('watermarkPosition', WatermarkPosition.values),
+      aspectRatio: parsedRatio,
+      showAppName: optBool('showAppName'),
+      showDateTime: optBool('showDateTime'),
+      use24HourFormat: optBool('use24HourFormat'),
+      showSeconds: optBool('showSeconds'),
+      showWeekday: optBool('showWeekday'),
+      showAddress: optBool('showAddress'),
+      showCoordinates: optBool('showCoordinates'),
+      coordinateFormat: optEnum('coordinateFormat', CoordinateFormat.values),
+      showAltitude: optBool('showAltitude'),
+      showAccuracy: optBool('showAccuracy'),
+      showHeading: optBool('showHeading'),
+      showHash: optBool('showHash'),
+      showSensorData: optBool('showSensorData'),
+      showAnchorDistance: optBool('showAnchorDistance'),
+      showProject: optBool('showProject'),
+      projectName: optStr('projectName'),
+      showInspector: optBool('showInspector'),
+      inspectorName: optStr('inspectorName'),
+      showCustomNote: optBool('showCustomNote'),
+      customNote: optStr('customNote'),
+      fontScalePercent: optDouble('fontScalePercent'),
+      stampBgOpacity: optDouble('stampBgOpacity'),
+      accentBarColorValue: optInt('accentBarColorValue'),
+      shadowStyle: optEnum('shadowStyle', WatermarkShadowStyle.values),
+      showMiniMap: optBool('showMiniMap'),
+      miniMapShape: optEnum('miniMapShape', MiniMapShape.values),
+      miniMapPosition: optEnum('miniMapPosition', WatermarkPosition.values),
+      miniMapSizePercent: optDouble('miniMapSizePercent'),
+      miniMapOpacity: optDouble('miniMapOpacity'),
+      useCustomMapPin: hasPinField ? wantPin : null,
+      customMapLatitude: wantPin ? optDouble('customMapLatitude') : null,
+      customMapLongitude: wantPin ? optDouble('customMapLongitude') : null,
+      clearCustomMapPin: hasPinField && !wantPin,
+      useCustomAddress: hasCustomAddrField ? wantCustomAddr : null,
+      customAddress:
+          hasCustomAddrField ? (wantCustomAddr ? optStr('customAddress')!.trim() : '') : null,
+    );
+  }
+
+  /// Returns true when applying [snap] would visibly change this configuration.
+  bool differsFromStampAndMapSnapshot(Map<String, dynamic> snap) {
+    return applyStampAndMapSnapshot(snap) != this;
+  }
 
   static const String _legacyDemoProjectTag = 'NT-CG26 • Nghiệm thu Cầu Giấy';
   static const String _keyCleanStampV2Migrated = 'fulook_clean_stamp_v2_migrated';
@@ -392,11 +676,11 @@ class SettingsModel {
   static const String _keyShowGrid = 'fulook_show_grid';
   static const String _keyGridType = 'fulook_grid_type';
   static const String _keyTimerSeconds = 'fulook_timer_seconds';
-  static const String _keyTouchToCapture = 'fulook_touch_to_capture';
   static const String _keyBurstMode = 'fulook_burst_mode';
   static const String _keyIntervalSeconds = 'fulook_interval_seconds';
   static const String _keyShowCompassHud = 'fulook_show_compass_hud';
   static const String _keyActiveSavedPlaceId = 'fulook_active_saved_place_id';
+  static const String _keyCustomDateTimeMs = 'fulook_custom_datetime_ms';
   static const String _keyShowCustomNote = 'fulook_show_custom_note';
   static const String _keyCustomNote = 'fulook_custom_note';
   static const String _keyWatermarkPosition = 'fulook_watermark_position';
@@ -415,24 +699,44 @@ class SettingsModel {
   static const String _keyInspectorName = 'fulook_inspector_name';
   static const String _keyFontScalePercent = 'fulook_font_scale_percent';
   static const String _keyStampBgOpacity = 'fulook_stamp_bg_opacity';
+  static const String _keyShowMiniMap = 'fulook_show_mini_map';
+  static const String _keyMiniMapOpacity = 'fulook_mini_map_opacity';
+  static const String _keyMiniMapSizePercent = 'fulook_mini_map_size_percent';
+  static const String _keyMiniMapShape = 'fulook_mini_map_shape';
+  static const String _keyMiniMapPosition = 'fulook_mini_map_position';
   static const String _keyAccentBarColorValue = 'fulook_accent_bar_color';
   static const String _keyShadowStyle = 'fulook_shadow_style';
   static const String _keyShowLevel = 'fulook_show_level';
   static const String _keySaveOriginal = 'fulook_save_original';
   static const String _keyShutterSound = 'fulook_shutter_sound';
+  static const String _keyDefaultsV3Migrated = 'fulook_defaults_v3_migrated';
+  static const String _keyDefaultsV6Migrated = 'fulook_defaults_v6_migrated';
+  static const String _keyDefaultsV7SaveOrigOffMigrated =
+      'fulook_defaults_v7_save_orig_off';
   static const String _keyOfflineMode = 'fulook_offline_mode';
   static const String _keyVolumeKeyShutter = 'fulook_volume_key_shutter';
   static const String _keyMirrorFrontCamera = 'fulook_mirror_front_camera';
   static const String _keyVideoQuality = 'fulook_video_quality';
+  static const String _keyPhotoQuality = 'fulook_photo_quality';
+  static const String _keyVideoFps = 'fulook_video_fps';
+  static const String _keyVideoStabilization = 'fulook_video_stabilization';
+  static const String _keyFieldGloveMode = 'fulook_field_glove_mode';
   static const String _keyUseCustomAddress = 'fulook_use_custom_address';
   static const String _keyCustomAddress = 'fulook_custom_address';
+  static const String _keyUseCustomMapPin = 'fulook_use_custom_map_pin';
+  static const String _keyCustomMapLat = 'fulook_custom_map_lat';
+  static const String _keyCustomMapLng = 'fulook_custom_map_lng';
   static const String _keyColorFilter = 'fulook_color_filter';
-  static const String _keyShowCounter = 'fulook_show_counter';
-  static const String _keyPhotoCounter = 'fulook_photo_counter';
   static const String _keyShowAnchorDistance = 'fulook_show_anchor_distance';
   static const String _keyCustomLogoBase64 = 'fulook_custom_logo_b64';
   static const String _keyLogoSizePercent = 'fulook_logo_size_percent';
   static const String _keyCompassHudBackground = 'fulook_compass_hud_bg';
+  static const String _keyIncludeProjectInFilename =
+      'fulook_include_project_in_filename';
+  static const String _keyHasSeenOnboarding = 'fulook_has_seen_onboarding_v1';
+  static const String _keyDailyReminderEnabled =
+      'fulook_daily_reminder_enabled_v1';
+  static const String _keyAppLanguage = 'fulook_app_language_v1';
 
   static double _clampFiniteDouble(
     double? value,
@@ -443,6 +747,12 @@ class SettingsModel {
     final v = (value != null && value.isFinite) ? value : fallback;
     return v.clamp(min, max).toDouble();
   }
+
+  bool get hasCustomDateTime => customDateTimeMs != null;
+
+  DateTime effectiveDateTime([DateTime? fallback]) => customDateTimeMs != null
+      ? DateTime.fromMillisecondsSinceEpoch(customDateTimeMs!)
+      : (fallback ?? DateTime.now());
 
   SettingsModel copyWith({
     bool? showWatermark,
@@ -457,12 +767,13 @@ class SettingsModel {
     bool? showGrid,
     GridOverlayType? gridType,
     int? timerSeconds,
-    bool? touchToCapture,
     bool? burstMode,
     int? intervalSeconds,
     bool? showCompassHud,
     String? activeSavedPlaceId,
     bool clearActiveSavedPlaceId = false,
+    int? customDateTimeMs,
+    bool clearCustomDateTime = false,
     bool? showCustomNote,
     String? customNote,
     WatermarkPosition? watermarkPosition,
@@ -481,6 +792,11 @@ class SettingsModel {
     String? inspectorName,
     double? fontScalePercent,
     double? stampBgOpacity,
+    bool? showMiniMap,
+    double? miniMapOpacity,
+    double? miniMapSizePercent,
+    MiniMapShape? miniMapShape,
+    WatermarkPosition? miniMapPosition,
     int? accentBarColorValue,
     WatermarkShadowStyle? shadowStyle,
     bool? showLevel,
@@ -490,16 +806,40 @@ class SettingsModel {
     bool? volumeKeyShutter,
     bool? mirrorFrontCamera,
     VideoQualityPreset? videoQuality,
+    PhotoQualityPreset? photoQuality,
+    int? videoFps,
+    bool? videoStabilization,
+    bool? fieldGloveMode,
     bool? useCustomAddress,
     String? customAddress,
+    bool? useCustomMapPin,
+    double? customMapLatitude,
+    double? customMapLongitude,
+    bool clearCustomMapPin = false,
     CameraFilterPreset? colorFilter,
-    bool? showCounter,
-    int? photoCounter,
     bool? showAnchorDistance,
     String? customLogoBase64,
     double? logoSizePercent,
     bool? compassHudBackground,
+    bool? includeProjectInFilename,
+    bool? hasSeenOnboarding,
+    bool? dailyReminderEnabled,
+    AppLanguage? language,
   }) {
+    final nextWatermarkPos = watermarkPosition ?? this.watermarkPosition;
+    final rawMiniMapPos = miniMapPosition ?? this.miniMapPosition;
+    final WatermarkPosition resolvedMiniMapPos;
+    if (rawMiniMapPos == nextWatermarkPos) {
+      if (watermarkPosition != null &&
+          miniMapPosition == null &&
+          this.watermarkPosition != nextWatermarkPos) {
+        resolvedMiniMapPos = this.watermarkPosition;
+      } else {
+        resolvedMiniMapPos = nextWatermarkPos.oppositeHorizontal;
+      }
+    } else {
+      resolvedMiniMapPos = rawMiniMapPos;
+    }
     return SettingsModel(
       showWatermark: showWatermark ?? this.showWatermark,
       showAppName: showAppName ?? this.showAppName,
@@ -515,16 +855,18 @@ class SettingsModel {
               ? (showGrid ? GridOverlayType.thirds : GridOverlayType.none)
               : this.gridType),
       timerSeconds: (timerSeconds ?? this.timerSeconds).clamp(0, 60),
-      touchToCapture: touchToCapture ?? this.touchToCapture,
       burstMode: burstMode ?? this.burstMode,
       intervalSeconds: (intervalSeconds ?? this.intervalSeconds).clamp(0, 60),
       showCompassHud: showCompassHud ?? this.showCompassHud,
       activeSavedPlaceId: clearActiveSavedPlaceId
           ? null
           : (activeSavedPlaceId ?? this.activeSavedPlaceId),
+      customDateTimeMs: clearCustomDateTime
+          ? null
+          : (customDateTimeMs ?? this.customDateTimeMs),
       showCustomNote: showCustomNote ?? this.showCustomNote,
       customNote: customNote ?? this.customNote,
-      watermarkPosition: watermarkPosition ?? this.watermarkPosition,
+      watermarkPosition: nextWatermarkPos,
       aspectRatio: aspectRatio ?? this.aspectRatio,
       themeMode: themeMode ?? this.themeMode,
       watermarkStyle: (watermarkStyle ?? this.watermarkStyle).clamp(0, 4),
@@ -550,6 +892,21 @@ class SettingsModel {
         0.0,
         0.65,
       ),
+      showMiniMap: showMiniMap ?? this.showMiniMap,
+      miniMapOpacity: _clampFiniteDouble(
+        miniMapOpacity,
+        this.miniMapOpacity,
+        0.25,
+        1.0,
+      ),
+      miniMapSizePercent: _clampFiniteDouble(
+        miniMapSizePercent,
+        this.miniMapSizePercent,
+        60.0,
+        150.0,
+      ),
+      miniMapShape: miniMapShape ?? this.miniMapShape,
+      miniMapPosition: resolvedMiniMapPos,
       accentBarColorValue: accentBarColorValue ?? this.accentBarColorValue,
       shadowStyle: shadowStyle ?? this.shadowStyle,
       showLevel: showLevel ?? this.showLevel,
@@ -559,11 +916,25 @@ class SettingsModel {
       volumeKeyShutter: volumeKeyShutter ?? this.volumeKeyShutter,
       mirrorFrontCamera: mirrorFrontCamera ?? this.mirrorFrontCamera,
       videoQuality: videoQuality ?? this.videoQuality,
-      useCustomAddress: false,
-      customAddress: '',
+      photoQuality: photoQuality ?? this.photoQuality,
+      videoFps: (videoFps == 60) ? 60 : ((videoFps == 30) ? 30 : this.videoFps),
+      videoStabilization: videoStabilization ?? this.videoStabilization,
+      fieldGloveMode: fieldGloveMode ?? this.fieldGloveMode,
+      useCustomAddress: useCustomAddress ?? this.useCustomAddress,
+      customAddress: customAddress ?? this.customAddress,
+      useCustomMapPin:
+          clearCustomMapPin ? false : (useCustomMapPin ?? this.useCustomMapPin),
+      customMapLatitude: clearCustomMapPin
+          ? null
+          : (customMapLatitude != null && customMapLatitude.isFinite
+              ? customMapLatitude.clamp(-85.0511, 85.0511).toDouble()
+              : this.customMapLatitude),
+      customMapLongitude: clearCustomMapPin
+          ? null
+          : (customMapLongitude != null && customMapLongitude.isFinite
+              ? customMapLongitude.clamp(-180.0, 180.0).toDouble()
+              : this.customMapLongitude),
       colorFilter: colorFilter ?? this.colorFilter,
-      showCounter: showCounter ?? this.showCounter,
-      photoCounter: (photoCounter ?? this.photoCounter).clamp(1, 999999),
       showAnchorDistance: showAnchorDistance ?? this.showAnchorDistance,
       customLogoBase64: customLogoBase64 ?? this.customLogoBase64,
       logoSizePercent: _clampFiniteDouble(
@@ -573,6 +944,11 @@ class SettingsModel {
         300.0,
       ),
       compassHudBackground: compassHudBackground ?? this.compassHudBackground,
+      includeProjectInFilename:
+          includeProjectInFilename ?? this.includeProjectInFilename,
+      hasSeenOnboarding: hasSeenOnboarding ?? this.hasSeenOnboarding,
+      dailyReminderEnabled: dailyReminderEnabled ?? this.dailyReminderEnabled,
+      language: language ?? this.language,
     );
   }
 
@@ -590,11 +966,11 @@ class SettingsModel {
       'gridType': gridType.name,
       'showGrid': showGrid,
       'timerSeconds': timerSeconds,
-      'touchToCapture': touchToCapture,
       'burstMode': burstMode,
       'intervalSeconds': intervalSeconds,
       'showCompassHud': showCompassHud,
       'activeSavedPlaceId': activeSavedPlaceId,
+      'customDateTimeMs': customDateTimeMs,
       'showCustomNote': showCustomNote,
       'customNote': customNote,
       'watermarkPosition': watermarkPosition.name,
@@ -613,6 +989,11 @@ class SettingsModel {
       'inspectorName': inspectorName,
       'fontScalePercent': fontScalePercent,
       'stampBgOpacity': stampBgOpacity,
+      'showMiniMap': showMiniMap,
+      'miniMapOpacity': miniMapOpacity,
+      'miniMapSizePercent': miniMapSizePercent,
+      'miniMapShape': miniMapShape.name,
+      'miniMapPosition': miniMapPosition.name,
       'accentBarColorValue': accentBarColorValue,
       'shadowStyle': shadowStyle.name,
       'showLevel': showLevel,
@@ -622,15 +1003,24 @@ class SettingsModel {
       'volumeKeyShutter': volumeKeyShutter,
       'mirrorFrontCamera': mirrorFrontCamera,
       'videoQuality': videoQuality.name,
-      'useCustomAddress': false,
-      'customAddress': '',
+      'photoQuality': photoQuality.name,
+      'videoFps': videoFps,
+      'videoStabilization': videoStabilization,
+      'fieldGloveMode': fieldGloveMode,
+      'useCustomAddress': useCustomAddress,
+      'customAddress': customAddress,
+      'useCustomMapPin': useCustomMapPin,
+      'customMapLatitude': customMapLatitude,
+      'customMapLongitude': customMapLongitude,
       'colorFilter': colorFilter.name,
-      'showCounter': showCounter,
-      'photoCounter': photoCounter,
       'showAnchorDistance': showAnchorDistance,
       'customLogoBase64': customLogoBase64,
       'logoSizePercent': logoSizePercent,
       'compassHudBackground': compassHudBackground,
+      'includeProjectInFilename': includeProjectInFilename,
+      'hasSeenOnboarding': hasSeenOnboarding,
+      'dailyReminderEnabled': dailyReminderEnabled,
+      'language': language.name,
     };
   }
 
@@ -680,6 +1070,13 @@ class SettingsModel {
         (rawSavedPlaceId is String && rawSavedPlaceId.isNotEmpty)
             ? rawSavedPlaceId
             : null;
+    final rawCustomDateTimeMs = map['customDateTimeMs'];
+    final parsedCustomDateTimeMs =
+        rawCustomDateTimeMs is int && rawCustomDateTimeMs > 0
+            ? rawCustomDateTimeMs
+            : (rawCustomDateTimeMs is num && rawCustomDateTimeMs > 0
+                ? rawCustomDateTimeMs.toInt()
+                : null);
 
     return SettingsModel(
       showWatermark: readBool('showWatermark', true),
@@ -693,17 +1090,19 @@ class SettingsModel {
       showAccuracy: readBool('showAccuracy', false),
       gridType: parsedGridType,
       timerSeconds: readInt('timerSeconds', 0, min: 0, max: 60),
-      touchToCapture: readBool('touchToCapture', false),
       burstMode: readBool('burstMode', false),
       intervalSeconds: readInt('intervalSeconds', 0, min: 0, max: 60),
       showCompassHud: readBool('showCompassHud', false),
       activeSavedPlaceId: parsedSavedPlaceId,
+      customDateTimeMs: parsedCustomDateTimeMs,
       showCustomNote: readBool('showCustomNote', false),
       customNote: readString('customNote', ''),
-      watermarkPosition: WatermarkPosition.values.firstWhere(
-        (e) => e.name == map['watermarkPosition'],
-        orElse: () => WatermarkPosition.bottomLeft,
-      ),
+      watermarkPosition: () {
+        return WatermarkPosition.values.firstWhere(
+          (e) => e.name == map['watermarkPosition'],
+          orElse: () => WatermarkPosition.bottomLeft,
+        );
+      }(),
       aspectRatio: CameraAspectRatio.values.firstWhere(
         (e) => e.name == map['aspectRatio'],
         orElse: () => CameraAspectRatio.ratio4_3,
@@ -720,7 +1119,7 @@ class SettingsModel {
         (e) => e.name == map['coordinateFormat'],
         orElse: () => CoordinateFormat.dec,
       ),
-      showHash: readBool('showHash', false),
+      showHash: readBool('showHash', true),
       showSensorData: readBool('showSensorData', false),
       showProject: readBool('showProject', false),
       projectName: readString('projectName', ''),
@@ -730,43 +1129,94 @@ class SettingsModel {
           readDouble('fontScalePercent', 100.0, min: 60.0, max: 180.0),
       stampBgOpacity:
           readDouble('stampBgOpacity', 0.0, min: 0.0, max: 0.65),
+      showMiniMap: readBool('showMiniMap', false),
+      miniMapOpacity:
+          readDouble('miniMapOpacity', 0.62, min: 0.25, max: 1.0),
+      miniMapSizePercent:
+          readDouble('miniMapSizePercent', 100.0, min: 60.0, max: 150.0),
+      miniMapShape: MiniMapShape.values.firstWhere(
+        (e) => e.name == map['miniMapShape'],
+        orElse: () => MiniMapShape.mistyCorner,
+      ),
+      miniMapPosition: () {
+        final wmPos = WatermarkPosition.values.firstWhere(
+          (e) => e.name == map['watermarkPosition'],
+          orElse: () => WatermarkPosition.bottomLeft,
+        );
+        final parsed = WatermarkPosition.values.firstWhere(
+          (e) => e.name == map['miniMapPosition'],
+          orElse: () => wmPos.oppositeHorizontal,
+        );
+        return parsed == wmPos ? wmPos.oppositeHorizontal : parsed;
+      }(),
       accentBarColorValue: readInt('accentBarColorValue', 0xFFFFFFFF),
       shadowStyle: WatermarkShadowStyle.values.firstWhere(
         (e) => e.name == map['shadowStyle'],
         orElse: () => WatermarkShadowStyle.soft,
       ),
       showLevel: readBool('showLevel', false),
-      saveOriginal: readBool('saveOriginal', true),
-      shutterSound: readBool('shutterSound', true),
+      saveOriginal: readBool('saveOriginal', false),
+      shutterSound: readBool('shutterSound', false),
       offlineMode: readBool('offlineMode', true),
       volumeKeyShutter: readBool('volumeKeyShutter', true),
-      mirrorFrontCamera: readBool('mirrorFrontCamera', true),
+      mirrorFrontCamera: readBool('mirrorFrontCamera', false),
       videoQuality: VideoQualityPreset.values.firstWhere(
         (e) => e.name == map['videoQuality'],
         orElse: () => VideoQualityPreset.fhd1080,
       ),
-      useCustomAddress: false,
-      customAddress: '',
+      photoQuality: PhotoQualityPreset.values.firstWhere(
+        (e) => e.name == map['photoQuality'],
+        orElse: () => PhotoQualityPreset.balanced,
+      ),
+      videoFps: (map['videoFps'] == 60) ? 60 : 30,
+      videoStabilization: readBool('videoStabilization', true),
+      fieldGloveMode: readBool('fieldGloveMode', false),
+      useCustomAddress: readBool('useCustomAddress', false),
+      customAddress: readString('customAddress', ''),
+      useCustomMapPin: readBool('useCustomMapPin', false),
+      customMapLatitude: (map['customMapLatitude'] is num &&
+              (map['customMapLatitude'] as num).toDouble().isFinite)
+          ? (map['customMapLatitude'] as num)
+              .toDouble()
+              .clamp(-85.0511, 85.0511)
+              .toDouble()
+          : null,
+      customMapLongitude: (map['customMapLongitude'] is num &&
+              (map['customMapLongitude'] as num).toDouble().isFinite)
+          ? (map['customMapLongitude'] as num)
+              .toDouble()
+              .clamp(-180.0, 180.0)
+              .toDouble()
+          : null,
       colorFilter: CameraFilterPreset.values.firstWhere(
         (e) => e.name == map['colorFilter'],
         orElse: () => CameraFilterPreset.none,
       ),
-      showCounter: readBool('showCounter', false),
-      photoCounter: readInt('photoCounter', 1, min: 1, max: 999999),
       showAnchorDistance: readBool('showAnchorDistance', false),
       customLogoBase64: readString('customLogoBase64', ''),
       logoSizePercent:
           readDouble('logoSizePercent', 100.0, min: 40.0, max: 300.0),
       compassHudBackground: readBool('compassHudBackground', false),
+      includeProjectInFilename: readBool('includeProjectInFilename', false),
+      hasSeenOnboarding: readBool('hasSeenOnboarding', true),
+      dailyReminderEnabled: readBool('dailyReminderEnabled', true),
+      language: AppLanguage.values.firstWhere(
+        (e) => e.name == map['language'],
+        orElse: () => AppLanguage.system,
+      ),
     );
   }
 
   String toJson() => jsonEncode(toMap());
 
   factory SettingsModel.fromJson(String source) {
-    final decoded = jsonDecode(source);
-    if (decoded is Map<String, dynamic>) {
-      return SettingsModel.fromMap(decoded);
+    try {
+      final decoded = jsonDecode(source);
+      if (decoded is Map<String, dynamic>) {
+        return SettingsModel.fromMap(decoded);
+      }
+    } catch (e) {
+      debugPrint('SettingsModel.fromJson error: $e');
     }
     return const SettingsModel();
   }
@@ -815,12 +1265,18 @@ class SettingsModel {
       }
 
       final isCleanV2Migrated = readBool(_keyCleanStampV2Migrated, false);
+      final isDefaultsV3Migrated = readBool(_keyDefaultsV3Migrated, false);
+      final isDefaultsV6Migrated = readBool(_keyDefaultsV6Migrated, false);
+      final isDefaultsV7SaveOrigOffMigrated =
+          readBool(_keyDefaultsV7SaveOrigOffMigrated, false);
+      final willRunDefaultsMigration =
+          !isDefaultsV3Migrated || !isDefaultsV6Migrated;
 
       final rawShowCoordinates = readBool(_keyShowCoordinates, false);
       final rawShowAltitude = readBool(_keyShowAltitude, false);
       final rawShowHeading = readBool(_keyShowHeading, false);
       final rawShowAccuracy = readBool(_keyShowAccuracy, false);
-      final rawShowHash = readBool(_keyShowHash, false);
+      final rawShowHash = readBool(_keyShowHash, true);
       final rawProjectName = readString(_keyProjectName, '');
       final rawShowProject = readBool(_keyShowProject, false);
       final rawStampBgOpacity =
@@ -853,7 +1309,7 @@ class SettingsModel {
             prefs.setBool(_keyShowAltitude, false),
             prefs.setBool(_keyShowHeading, false),
             prefs.setBool(_keyShowAccuracy, false),
-            prefs.setBool(_keyShowHash, false),
+            if (!willRunDefaultsMigration) prefs.setBool(_keyShowHash, false),
             prefs.setBool(_keyShowProject, false),
             prefs.setString(_keyProjectName, ''),
             prefs.setBool(_keyCleanStampV2Migrated, true),
@@ -881,6 +1337,45 @@ class SettingsModel {
             debugPrint('SettingsModel.load legacy project cleanup error: $e');
           }
         }
+      }
+
+      // One-time defaults migration: shutter sound OFF, SHA-256 seal ON.
+      final bool finalShutterSound;
+      final bool finalShowHash;
+      if (willRunDefaultsMigration) {
+        finalShutterSound = false;
+        finalShowHash = true;
+        try {
+          await Future.wait([
+            prefs.setBool(_keyShutterSound, false),
+            prefs.setBool(_keyShowHash, true),
+            prefs.setInt(_keyIntervalSeconds, 0),
+            prefs.setBool(_keyDefaultsV3Migrated, true),
+            prefs.setBool(_keyDefaultsV6Migrated, true),
+          ]);
+        } catch (e) {
+          debugPrint('SettingsModel.load defaults-v6 migration error: $e');
+        }
+      } else {
+        finalShutterSound = readBool(_keyShutterSound, false);
+        finalShowHash = migratedShowHash;
+      }
+
+      // One-time v7 migration: default saveOriginal OFF so upgrading devices
+      // don't keep duplicating unwatermarked originals unless user opts in.
+      final bool finalSaveOriginal;
+      if (!isDefaultsV7SaveOrigOffMigrated) {
+        finalSaveOriginal = false;
+        try {
+          await Future.wait([
+            prefs.setBool(_keySaveOriginal, false),
+            prefs.setBool(_keyDefaultsV7SaveOrigOffMigrated, true),
+          ]);
+        } catch (e) {
+          debugPrint('SettingsModel.load defaults-v7 migration error: $e');
+        }
+      } else {
+        finalSaveOriginal = readBool(_keySaveOriginal, false);
       }
 
       final isWhiteAccentV3Migrated = readBool(_keyWhiteAccentV3Migrated, false);
@@ -950,21 +1445,22 @@ class SettingsModel {
       final rawSavedPlaceId = readString(_keyActiveSavedPlaceId, '');
       final loadedSavedPlaceId =
           rawSavedPlaceId.isNotEmpty ? rawSavedPlaceId : null;
+      final rawCustomDateTimeMs = prefs.get(_keyCustomDateTimeMs);
+      final loadedCustomDateTimeMs =
+          rawCustomDateTimeMs is int && rawCustomDateTimeMs > 0
+              ? rawCustomDateTimeMs
+              : null;
 
-      if (prefs.containsKey(_keyUseCustomAddress) ||
-          prefs.containsKey(_keyCustomAddress)) {
+      if (prefs.containsKey(_keyAppName)) {
         try {
-          await Future.wait([
-            prefs.remove(_keyUseCustomAddress),
-            prefs.remove(_keyCustomAddress),
-          ]);
+          await prefs.remove(_keyAppName);
         } catch (_) {}
       }
 
       return SettingsModel(
         showWatermark: readBool(_keyShowWatermark, true),
         showAppName: readBool(_keyShowAppName, true),
-        appName: readString(_keyAppName, 'FULOOK'),
+        appName: 'FULOOK',
         showDateTime: readBool(_keyShowDateTime, true),
         showCoordinates: migratedShowCoordinates,
         showAltitude: migratedShowAltitude,
@@ -973,11 +1469,11 @@ class SettingsModel {
         showAccuracy: migratedShowAccuracy,
         gridType: loadedGridType,
         timerSeconds: readInt(_keyTimerSeconds, 0, min: 0, max: 60),
-        touchToCapture: readBool(_keyTouchToCapture, false),
         burstMode: readBool(_keyBurstMode, false),
         intervalSeconds: readInt(_keyIntervalSeconds, 0, min: 0, max: 60),
         showCompassHud: readBool(_keyShowCompassHud, false),
         activeSavedPlaceId: loadedSavedPlaceId,
+        customDateTimeMs: loadedCustomDateTimeMs,
         showCustomNote: readBool(_keyShowCustomNote, false),
         customNote: readString(_keyCustomNote, ''),
         watermarkPosition: readEnum(
@@ -1004,7 +1500,7 @@ class SettingsModel {
           CoordinateFormat.values,
           CoordinateFormat.dec,
         ),
-        showHash: migratedShowHash,
+        showHash: finalShowHash,
         showSensorData: readBool(_keyShowSensorData, false),
         showProject: migratedShowProject,
         projectName: migratedProjectName,
@@ -1013,6 +1509,29 @@ class SettingsModel {
         fontScalePercent:
             readDouble(_keyFontScalePercent, 100.0, min: 60.0, max: 180.0),
         stampBgOpacity: finalStampBgOpacity,
+        showMiniMap: readBool(_keyShowMiniMap, false),
+        miniMapOpacity:
+            readDouble(_keyMiniMapOpacity, 0.62, min: 0.25, max: 1.0),
+        miniMapSizePercent:
+            readDouble(_keyMiniMapSizePercent, 100.0, min: 60.0, max: 150.0),
+        miniMapShape: readEnum(
+          _keyMiniMapShape,
+          MiniMapShape.values,
+          MiniMapShape.mistyCorner,
+        ),
+        miniMapPosition: () {
+          final wmPos = readEnum(
+            _keyWatermarkPosition,
+            WatermarkPosition.values,
+            WatermarkPosition.bottomLeft,
+          );
+          final parsed = readEnum(
+            _keyMiniMapPosition,
+            WatermarkPosition.values,
+            wmPos.oppositeHorizontal,
+          );
+          return parsed == wmPos ? wmPos.oppositeHorizontal : parsed;
+        }(),
         accentBarColorValue: migratedAccentBarColorValue,
         shadowStyle: readEnum(
           _keyShadowStyle,
@@ -1020,30 +1539,59 @@ class SettingsModel {
           WatermarkShadowStyle.soft,
         ),
         showLevel: migratedShowLevel,
-        saveOriginal: readBool(_keySaveOriginal, true),
-        shutterSound: readBool(_keyShutterSound, true),
-        offlineMode: true,
+        saveOriginal: finalSaveOriginal,
+        shutterSound: finalShutterSound,
+        offlineMode: readBool(_keyOfflineMode, true),
         volumeKeyShutter: readBool(_keyVolumeKeyShutter, true),
-        mirrorFrontCamera: readBool(_keyMirrorFrontCamera, true),
+        mirrorFrontCamera: readBool(_keyMirrorFrontCamera, false),
         videoQuality: readEnum(
           _keyVideoQuality,
           VideoQualityPreset.values,
           VideoQualityPreset.fhd1080,
         ),
-        useCustomAddress: false,
-        customAddress: '',
+        photoQuality: readEnum(
+          _keyPhotoQuality,
+          PhotoQualityPreset.values,
+          PhotoQualityPreset.balanced,
+        ),
+        videoFps: (prefs.getInt(_keyVideoFps) == 60) ? 60 : 30,
+        videoStabilization: readBool(_keyVideoStabilization, true),
+        fieldGloveMode: readBool(_keyFieldGloveMode, false),
+        useCustomAddress: readBool(_keyUseCustomAddress, false),
+        customAddress: readString(_keyCustomAddress, ''),
+        useCustomMapPin: readBool(_keyUseCustomMapPin, false),
+        customMapLatitude: (prefs.get(_keyCustomMapLat) is num &&
+                (prefs.get(_keyCustomMapLat) as num).toDouble().isFinite)
+            ? (prefs.get(_keyCustomMapLat) as num)
+                .toDouble()
+                .clamp(-85.0511, 85.0511)
+                .toDouble()
+            : null,
+        customMapLongitude: (prefs.get(_keyCustomMapLng) is num &&
+                (prefs.get(_keyCustomMapLng) as num).toDouble().isFinite)
+            ? (prefs.get(_keyCustomMapLng) as num)
+                .toDouble()
+                .clamp(-180.0, 180.0)
+                .toDouble()
+            : null,
         colorFilter: readEnum(
           _keyColorFilter,
           CameraFilterPreset.values,
           CameraFilterPreset.none,
         ),
-        showCounter: readBool(_keyShowCounter, false),
-        photoCounter: readInt(_keyPhotoCounter, 1, min: 1, max: 999999),
         showAnchorDistance: readBool(_keyShowAnchorDistance, false),
         customLogoBase64: readString(_keyCustomLogoBase64, ''),
         logoSizePercent:
             readDouble(_keyLogoSizePercent, 100.0, min: 40.0, max: 300.0),
         compassHudBackground: readBool(_keyCompassHudBackground, false),
+        includeProjectInFilename:
+            readBool(_keyIncludeProjectInFilename, false),
+        hasSeenOnboarding: readBool(_keyHasSeenOnboarding, false),
+        dailyReminderEnabled: readBool(_keyDailyReminderEnabled, true),
+        language: AppLanguage.values.firstWhere(
+          (e) => e.name == prefs.getString(_keyAppLanguage),
+          orElse: () => AppLanguage.system,
+        ),
       );
     } catch (e) {
       debugPrint('SettingsModel.load error (using defaults): $e');
@@ -1058,7 +1606,7 @@ class SettingsModel {
       await Future.wait([
         prefs.setBool(_keyShowWatermark, showWatermark),
         prefs.setBool(_keyShowAppName, showAppName),
-        prefs.setString(_keyAppName, appName),
+        prefs.remove(_keyAppName),
         prefs.setBool(_keyShowDateTime, showDateTime),
         prefs.setBool(_keyShowCoordinates, showCoordinates),
         prefs.setBool(_keyShowAltitude, showAltitude),
@@ -1068,7 +1616,6 @@ class SettingsModel {
         prefs.setBool(_keyShowGrid, showGrid),
         prefs.setString(_keyGridType, gridType.name),
         prefs.setInt(_keyTimerSeconds, timerSeconds.clamp(0, 60)),
-        prefs.setBool(_keyTouchToCapture, touchToCapture),
         prefs.setBool(_keyBurstMode, burstMode),
         prefs.setInt(_keyIntervalSeconds, intervalSeconds.clamp(0, 60)),
         prefs.setBool(_keyShowCompassHud, showCompassHud),
@@ -1076,6 +1623,10 @@ class SettingsModel {
           prefs.setString(_keyActiveSavedPlaceId, activeSavedPlaceId!)
         else
           prefs.remove(_keyActiveSavedPlaceId),
+        if (customDateTimeMs != null && customDateTimeMs! > 0)
+          prefs.setInt(_keyCustomDateTimeMs, customDateTimeMs!)
+        else
+          prefs.remove(_keyCustomDateTimeMs),
         prefs.setBool(_keyShowCustomNote, showCustomNote),
         prefs.setString(_keyCustomNote, customNote),
         prefs.setString(_keyWatermarkPosition, watermarkPosition.name),
@@ -1100,6 +1651,17 @@ class SettingsModel {
           _keyStampBgOpacity,
           stampBgOpacity.clamp(0.0, 0.65).toDouble(),
         ),
+        prefs.setBool(_keyShowMiniMap, showMiniMap),
+        prefs.setDouble(
+          _keyMiniMapOpacity,
+          miniMapOpacity.clamp(0.25, 1.0).toDouble(),
+        ),
+        prefs.setDouble(
+          _keyMiniMapSizePercent,
+          miniMapSizePercent.clamp(60.0, 150.0).toDouble(),
+        ),
+        prefs.setString(_keyMiniMapShape, miniMapShape.name),
+        prefs.setString(_keyMiniMapPosition, miniMapPosition.name),
         prefs.setInt(_keyAccentBarColorValue, accentBarColorValue),
         prefs.setString(_keyShadowStyle, shadowStyle.name),
         prefs.setBool(_keyShowLevel, showLevel),
@@ -1109,11 +1671,31 @@ class SettingsModel {
         prefs.setBool(_keyVolumeKeyShutter, volumeKeyShutter),
         prefs.setBool(_keyMirrorFrontCamera, mirrorFrontCamera),
         prefs.setString(_keyVideoQuality, videoQuality.name),
-        prefs.remove(_keyUseCustomAddress),
-        prefs.remove(_keyCustomAddress),
+        prefs.setString(_keyPhotoQuality, photoQuality.name),
+        prefs.setInt(_keyVideoFps, videoFps),
+        prefs.setBool(_keyVideoStabilization, videoStabilization),
+        prefs.setBool(_keyFieldGloveMode, fieldGloveMode),
+        prefs.setBool(_keyUseCustomAddress, useCustomAddress),
+        if (customAddress.isNotEmpty)
+          prefs.setString(_keyCustomAddress, customAddress)
+        else
+          prefs.remove(_keyCustomAddress),
+        prefs.setBool(_keyUseCustomMapPin, useCustomMapPin),
+        if (customMapLatitude != null && customMapLatitude!.isFinite)
+          prefs.setDouble(
+            _keyCustomMapLat,
+            customMapLatitude!.clamp(-85.0511, 85.0511).toDouble(),
+          )
+        else
+          prefs.remove(_keyCustomMapLat),
+        if (customMapLongitude != null && customMapLongitude!.isFinite)
+          prefs.setDouble(
+            _keyCustomMapLng,
+            customMapLongitude!.clamp(-180.0, 180.0).toDouble(),
+          )
+        else
+          prefs.remove(_keyCustomMapLng),
         prefs.setString(_keyColorFilter, colorFilter.name),
-        prefs.setBool(_keyShowCounter, showCounter),
-        prefs.setInt(_keyPhotoCounter, photoCounter.clamp(1, 999999)),
         prefs.setBool(_keyShowAnchorDistance, showAnchorDistance),
         if (customLogoBase64.isNotEmpty)
           prefs.setString(_keyCustomLogoBase64, customLogoBase64)
@@ -1124,6 +1706,19 @@ class SettingsModel {
           logoSizePercent.clamp(40.0, 300.0).toDouble(),
         ),
         prefs.setBool(_keyCompassHudBackground, compassHudBackground),
+        prefs.setBool(
+          _keyIncludeProjectInFilename,
+          includeProjectInFilename,
+        ),
+        prefs.setBool(_keyHasSeenOnboarding, hasSeenOnboarding),
+        prefs.setBool(_keyDailyReminderEnabled, dailyReminderEnabled),
+        prefs.setString(_keyAppLanguage, language.name),
+        prefs.setBool(_keyCleanStampV2Migrated, true),
+        prefs.setBool(_keyWhiteAccentV3Migrated, true),
+        prefs.setBool(_keyCleanLevelV4Migrated, true),
+        prefs.setBool(_keyCleanNoBgV5Migrated, true),
+        prefs.setBool(_keyDefaultsV3Migrated, true),
+        prefs.setBool(_keyDefaultsV6Migrated, true),
       ]);
     } catch (e) {
       debugPrint('SettingsModel.save error: $e');
@@ -1146,11 +1741,11 @@ class SettingsModel {
           showAccuracy == other.showAccuracy &&
           gridType == other.gridType &&
           timerSeconds == other.timerSeconds &&
-          touchToCapture == other.touchToCapture &&
           burstMode == other.burstMode &&
           intervalSeconds == other.intervalSeconds &&
           showCompassHud == other.showCompassHud &&
           activeSavedPlaceId == other.activeSavedPlaceId &&
+          customDateTimeMs == other.customDateTimeMs &&
           showCustomNote == other.showCustomNote &&
           customNote == other.customNote &&
           watermarkPosition == other.watermarkPosition &&
@@ -1169,6 +1764,11 @@ class SettingsModel {
           inspectorName == other.inspectorName &&
           fontScalePercent == other.fontScalePercent &&
           stampBgOpacity == other.stampBgOpacity &&
+          showMiniMap == other.showMiniMap &&
+          miniMapOpacity == other.miniMapOpacity &&
+          miniMapSizePercent == other.miniMapSizePercent &&
+          miniMapShape == other.miniMapShape &&
+          miniMapPosition == other.miniMapPosition &&
           accentBarColorValue == other.accentBarColorValue &&
           shadowStyle == other.shadowStyle &&
           showLevel == other.showLevel &&
@@ -1178,15 +1778,24 @@ class SettingsModel {
           volumeKeyShutter == other.volumeKeyShutter &&
           mirrorFrontCamera == other.mirrorFrontCamera &&
           videoQuality == other.videoQuality &&
+          photoQuality == other.photoQuality &&
+          videoFps == other.videoFps &&
+          videoStabilization == other.videoStabilization &&
+          fieldGloveMode == other.fieldGloveMode &&
           useCustomAddress == other.useCustomAddress &&
           customAddress == other.customAddress &&
+          useCustomMapPin == other.useCustomMapPin &&
+          customMapLatitude == other.customMapLatitude &&
+          customMapLongitude == other.customMapLongitude &&
           colorFilter == other.colorFilter &&
-          showCounter == other.showCounter &&
-          photoCounter == other.photoCounter &&
           showAnchorDistance == other.showAnchorDistance &&
           customLogoBase64 == other.customLogoBase64 &&
           logoSizePercent == other.logoSizePercent &&
-          compassHudBackground == other.compassHudBackground;
+          compassHudBackground == other.compassHudBackground &&
+          includeProjectInFilename == other.includeProjectInFilename &&
+          hasSeenOnboarding == other.hasSeenOnboarding &&
+          dailyReminderEnabled == other.dailyReminderEnabled &&
+          language == other.language;
 
   @override
   int get hashCode => Object.hashAll([
@@ -1201,11 +1810,11 @@ class SettingsModel {
         showAccuracy,
         gridType,
         timerSeconds,
-        touchToCapture,
         burstMode,
         intervalSeconds,
         showCompassHud,
         activeSavedPlaceId,
+        customDateTimeMs,
         showCustomNote,
         customNote,
         watermarkPosition,
@@ -1224,6 +1833,11 @@ class SettingsModel {
         inspectorName,
         fontScalePercent,
         stampBgOpacity,
+        showMiniMap,
+        miniMapOpacity,
+        miniMapSizePercent,
+        miniMapShape,
+        miniMapPosition,
         accentBarColorValue,
         shadowStyle,
         showLevel,
@@ -1233,15 +1847,24 @@ class SettingsModel {
         volumeKeyShutter,
         mirrorFrontCamera,
         videoQuality,
+        photoQuality,
+        videoFps,
+        videoStabilization,
+        fieldGloveMode,
         useCustomAddress,
         customAddress,
+        useCustomMapPin,
+        customMapLatitude,
+        customMapLongitude,
         colorFilter,
-        showCounter,
-        photoCounter,
         showAnchorDistance,
         customLogoBase64,
         logoSizePercent,
         compassHudBackground,
+        includeProjectInFilename,
+        hasSeenOnboarding,
+        dailyReminderEnabled,
+        language,
       ]);
 
   @override
@@ -1249,35 +1872,140 @@ class SettingsModel {
       'SettingsModel(wm: $showWatermark, app: $appName, theme: ${themeMode.name}, style: $watermarkStyle, pos: ${watermarkPosition.name}, ratio: ${aspectRatio.name}, coord: ${coordinateFormat.tag})';
 }
 
+/// User-saved custom stamp preset containing style, layout, and toggle fields.
+class CustomStampPreset {
+  final String id;
+  final String name;
+  final Map<String, dynamic> stampSettings;
+
+  const CustomStampPreset({
+    required this.id,
+    required this.name,
+    required this.stampSettings,
+  });
+
+  /// Extracts the stamp-related fields from [s] into a serializable map.
+  static Map<String, dynamic> extractStampMap(SettingsModel s) {
+    return {
+      'watermarkStyle': s.watermarkStyle,
+      'watermarkPosition': s.watermarkPosition.name,
+      'fontScalePercent': s.fontScalePercent,
+      'stampBgOpacity': s.stampBgOpacity,
+      'showMiniMap': s.showMiniMap,
+      'miniMapOpacity': s.miniMapOpacity,
+      'miniMapSizePercent': s.miniMapSizePercent,
+      'miniMapShape': s.miniMapShape.name,
+      'miniMapPosition': s.miniMapPosition.name,
+      'accentBarColorValue': s.accentBarColorValue,
+      'shadowStyle': s.shadowStyle.name,
+      'showWatermark': s.showWatermark,
+      'showAppName': s.showAppName,
+      'showDateTime': s.showDateTime,
+      'use24HourFormat': s.use24HourFormat,
+      'showSeconds': s.showSeconds,
+      'showWeekday': s.showWeekday,
+      'showAddress': s.showAddress,
+      'showCoordinates': s.showCoordinates,
+      'coordinateFormat': s.coordinateFormat.name,
+      'showAltitude': s.showAltitude,
+      'showAccuracy': s.showAccuracy,
+      'showHeading': s.showHeading,
+      'showHash': s.showHash,
+      'showSensorData': s.showSensorData,
+      'showAnchorDistance': s.showAnchorDistance,
+      'showProject': s.showProject,
+      'showInspector': s.showInspector,
+      'showCustomNote': s.showCustomNote,
+      'logoSizePercent': s.logoSizePercent,
+    };
+  }
+
+  /// Applies this preset's stamp fields onto [current] without overwriting
+  /// unrelated camera/app preferences or project/inspector text.
+  SettingsModel applyTo(SettingsModel current) {
+    final merged = Map<String, dynamic>.from(current.toMap())
+      ..addAll(stampSettings);
+    return SettingsModel.fromMap(merged);
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'stampSettings': stampSettings,
+      };
+
+  factory CustomStampPreset.fromMap(Map<String, dynamic> map) {
+    final rawId = map['id'];
+    final rawName = map['name'];
+    final rawSettings = map['stampSettings'];
+    return CustomStampPreset(
+      id: rawId is String && rawId.isNotEmpty
+          ? rawId
+          : DateTime.now().microsecondsSinceEpoch.toString(),
+      name: rawName is String && rawName.trim().isNotEmpty
+          ? rawName.trim()
+          : AppStrings.t('Mẫu tùy chỉnh', 'Custom preset'),
+      stampSettings: rawSettings is Map
+          ? Map<String, dynamic>.from(rawSettings)
+          : const {},
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CustomStampPreset &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          mapEquals(stampSettings, other.stampSettings);
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        name,
+        Object.hashAllUnordered(
+          stampSettings.entries.map((e) => Object.hash(e.key, e.value)),
+        ),
+      );
+}
+
 /// Global observable controller for settings state with serialized persistence.
 class SettingsController extends ChangeNotifier {
+  static const String _keyCustomStampPresets = 'fulook_custom_stamp_presets';
   static final SettingsController instance = SettingsController._();
   SettingsController._();
 
   SettingsModel _settings = const SettingsModel();
   bool _isLoaded = false;
   Future<void> _saveQueue = Future<void>.value();
+  bool _saveInFlight = false;
+  Timer? _saveQueueTimeoutTimer;
   Timer? _saveDebounceTimer;
   SettingsModel? _pendingSaveSnapshot;
   Future<void>? _probeInFlight;
+  Timer? _probeTimeoutTimer;
+  Completer<Map<String, dynamic>?>? _probeCompleter;
   int _mutationEpoch = 0;
   static const MethodChannel _cameraLensChannel =
       MethodChannel('com.fulook.fulook/camera_lens');
   Map<String, Set<VideoQualityPreset>> _cameraVideoCapabilities = const {};
   String? _activeCameraId;
   bool _hasVideoCapabilityProbe = false;
+  List<CustomStampPreset> _customPresets = const [];
 
   SettingsModel get settings => _settings;
   bool get isLoaded => _isLoaded;
   bool get hasVideoCapabilityProbe => _hasVideoCapabilityProbe;
+  List<CustomStampPreset> get customPresets => List.unmodifiable(_customPresets);
 
   static bool get isVolumeShutterSupportedPlatform =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      defaultTargetPlatform == TargetPlatform.android;
   static bool get isShutterSoundSupportedPlatform =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      defaultTargetPlatform == TargetPlatform.android;
 
   Future<Map<String, bool>> getHardwareFlashCapabilities() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    if (defaultTargetPlatform != TargetPlatform.android) {
       return const {};
     }
     try {
@@ -1412,7 +2140,6 @@ class SettingsController extends ChangeNotifier {
 
   Future<void> probeHardwareVideoCapabilitiesIfNeeded() async {
     if (_hasVideoCapabilityProbe ||
-        kIsWeb ||
         defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
@@ -1431,11 +2158,57 @@ class SettingsController extends ChangeNotifier {
     }
   }
 
+  /// Cancel any in-flight hardware video capability probe timer/completer.
+  void cancelHardwareVideoCapabilityProbe() {
+    _probeTimeoutTimer?.cancel();
+    _probeTimeoutTimer = null;
+    final completer = _probeCompleter;
+    _probeCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(const <String, dynamic>{});
+    }
+    _probeInFlight = null;
+  }
+
   Future<void> _runHardwareVideoCapabilityProbe() async {
+    final completer = Completer<Map<String, dynamic>?>();
+    _probeCompleter = completer;
+    _probeTimeoutTimer?.cancel();
+    late final Timer timeoutTimer;
+    timeoutTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (identical(_probeTimeoutTimer, timeoutTimer)) {
+        _probeTimeoutTimer = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(const <String, dynamic>{});
+      }
+    });
+    _probeTimeoutTimer = timeoutTimer;
+    _cameraLensChannel
+        .invokeMapMethod<String, dynamic>('getVideoQualityCapabilities')
+        .then((raw) {
+      if (identical(_probeTimeoutTimer, timeoutTimer)) {
+        timeoutTimer.cancel();
+        _probeTimeoutTimer = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(raw);
+      }
+    }).catchError((Object _) {
+      if (identical(_probeTimeoutTimer, timeoutTimer)) {
+        timeoutTimer.cancel();
+        _probeTimeoutTimer = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(const <String, dynamic>{});
+      }
+    });
+
     try {
-      final raw = await _cameraLensChannel
-          .invokeMapMethod<String, dynamic>('getVideoQualityCapabilities');
-      if (raw == null || raw.isEmpty) return;
+      final raw = await completer.future;
+      if (!identical(_probeCompleter, completer) || raw == null || raw.isEmpty) {
+        return;
+      }
       final parsed = <String, Set<VideoQualityPreset>>{};
       for (final entry in raw.entries) {
         final rawList = entry.value;
@@ -1456,7 +2229,16 @@ class SettingsController extends ChangeNotifier {
       if (parsed.isNotEmpty) {
         await setCameraVideoCapabilities(parsed, activeCameraId: _activeCameraId);
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (identical(_probeTimeoutTimer, timeoutTimer)) {
+        timeoutTimer.cancel();
+        _probeTimeoutTimer = null;
+      }
+      if (identical(_probeCompleter, completer)) {
+        _probeCompleter = null;
+      }
+    }
   }
 
   @visibleForTesting
@@ -1484,19 +2266,142 @@ class SettingsController extends ChangeNotifier {
 
   /// Load persisted settings after waiting for any pending/in-flight save to flush.
   Future<void> load() async {
-    await flushSave();
     final startEpoch = _mutationEpoch;
-    final loaded = await SettingsModel.load();
-    if (_mutationEpoch != startEpoch) {
+    await flushSave();
+    if (_mutationEpoch != startEpoch || _pendingSaveSnapshot != null) {
       _isLoaded = true;
       return;
     }
-    final changed = loaded != _settings || !_isLoaded;
+    final results = await Future.wait<Object>([
+      SettingsModel.load(),
+      _loadCustomPresets(),
+    ]);
+    final loaded = results[0] as SettingsModel;
+    final loadedPresets = results[1] as List<CustomStampPreset>;
+    if (_mutationEpoch != startEpoch || _pendingSaveSnapshot != null) {
+      _isLoaded = true;
+      return;
+    }
+    final changed = loaded != _settings ||
+        !listEquals(loadedPresets, _customPresets) ||
+        !_isLoaded;
     _settings = loaded;
+    _customPresets = loadedPresets;
     _isLoaded = true;
+    AppStrings.updateFromLanguage(_settings.language);
     if (changed) {
       notifyListeners();
     }
+  }
+
+  /// Alias for [load] for callers that initialize the controller.
+  Future<void> init() => load();
+
+  Future<List<CustomStampPreset>> _loadCustomPresets() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_keyCustomStampPresets);
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((m) => CustomStampPreset.fromMap(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (e) {
+      debugPrint('SettingsController._loadCustomPresets error: $e');
+      return const [];
+    }
+  }
+
+  Future<void> _persistCustomPresets() async {
+    final snapshot = _customPresets;
+    await _enqueueSaveTask(() async {
+      if (!identical(snapshot, _customPresets)) return;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final encoded = jsonEncode(snapshot.map((p) => p.toMap()).toList());
+        await prefs.setString(_keyCustomStampPresets, encoded);
+      } catch (e) {
+        debugPrint('SettingsController._persistCustomPresets error: $e');
+      }
+    });
+  }
+
+  /// Save current stamp settings as a named custom preset and persist to disk.
+  Future<CustomStampPreset> saveCustomPreset(String name) async {
+    final cleanName = name.trim().isNotEmpty
+        ? name.trim()
+        : AppStrings.t('Mẫu tùy chỉnh', 'Custom preset');
+    final preset = CustomStampPreset(
+      id: 'preset_${DateTime.now().microsecondsSinceEpoch}',
+      name: cleanName,
+      stampSettings: CustomStampPreset.extractStampMap(_settings),
+    );
+    _mutationEpoch++;
+    _customPresets = [..._customPresets, preset];
+    notifyListeners();
+    await _persistCustomPresets();
+    return preset;
+  }
+
+  /// Apply a saved custom preset by [id] to the current settings.
+  Future<bool> applyCustomPreset(String id) async {
+    final idx = _customPresets.indexWhere((p) => p.id == id);
+    if (idx < 0) return false;
+    await update(_customPresets[idx].applyTo(_settings));
+    return true;
+  }
+
+  /// Delete a saved custom preset by [id] and persist to disk.
+  Future<bool> deleteCustomPreset(String id) async {
+    final before = _customPresets.length;
+    final next = _customPresets.where((p) => p.id != id).toList();
+    if (next.length == before) return false;
+    _mutationEpoch++;
+    _customPresets = next;
+    notifyListeners();
+    await _persistCustomPresets();
+    return true;
+  }
+
+  Future<void> _enqueueSaveTask(Future<void> Function() task) async {
+    Future<void> prevQueue = _saveQueue;
+    if (_saveInFlight) {
+      final gate = Completer<void>();
+      _saveQueueTimeoutTimer?.cancel();
+      late final Timer timeoutTimer;
+      timeoutTimer = Timer(const Duration(seconds: 2), () {
+        if (identical(_saveQueueTimeoutTimer, timeoutTimer)) {
+          _saveQueueTimeoutTimer = null;
+        }
+        if (!gate.isCompleted) {
+          gate.complete();
+        }
+      });
+      _saveQueueTimeoutTimer = timeoutTimer;
+      unawaited(_saveQueue.whenComplete(() {
+        timeoutTimer.cancel();
+        if (identical(_saveQueueTimeoutTimer, timeoutTimer)) {
+          _saveQueueTimeoutTimer = null;
+        }
+        if (!gate.isCompleted) {
+          gate.complete();
+        }
+      }));
+      prevQueue = gate.future;
+    }
+
+    final future = prevQueue.then((_) => task());
+    final trackedQueue = future.catchError((_) {});
+    _saveQueue = trackedQueue;
+    _saveInFlight = true;
+    unawaited(trackedQueue.whenComplete(() {
+      if (identical(_saveQueue, trackedQueue)) {
+        _saveInFlight = false;
+      }
+    }));
+    await future;
   }
 
   /// Flush any debounced settings write to [SharedPreferences] immediately.
@@ -1506,20 +2411,26 @@ class SettingsController extends ChangeNotifier {
     final snapshot = _pendingSaveSnapshot;
     _pendingSaveSnapshot = null;
     if (snapshot == null) {
-      await _saveQueue;
+      if (!_saveInFlight) return;
+      final queued = _saveQueue;
+      bool timedOut = false;
+      await queued.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          timedOut = true;
+        },
+      );
+      if (timedOut && identical(_saveQueue, queued)) {
+        _saveInFlight = false;
+        _saveQueue = Future<void>.value();
+      }
       return;
     }
 
-    final prevQueue = _saveQueue.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () {},
-    );
-    final future = prevQueue.then((_) async {
+    await _enqueueSaveTask(() async {
       if (!identical(snapshot, _settings)) return;
       await snapshot.save();
     });
-    _saveQueue = future.catchError((_) {});
-    await future;
   }
 
   /// Replace settings, notify listeners immediately, and debounce disk persistence
@@ -1557,12 +2468,13 @@ class SettingsController extends ChangeNotifier {
     bool? showGrid,
     GridOverlayType? gridType,
     int? timerSeconds,
-    bool? touchToCapture,
     bool? burstMode,
     int? intervalSeconds,
     bool? showCompassHud,
     String? activeSavedPlaceId,
     bool clearActiveSavedPlaceId = false,
+    int? customDateTimeMs,
+    bool clearCustomDateTime = false,
     bool? showCustomNote,
     String? customNote,
     WatermarkPosition? watermarkPosition,
@@ -1581,6 +2493,11 @@ class SettingsController extends ChangeNotifier {
     String? inspectorName,
     double? fontScalePercent,
     double? stampBgOpacity,
+    bool? showMiniMap,
+    double? miniMapOpacity,
+    double? miniMapSizePercent,
+    MiniMapShape? miniMapShape,
+    WatermarkPosition? miniMapPosition,
     int? accentBarColorValue,
     WatermarkShadowStyle? shadowStyle,
     bool? showLevel,
@@ -1590,20 +2507,30 @@ class SettingsController extends ChangeNotifier {
     bool? volumeKeyShutter,
     bool? mirrorFrontCamera,
     VideoQualityPreset? videoQuality,
+    PhotoQualityPreset? photoQuality,
+    int? videoFps,
+    bool? videoStabilization,
+    bool? fieldGloveMode,
     bool? useCustomAddress,
     String? customAddress,
+    bool? useCustomMapPin,
+    double? customMapLatitude,
+    double? customMapLongitude,
+    bool clearCustomMapPin = false,
     CameraFilterPreset? colorFilter,
-    bool? showCounter,
-    int? photoCounter,
     bool? showAnchorDistance,
     String? customLogoBase64,
     double? logoSizePercent,
     bool? compassHudBackground,
+    bool? includeProjectInFilename,
+    bool? hasSeenOnboarding,
+    bool? dailyReminderEnabled,
+    AppLanguage? language,
   }) async {
     final updated = _settings.copyWith(
       showWatermark: showWatermark,
       showAppName: showAppName,
-      appName: appName,
+      appName: 'FULOOK',
       showDateTime: showDateTime,
       showCoordinates: showCoordinates,
       showAltitude: showAltitude,
@@ -1613,12 +2540,13 @@ class SettingsController extends ChangeNotifier {
       showGrid: showGrid,
       gridType: gridType,
       timerSeconds: timerSeconds,
-      touchToCapture: touchToCapture,
       burstMode: burstMode,
       intervalSeconds: intervalSeconds,
       showCompassHud: showCompassHud,
       activeSavedPlaceId: activeSavedPlaceId,
       clearActiveSavedPlaceId: clearActiveSavedPlaceId,
+      customDateTimeMs: customDateTimeMs,
+      clearCustomDateTime: clearCustomDateTime,
       showCustomNote: showCustomNote,
       customNote: customNote,
       watermarkPosition: watermarkPosition,
@@ -1637,6 +2565,11 @@ class SettingsController extends ChangeNotifier {
       inspectorName: inspectorName,
       fontScalePercent: fontScalePercent,
       stampBgOpacity: stampBgOpacity,
+      showMiniMap: showMiniMap,
+      miniMapOpacity: miniMapOpacity,
+      miniMapSizePercent: miniMapSizePercent,
+      miniMapShape: miniMapShape,
+      miniMapPosition: miniMapPosition,
       accentBarColorValue: accentBarColorValue,
       shadowStyle: shadowStyle,
       showLevel: showLevel,
@@ -1646,46 +2579,86 @@ class SettingsController extends ChangeNotifier {
       volumeKeyShutter: volumeKeyShutter,
       mirrorFrontCamera: mirrorFrontCamera,
       videoQuality: videoQuality,
-      useCustomAddress: false,
-      customAddress: '',
+      photoQuality: photoQuality,
+      videoFps: videoFps,
+      videoStabilization: videoStabilization,
+      fieldGloveMode: fieldGloveMode,
+      useCustomAddress: useCustomAddress,
+      customAddress: customAddress,
+      useCustomMapPin: useCustomMapPin,
+      customMapLatitude: customMapLatitude,
+      customMapLongitude: customMapLongitude,
+      clearCustomMapPin: clearCustomMapPin,
       colorFilter: colorFilter,
-      showCounter: showCounter,
-      photoCounter: photoCounter,
       showAnchorDistance: showAnchorDistance,
       customLogoBase64: customLogoBase64,
       logoSizePercent: logoSizePercent,
       compassHudBackground: compassHudBackground,
+      includeProjectInFilename: includeProjectInFilename,
+      hasSeenOnboarding: hasSeenOnboarding,
+      dailyReminderEnabled: dailyReminderEnabled,
+      language: language,
     );
     await update(updated);
   }
 
-  /// Returns the current photo counter (`1, 2, ...`) and increments
-  /// [photoCounter] by 1 (clamped `1..999999`), persisting immediately.
-  Future<int> consumeNextPhotoNumber() async {
-    final used = _settings.photoCounter.clamp(1, 999999);
-    final next = (used + 1).clamp(1, 999999);
-    await updateSettings(photoCounter: next);
-    await flushSave();
-    return used;
+  /// Mark whether the user has completed or skipped the onboarding guide.
+  Future<void> setHasSeenOnboarding(bool value) =>
+      update(_settings.copyWith(hasSeenOnboarding: value), immediate: true);
+
+  /// Toggle the daily 21:00 reminder setting immediately.
+  Future<void> setDailyReminderEnabled(bool value) async {
+    await update(
+      _settings.copyWith(dailyReminderEnabled: value),
+      immediate: true,
+    );
+    await DailyReminderService.instance
+        .setEnabled(value)
+        .timeout(const Duration(seconds: 2), onTimeout: () {})
+        .catchError((Object _) {});
+  }
+
+  /// Change the active app language, sync resolved locale to native prefs, and
+  /// reschedule the 21:00 reminder in the new language.
+  Future<void> setLanguage(AppLanguage language) async {
+    AppStrings.updateFromLanguage(language);
+    await update(_settings.copyWith(language: language), immediate: true);
+    await AppStrings.syncResolvedLanguageToPrefs();
+    unawaited(
+      DailyReminderService.instance
+          .refreshAndReschedule()
+          .catchError((Object _) {}),
+    );
   }
 
   /// Reset all settings back to factory defaults and persist immediately.
-  Future<void> resetToDefaults() =>
-      update(const SettingsModel(), immediate: true);
+  Future<void> resetToDefaults() async {
+    await update(const SettingsModel(), immediate: true);
+    unawaited(
+      DailyReminderService.instance
+          .setEnabled(const SettingsModel().dailyReminderEnabled)
+          .catchError((Object _) {}),
+    );
+  }
 
   /// Synchronously reset in-memory state and queue for isolated unit/widget tests.
   @visibleForTesting
   void debugResetForTest() {
     _saveDebounceTimer?.cancel();
     _saveDebounceTimer = null;
+    _saveQueueTimeoutTimer?.cancel();
+    _saveQueueTimeoutTimer = null;
+    _saveInFlight = false;
     _pendingSaveSnapshot = null;
     _mutationEpoch++;
     _settings = const SettingsModel();
     _isLoaded = false;
     _saveQueue = Future<void>.value();
+    cancelHardwareVideoCapabilityProbe();
     _probeInFlight = null;
     _cameraVideoCapabilities = const {};
     _activeCameraId = null;
     _hasVideoCapabilityProbe = false;
+    _customPresets = const [];
   }
 }

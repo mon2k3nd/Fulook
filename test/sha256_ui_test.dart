@@ -7,9 +7,9 @@ import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/gallery_screen.dart';
 import 'package:fulook/screens/offline_hub_screen.dart';
 import 'package:fulook/screens/report_modal.dart';
-import 'package:fulook/screens/settings_screen.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/offline_pdf_service.dart';
+import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:image/image.dart' as img;
@@ -48,6 +48,21 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
     }
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('com.fulook.fulook/camera_lens'),
+      (MethodCall call) async {
+        switch (call.method) {
+          case 'getVideoQualityCapabilities':
+          case 'getHardwareFlashCapabilities':
+          case 'getBackCameraFocalSpecs':
+            return <String, dynamic>{};
+          default:
+            return null;
+        }
+      },
+    );
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
@@ -92,6 +107,7 @@ void main() {
       'com.fulook.fulook/env',
       'com.fulook.fulook/environment',
       'com.fulook.fulook/orientation',
+      'com.fulook.fulook/camera_lens',
       'plugins.flutter.io/path_provider',
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -147,15 +163,24 @@ void main() {
           await tester.pump(const Duration(milliseconds: 50));
         }
 
-        // Open batch audit sheet from Gallery header
-        final auditBtn = find.byKey(const ValueKey('gallery_integrity_audit_btn'));
-        expect(auditBtn, findsOneWidget);
-        await tester.tap(auditBtn);
-        await tester.pump(const Duration(milliseconds: 250));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
+        // Open batch audit sheet from Gallery header overflow menu (Pro feature)
+        await ProService.instance.setProStatus(true);
+        addTearDown(() => ProService.instance.setProStatus(false));
+        final moreBtn = find.byKey(const ValueKey('gallery_more_menu_btn'));
+        expect(moreBtn, findsOneWidget);
+        await tester.tap(moreBtn);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.tap(find.text('Kiểm tra toàn vẹn SHA-256'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        for (int i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+          if (find.text('Toàn vẹn: 1').evaluate().isNotEmpty) break;
+        }
 
         expect(find.byKey(const ValueKey('batch_integrity_audit_sheet')), findsOneWidget);
         expect(find.text('Toàn vẹn: 1'), findsOneWidget);
@@ -169,23 +194,43 @@ void main() {
           of: find.byKey(const ValueKey('batch_integrity_audit_sheet')),
           matching: find.byIcon(Icons.close_rounded),
         ));
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
 
-        // Open photo in viewer & expand Thông số drawer
-        await tester.tap(find.byType(GridTile).first);
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.tap(find.text('Thông số'));
-        await tester.pump(const Duration(milliseconds: 250));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        // Open photo in viewer & expand Chi tiết & Thông số ảnh drawer
+        final firstPhotoTile = find.byWidgetPredicate(
+          (w) =>
+              w is Hero &&
+              w.tag is String &&
+              (w.tag as String).startsWith('gallery_photo_'),
         );
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(firstPhotoTile.first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.byKey(const ValueKey('viewer_header_more_btn')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.tap(find.text('Chi tiết & Thông số ảnh'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        for (int i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+          if (find.text('Toàn vẹn • Khớp SHA-256').evaluate().isNotEmpty) {
+            break;
+          }
+        }
 
         expect(find.byKey(const ValueKey('viewer_integrity_card')), findsOneWidget);
         expect(find.text('Toàn vẹn • Khớp SHA-256'), findsOneWidget);
 
         // Copy sha256sum
-        await tester.tap(find.byKey(const ValueKey('viewer_copy_sha256_btn')));
+        final copyShaBtn = find.byKey(const ValueKey('viewer_copy_sha256_btn'));
+        await tester.ensureVisible(copyShaBtn);
+        await tester.pump();
+        await tester.tap(copyShaBtn);
         await tester.pump(const Duration(milliseconds: 150));
         expect(clipboardText, contains('  '));
 
@@ -197,12 +242,20 @@ void main() {
           await metaFile.writeAsString(jsonEncode(map));
           StorageService.instance.clearMemoryCacheForTest();
         });
-        await tester.tap(find.byKey(const ValueKey('viewer_verify_sha256_btn')));
-        await tester.pump(const Duration(milliseconds: 100));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
+        final verifyBtn = find.byKey(const ValueKey('viewer_verify_sha256_btn'));
+        await tester.ensureVisible(verifyBtn);
+        await tester.pump();
+        await tester.tap(verifyBtn);
+        await tester.pump(const Duration(milliseconds: 50));
+        for (int i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+          if (find.text('Cảnh báo: Metadata không khớp').evaluate().isNotEmpty) {
+            break;
+          }
+        }
         expect(find.text('Cảnh báo: Metadata không khớp'), findsWidgets);
 
         // Tamper file bytes on disk -> fileTampered warning
@@ -210,12 +263,19 @@ void main() {
           final bytes = await saved!.readAsBytes();
           await saved.writeAsBytes([...bytes, 0x00, 0xFF]);
         });
-        await tester.tap(find.byKey(const ValueKey('viewer_verify_sha256_btn')));
-        await tester.pump(const Duration(milliseconds: 100));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.ensureVisible(verifyBtn);
+        await tester.pump();
+        await tester.tap(verifyBtn);
+        await tester.pump(const Duration(milliseconds: 50));
+        for (int i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+          if (find.text('Cảnh báo: File đã bị sửa đổi!').evaluate().isNotEmpty) {
+            break;
+          }
+        }
         expect(find.text('Cảnh báo: File đã bị sửa đổi!'), findsWidgets);
       },
     );
@@ -223,6 +283,8 @@ void main() {
 
   group('OfflineHubScreen, ReportModal & SettingsScreen SHA-256 UI', () {
     testWidgets('OfflineHubScreen runs library SHA-256 audit cleanly', (tester) async {
+      await ProService.instance.setProStatus(true);
+      addTearDown(() => ProService.instance.setProStatus(false));
       _setViewport(tester, const Size(320, 568));
       await tester.runAsync(() => createSavedPhoto('hub_1.jpg'));
 
@@ -239,10 +301,13 @@ void main() {
       await tester.scrollUntilVisible(auditBtn, 180.0, scrollable: scrollable);
       await tester.pump();
       await tester.tap(auditBtn);
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 60)),
-      );
+      for (int i = 0; i < 25; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        if (find.text('Toàn vẹn: 1').evaluate().isNotEmpty) break;
+      }
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.text('Toàn vẹn: 1'), findsOneWidget);
@@ -270,33 +335,6 @@ void main() {
       expect(find.byKey(const ValueKey('report_integrity_summary')), findsOneWidget);
       expect(find.text('Niêm phong SHA-256 (1/1)'), findsOneWidget);
       expect(find.byKey(const ValueKey('report_item_sha_0')), findsOneWidget);
-    });
-
-    testWidgets('SettingsScreen toggles Niêm phong SHA-256 trên tem and updates preview', (tester) async {
-      _setViewport(tester, const Size(396, 858));
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildFulookTheme(FulookThemeMode.soft),
-          home: const SettingsScreen(),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 250));
-
-      final scrollable = find.byType(Scrollable).first;
-      final hashRow = find.text('Niêm phong SHA-256 trên tem');
-      await tester.scrollUntilVisible(hashRow, 150.0, scrollable: scrollable);
-      await tester.pump();
-
-      final sw = find.descendant(
-        of: find.ancestor(of: hashRow, matching: find.byType(Row)).first,
-        matching: find.byType(FulookIosSwitch),
-      );
-      await tester.tap(sw);
-      await tester.pump(const Duration(milliseconds: 250));
-
-      expect(SettingsController.instance.settings.showHash, isTrue);
-      expect(find.text('Niêm phong SHA-256: Bật'), findsOneWidget);
-      expect(find.text('SHA-256'), findsOneWidget);
     });
   });
 }

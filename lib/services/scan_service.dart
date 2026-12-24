@@ -3,6 +3,8 @@ import 'dart:ui' show Offset;
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
+import '../l10n/app_strings.dart';
+
 /// Image enhancement modes applied after perspective rectification in
 /// [ScanService.warpAndEnhanceDocument].
 enum ScanEnhanceMode {
@@ -215,7 +217,7 @@ class ScanService {
 
   static const int _detectMaxDim = 280;
   static const int _lumaDetectMaxDim = 160;
-  static const int _warpMaxDim = 2048;
+  static const int _warpMaxDim = 1600;
 
   /// Minimum normalized area `[0..1]` accepted for an automatic document crop.
   static const double minAutoAreaRatio = 0.18;
@@ -314,11 +316,16 @@ class ScanService {
   Future<ScanAutoResult> autoScanDocument({
     required Uint8List imageBytes,
     ScanQuad? hintedQuad,
-    ScanEnhanceMode mode = ScanEnhanceMode.colorEnhanced,
+    ScanEnhanceMode mode = ScanEnhanceMode.original,
     int quarterTurns = 0,
   }) async {
     if (imageBytes.isEmpty) {
-      throw ArgumentError('Dữ liệu ảnh quét không được rỗng.');
+      throw ArgumentError(
+        AppStrings.t(
+          'Dữ liệu ảnh quét không được rỗng.',
+          'Scan image data cannot be empty.',
+        ),
+      );
     }
 
     ScanQuad candidate;
@@ -373,7 +380,12 @@ class ScanService {
     int quarterTurns = 0,
   }) async {
     if (imageBytes.isEmpty) {
-      throw ArgumentError('Dữ liệu ảnh quét không được rỗng.');
+      throw ArgumentError(
+        AppStrings.t(
+          'Dữ liệu ảnh quét không được rỗng.',
+          'Scan image data cannot be empty.',
+        ),
+      );
     }
     final clean = quad.clamped();
     final req = _WarpIsolateRequest(
@@ -1293,7 +1305,7 @@ bool _isApproximatelyFullFrame(ScanQuad q) {
 Uint8List _warpAndEnhanceWorker(_WarpIsolateRequest req) {
   final decoded = img.decodeImage(req.imageBytes);
   if (decoded == null) {
-    throw StateError('Không thể giải mã ảnh đầu vào để căn chỉnh tài liệu.');
+    throw StateError('SCAN_IMAGE_DECODE_FAILED');
   }
   final src = img.bakeOrientation(decoded);
   final srcW = src.width;
@@ -1391,18 +1403,6 @@ img.Image _perspectiveWarpBilinear(
   final maxX = srcW - 1;
   final maxY = srcH - 1;
 
-  // Flatten source RGB bytes once for fast bilinear lookup
-  final srcRgb = Uint8List(srcW * srcH * 3);
-  int sIdx = 0;
-  for (int y = 0; y < srcH; y++) {
-    for (int x = 0; x < srcW; x++) {
-      final p = src.getPixel(x, y);
-      srcRgb[sIdx++] = p.r.toInt();
-      srcRgb[sIdx++] = p.g.toInt();
-      srcRgb[sIdx++] = p.b.toInt();
-    }
-  }
-
   final h0 = hMat[0];
   final h1 = hMat[1];
   final h2 = hMat[2];
@@ -1441,27 +1441,18 @@ img.Image _perspectiveWarpBilinear(
       final w01 = fx1 * fy;
       final w11 = fx * fy;
 
-      final i00 = (y0 * srcW + x0) * 3;
-      final i10 = (y0 * srcW + x1) * 3;
-      final i01 = (y1 * srcW + x0) * 3;
-      final i11 = (y1 * srcW + x1) * 3;
+      final p00 = src.getPixel(x0, y0);
+      final p10 = src.getPixel(x1, y0);
+      final p01 = src.getPixel(x0, y1);
+      final p11 = src.getPixel(x1, y1);
 
-      final r = (srcRgb[i00] * w00 +
-              srcRgb[i10] * w10 +
-              srcRgb[i01] * w01 +
-              srcRgb[i11] * w11)
+      final r = (p00.r * w00 + p10.r * w10 + p01.r * w01 + p11.r * w11)
           .round()
           .clamp(0, 255);
-      final g = (srcRgb[i00 + 1] * w00 +
-              srcRgb[i10 + 1] * w10 +
-              srcRgb[i01 + 1] * w01 +
-              srcRgb[i11 + 1] * w11)
+      final g = (p00.g * w00 + p10.g * w10 + p01.g * w01 + p11.g * w11)
           .round()
           .clamp(0, 255);
-      final b = (srcRgb[i00 + 2] * w00 +
-              srcRgb[i10 + 2] * w10 +
-              srcRgb[i01 + 2] * w01 +
-              srcRgb[i11 + 2] * w11)
+      final b = (p00.b * w00 + p10.b * w10 + p01.b * w01 + p11.b * w11)
           .round()
           .clamp(0, 255);
 
@@ -1476,58 +1467,42 @@ img.Image _perspectiveWarpBilinear(
   return out;
 }
 
-/// Color document enhancement: local paper-white background estimation on a
-/// 1/8-scale morphological bright envelope, illumination division to flatten
-/// shadows, and crisp contrast boost preserving colored stamps & inks.
+/// Color document enhancement ("Rõ nét" / Magic Color):
+/// 1. Coarse page-scale luminance envelope (~48x48px cells) to flatten shadows
+///    without shifting or washing out colored stamps/signatures/inks.
+/// 2. Paper-white snap & strong S-curve contrast boost.
+/// 3. Unsharp-mask luminance sharpening for crisp, readable document text.
 img.Image _applyColorDocumentEnhance(img.Image src) {
   final w = src.width;
   final h = src.height;
-  final gw = math.max(8, (w / 8).ceil());
-  final gh = math.max(8, (h / 8).ceil());
+  final gw = math.min(36, math.max(12, w ~/ 48));
+  final gh = math.min(48, math.max(12, h ~/ 48));
 
-  // Downsampled local max (paper brightness envelope per 8x8 cell)
-  final gridR = Float32List(gw * gh);
-  final gridG = Float32List(gw * gh);
-  final gridB = Float32List(gw * gh);
-
+  final gridL = Float32List(gw * gh);
   for (int gy = 0; gy < gh; gy++) {
     final yStart = (gy * h) ~/ gh;
     final yEnd = math.max(yStart + 1, ((gy + 1) * h) ~/ gh);
     for (int gx = 0; gx < gw; gx++) {
       final xStart = (gx * w) ~/ gw;
       final xEnd = math.max(xStart + 1, ((gx + 1) * w) ~/ gw);
-      int maxR = 0;
-      int maxG = 0;
-      int maxB = 0;
-      int maxL = -1;
+      double maxLum = 40.0;
       for (int y = yStart; y < yEnd; y++) {
         for (int x = xStart; x < xEnd; x++) {
           final p = src.getPixel(x, y);
-          final r = p.r.toInt();
-          final g = p.g.toInt();
-          final b = p.b.toInt();
-          final l = r * 3 + g * 6 + b;
-          if (l > maxL) {
-            maxL = l;
-            maxR = r;
-            maxG = g;
-            maxB = b;
-          }
+          final l = 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+          if (l > maxLum) maxLum = l;
         }
       }
-      final gi = gy * gw + gx;
-      gridR[gi] = math.max(36, maxR).toDouble();
-      gridG[gi] = math.max(36, maxG).toDouble();
-      gridB[gi] = math.max(36, maxB).toDouble();
+      gridL[gy * gw + gx] = maxLum;
     }
   }
 
-  // Smooth the background paper surface (2 box-filter passes over coarse grid)
-  _boxBlurGrid(gridR, gw, gh, radius: 2);
-  _boxBlurGrid(gridG, gw, gh, radius: 2);
-  _boxBlurGrid(gridB, gw, gh, radius: 2);
+  _boxBlurGrid(gridL, gw, gh, radius: 2);
 
-  final out = img.Image(width: w, height: h, numChannels: 3);
+  final n = w * h;
+  final flatR = Uint8List(n);
+  final flatG = Uint8List(n);
+  final flatB = Uint8List(n);
   final scaleX = (gw - 1) / math.max(1, w - 1);
   final scaleY = (gh - 1) / math.max(1, h - 1);
 
@@ -1543,40 +1518,74 @@ img.Image _applyColorDocumentEnhance(img.Image src) {
       final gx1 = math.min(gw - 1, gx0 + 1);
       final fx = gxf - gx0;
 
-      final w00 = (1.0 - fx) * (1.0 - fy);
-      final w10 = fx * (1.0 - fy);
-      final w01 = (1.0 - fx) * fy;
-      final w11 = fx * fy;
-
       final i00 = gy0 * gw + gx0;
       final i10 = gy0 * gw + gx1;
       final i01 = gy1 * gw + gx0;
       final i11 = gy1 * gw + gx1;
 
-      final bgR =
-          gridR[i00] * w00 + gridR[i10] * w10 + gridR[i01] * w01 + gridR[i11] * w11;
-      final bgG =
-          gridG[i00] * w00 + gridG[i10] * w10 + gridG[i01] * w01 + gridG[i11] * w11;
-      final bgB =
-          gridB[i00] * w00 + gridB[i10] * w10 + gridB[i01] * w01 + gridB[i11] * w11;
+      final bgLum = gridL[i00] * (1.0 - fx) * (1.0 - fy) +
+          gridL[i10] * fx * (1.0 - fy) +
+          gridL[i01] * (1.0 - fx) * fy +
+          gridL[i11] * fx * fy;
 
+      final gain = (240.0 / math.max(64.0, bgLum)).clamp(1.0, 1.55);
       final p = src.getPixel(x, y);
-      // Normalize against local paper white, then apply clean S-curve contrast
-      int toneMap(num ch, double bg) {
-        final norm = ((ch / bg) * 255.0).clamp(0.0, 255.0);
-        // Push bright near-paper tones cleanly to white while deepening ink
-        final x01 = norm / 255.0;
-        final contrasted = ((x01 - 0.5) * 1.24 + 0.54).clamp(0.0, 1.0);
+      final rN = (p.r * gain).clamp(0.0, 255.0);
+      final gN = (p.g * gain).clamp(0.0, 255.0);
+      final bN = (p.b * gain).clamp(0.0, 255.0);
+      final lum = 0.299 * rN + 0.587 * gN + 0.114 * bN;
+
+      int toneMap(double ch) {
+        if (lum >= 232.0 && (rN - bN).abs() < 22 && (gN - bN).abs() < 22) {
+          // Gently brighten only near-white paper without blowing out pale ink
+          final t = ((lum - 232.0) / 23.0).clamp(0.0, 1.0);
+          return (ch + (250.0 - ch) * (0.35 + 0.45 * t)).round().clamp(0, 255);
+        }
+        final x01 = ch / 255.0;
+        final contrasted = ((x01 - 0.5) * 1.24 + 0.50).clamp(0.0, 1.0);
         return (contrasted * 255.0).round();
       }
 
-      out.setPixelRgb(
-        x,
-        y,
-        toneMap(p.r, bgR),
-        toneMap(p.g, bgG),
-        toneMap(p.b, bgB),
-      );
+      final idx = y * w + x;
+      flatR[idx] = toneMap(rN);
+      flatG[idx] = toneMap(gN);
+      flatB[idx] = toneMap(bN);
+    }
+  }
+
+  // Thresholded unsharp mask for crisp text edges without amplifying paper grain
+  final out = img.Image(width: w, height: h, numChannels: 3);
+  int sharpenChannel(int c, int avg) {
+    final diff = c - avg;
+    if (diff.abs() <= 3) return c;
+    return (c + (diff * 0.75).round()).clamp(0, 255);
+  }
+
+  for (int y = 0; y < h; y++) {
+    final ym = math.max(0, y - 1);
+    final yp = math.min(h - 1, y + 1);
+    for (int x = 0; x < w; x++) {
+      final xm = math.max(0, x - 1);
+      final xp = math.min(w - 1, x + 1);
+      final idx = y * w + x;
+      final top = ym * w + x;
+      final bot = yp * w + x;
+      final left = y * w + xm;
+      final right = y * w + xp;
+
+      final cr = flatR[idx];
+      final avgR = (flatR[top] + flatR[bot] + flatR[left] + flatR[right]) >> 2;
+      final sr = sharpenChannel(cr, avgR);
+
+      final cg = flatG[idx];
+      final avgG = (flatG[top] + flatG[bot] + flatG[left] + flatG[right]) >> 2;
+      final sg = sharpenChannel(cg, avgG);
+
+      final cb = flatB[idx];
+      final avgB = (flatB[top] + flatB[bot] + flatB[left] + flatB[right]) >> 2;
+      final sb = sharpenChannel(cb, avgB);
+
+      out.setPixelRgb(x, y, sr, sg, sb);
     }
   }
 
@@ -1611,33 +1620,90 @@ void _boxBlurGrid(Float32List grid, int gw, int gh, {int radius = 2}) {
   }
 }
 
-/// Crisp adaptive B&W scan using Bradley-Roth integral-image local mean with
-/// anti-aliased soft thresholding so text stays sharp even under uneven shadow.
+/// Crisp adaptive B&W scan with local illumination normalization + tight
+/// Bradley-Roth local-mean thresholding and anti-aliased edge ramp.
 img.Image _applyAdaptiveBwDocumentEnhance(img.Image src) {
   final w = src.width;
   final h = src.height;
   final n = w * h;
-  final lum = Uint8List(n);
-
-  // Integral image with +1 border for O(1) window sum queries
-  final stride = w + 1;
-  final integral = Int64List((h + 1) * stride);
+  final rawLum = Uint8List(n);
 
   for (int y = 0; y < h; y++) {
-    int rowSum = 0;
+    final rowBase = y * w;
+    for (int x = 0; x < w; x++) {
+      final p = src.getPixel(x, y);
+      rawLum[rowBase + x] =
+          (0.299 * p.r + 0.587 * p.g + 0.114 * p.b).round().clamp(0, 255);
+    }
+  }
+
+  // 1. Estimate local paper background illumination on a ~24x24 grid
+  final gw = math.min(24, math.max(8, w ~/ 48));
+  final gh = math.min(24, math.max(8, h ~/ 48));
+  final gridL = Float32List(gw * gh);
+  for (int gy = 0; gy < gh; gy++) {
+    final yStart = (gy * h) ~/ gh;
+    final yEnd = math.max(yStart + 1, ((gy + 1) * h) ~/ gh);
+    for (int gx = 0; gx < gw; gx++) {
+      final xStart = (gx * w) ~/ gw;
+      final xEnd = math.max(xStart + 1, ((gx + 1) * w) ~/ gw);
+      double maxLum = 48.0;
+      for (int y = yStart; y < yEnd; y++) {
+        final rowBase = y * w;
+        for (int x = xStart; x < xEnd; x++) {
+          final l = rawLum[rowBase + x].toDouble();
+          if (l > maxLum) maxLum = l;
+        }
+      }
+      gridL[gy * gw + gx] = maxLum;
+    }
+  }
+  _boxBlurGrid(gridL, gw, gh, radius: 2);
+
+  // 2. Flatten illumination + build integral image on normalized luminance
+  final norm = Uint8List(n);
+  final stride = w + 1;
+  final integral = Int64List((h + 1) * stride);
+  final scaleX = (gw - 1) / math.max(1, w - 1);
+  final scaleY = (gh - 1) / math.max(1, h - 1);
+
+  for (int y = 0; y < h; y++) {
+    final gyf = y * scaleY;
+    final gy0 = gyf.floor();
+    final gy1 = math.min(gh - 1, gy0 + 1);
+    final fy = gyf - gy0;
     final rowBase = y * w;
     final intCurr = (y + 1) * stride;
     final intPrev = y * stride;
+    int rowSum = 0;
+
     for (int x = 0; x < w; x++) {
-      final p = src.getPixel(x, y);
-      final l = (0.299 * p.r + 0.587 * p.g + 0.114 * p.b).round().clamp(0, 255);
-      lum[rowBase + x] = l;
-      rowSum += l;
+      final gxf = x * scaleX;
+      final gx0 = gxf.floor();
+      final gx1 = math.min(gw - 1, gx0 + 1);
+      final fx = gxf - gx0;
+
+      final i00 = gy0 * gw + gx0;
+      final i10 = gy0 * gw + gx1;
+      final i01 = gy1 * gw + gx0;
+      final i11 = gy1 * gw + gx1;
+      final bgLum = gridL[i00] * (1.0 - fx) * (1.0 - fy) +
+          gridL[i10] * fx * (1.0 - fy) +
+          gridL[i01] * (1.0 - fx) * fy +
+          gridL[i11] * fx * fy;
+
+      final v =
+          ((rawLum[rowBase + x] * 255.0) / math.max(48.0, bgLum))
+              .round()
+              .clamp(0, 255);
+      norm[rowBase + x] = v;
+      rowSum += v;
       integral[intCurr + x + 1] = integral[intPrev + x + 1] + rowSum;
     }
   }
 
-  final radius = math.max(10, (math.min(w, h) / 22).round());
+  // 3. Tight local adaptive threshold with crisp paper/ink bounds
+  final radius = (math.min(w, h) / 48).round().clamp(12, 32);
   final out = img.Image(width: w, height: h, numChannels: 3);
 
   for (int y = 0; y < h; y++) {
@@ -1645,28 +1711,33 @@ img.Image _applyAdaptiveBwDocumentEnhance(img.Image src) {
     final y1 = math.min(h - 1, y + radius);
     final r0 = y0 * stride;
     final r1 = (y1 + 1) * stride;
+    final rowBase = y * w;
 
     for (int x = 0; x < w; x++) {
-      final x0 = math.max(0, x - radius);
-      final x1 = math.min(w - 1, x + radius);
-      final area = (x1 - x0 + 1) * (y1 - y0 + 1);
-      final sum = integral[r1 + x1 + 1] -
-          integral[r0 + x1 + 1] -
-          integral[r1 + x0] +
-          integral[r0 + x0];
-      final localMean = sum / area;
-
-      final v = lum[y * w + x].toDouble();
-      // Adaptive threshold ~ 88% of local mean with black floor for solid fills
-      final thresh = math.max(55.0, localMean * 0.88);
-      final diff = v - thresh;
+      final v = norm[rowBase + x].toDouble();
       final int bw;
-      if (diff <= -8.0) {
-        bw = 0;
-      } else if (diff >= 8.0) {
+      if (v >= 220.0) {
         bw = 255;
+      } else if (v <= 80.0) {
+        bw = 0;
       } else {
-        bw = (((diff + 8.0) / 16.0) * 255.0).round().clamp(0, 255);
+        final x0 = math.max(0, x - radius);
+        final x1 = math.min(w - 1, x + radius);
+        final area = (x1 - x0 + 1) * (y1 - y0 + 1);
+        final sum = integral[r1 + x1 + 1] -
+            integral[r0 + x1 + 1] -
+            integral[r1 + x0] +
+            integral[r0 + x0];
+        final localMean = sum / area;
+        final thresh = (localMean * 0.88).clamp(95.0, 210.0);
+        final diff = v - thresh;
+        if (diff <= -10.0) {
+          bw = 0;
+        } else if (diff >= 10.0) {
+          bw = 255;
+        } else {
+          bw = (((diff + 10.0) / 20.0) * 255.0).round().clamp(0, 255);
+        }
       }
       out.setPixelRgb(x, y, bw, bw, bw);
     }

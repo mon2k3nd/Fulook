@@ -2,20 +2,47 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/camera_screen.dart';
 import 'package:fulook/screens/gallery_screen.dart';
 import 'package:fulook/screens/offline_hub_screen.dart';
 import 'package:fulook/screens/settings_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
+import 'package:fulook/services/ad_service.dart';
+import 'package:fulook/services/daily_reminder_service.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/map_tile_cache_service.dart';
+import 'package:fulook/services/permission_coordinator.dart';
+import 'package:fulook/services/pro_service.dart';
+import 'package:fulook/services/seasonal_icon_service.dart';
 import 'package:fulook/services/storage_service.dart';
+import 'package:fulook/services/watermark_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/fulook_intro_overlay.dart';
+
+/// Route observer that notifies [RouteAware] pages only when another full
+/// [PageRoute] is pushed/popped over them — ignoring transient dialogs and
+/// modal bottom sheets ([PopupRoute]) so [CameraScreen] does not tear down
+/// its live camera session while an in-camera sheet or paywall is open.
+class FulookPageRouteObserver extends RouteObserver<ModalRoute<void>> {
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is! PageRoute<dynamic>) return;
+    super.didPush(route, previousRoute);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is! PageRoute<dynamic>) return;
+    super.didPop(route, previousRoute);
+  }
+}
 
 /// Root route observer so [CameraScreen] pauses hardware/volume listeners
-/// immediately whenever any route covers it.
+/// immediately whenever another full page route covers it.
 final RouteObserver<ModalRoute<void>> fulookRouteObserver =
-    RouteObserver<ModalRoute<void>>();
+    FulookPageRouteObserver();
 
 /// Canonical Hero tags shared across Camera, Gallery, Settings, Stamp Studio & Hub.
 abstract final class FulookHeroTags {
@@ -41,24 +68,20 @@ abstract final class FulookHeroTags {
 abstract final class FulookTransitions {
   static PageRoute<T> slideFadeRoute<T>({
     required Widget page,
-    Offset beginOffset = const Offset(0.08, 0.0),
-    Duration duration = const Duration(milliseconds: 280),
-    Duration reverseDuration = const Duration(milliseconds: 230),
+    Offset beginOffset = const Offset(0.06, 0.0),
+    Duration duration = const Duration(milliseconds: 240),
+    Duration reverseDuration = const Duration(milliseconds: 200),
     double beginScale = 0.985,
   }) {
     return PageRouteBuilder<T>(
       transitionDuration: duration,
       reverseTransitionDuration: reverseDuration,
       pageBuilder: (_, _, _) => page,
-      transitionsBuilder: (_, animation, secondaryAnimation, child) {
+      transitionsBuilder: (_, animation, _, child) {
         final inCurve = CurvedAnimation(
           parent: animation,
-          curve: Curves.easeOutCubic,
+          curve: Curves.easeOutQuart,
           reverseCurve: Curves.easeInCubic,
-        );
-        final outCurve = CurvedAnimation(
-          parent: secondaryAnimation,
-          curve: Curves.easeOutCubic,
         );
         return SlideTransition(
           position: Tween<Offset>(
@@ -69,13 +92,7 @@ abstract final class FulookTransitions {
             opacity: inCurve,
             child: ScaleTransition(
               scale: Tween<double>(begin: beginScale, end: 1.0).animate(inCurve),
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: Offset.zero,
-                  end: const Offset(-0.03, 0.0),
-                ).animate(outCurve),
-                child: child,
-              ),
+              child: child,
             ),
           ),
         );
@@ -85,22 +102,22 @@ abstract final class FulookTransitions {
 
   static PageRoute<T> verticalSheetRoute<T>({
     required Widget page,
-    Duration duration = const Duration(milliseconds: 300),
-    Duration reverseDuration = const Duration(milliseconds: 240),
+    Duration duration = const Duration(milliseconds: 260),
+    Duration reverseDuration = const Duration(milliseconds: 210),
   }) =>
       slideFadeRoute<T>(
         page: page,
-        beginOffset: const Offset(0.0, 0.08),
+        beginOffset: const Offset(0.0, 0.06),
         duration: duration,
         reverseDuration: reverseDuration,
-        beginScale: 0.965,
+        beginScale: 0.975,
       );
 
   static PageRoute<T> fadeScaleRoute<T>({
     required Widget page,
-    Duration duration = const Duration(milliseconds: 260),
-    Duration reverseDuration = const Duration(milliseconds: 220),
-    double beginScale = 0.95,
+    Duration duration = const Duration(milliseconds: 230),
+    Duration reverseDuration = const Duration(milliseconds: 190),
+    double beginScale = 0.96,
   }) {
     return PageRouteBuilder<T>(
       transitionDuration: duration,
@@ -109,7 +126,7 @@ abstract final class FulookTransitions {
       transitionsBuilder: (_, animation, _, child) {
         final curved = CurvedAnimation(
           parent: animation,
-          curve: Curves.easeOutCubic,
+          curve: Curves.easeOutQuart,
           reverseCurve: Curves.easeInCubic,
         );
         return FadeTransition(
@@ -127,24 +144,79 @@ abstract final class FulookTransitions {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Keep app-level orientations flexible for Gallery, Settings, Stamp Studio & Hub
-  // (CameraScreen locks portrait while active and restores on navigation/dispose)
-  await SystemChrome.setPreferredOrientations([
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.landscapeLeft,
-    DeviceOrientation.landscapeRight,
-  ]);
+  // Bound decoded image cache so gallery/thumbnails stay snappy without risking Android LMK kills.
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 120
+    ..maximumSizeBytes = 48 << 20;
 
-  // Load persisted settings before rendering first frame so the active theme applies immediately.
-  await SettingsController.instance.load();
+  await Future.wait<void>([
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge),
+    // Keep app-level orientations flexible for Gallery, Settings, Stamp Studio & Hub
+    // (CameraScreen locks portrait while active and restores on navigation/dispose)
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]),
+    // Load persisted settings before rendering first frame so the active theme applies immediately.
+    SettingsController.instance.load(),
+  ]);
+  // Defer store billing & AdMob SDK init slightly after first frame so Activity & Camera launch cleanly.
+  unawaited(
+    ProService.instance.load().catchError((Object e, StackTrace _) {
+      debugPrint('ProService.load error: $e');
+    }),
+  );
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    Future<void>.delayed(const Duration(milliseconds: 1200), () {
+      unawaited(
+        AdService.instance.initialize().catchError((Object e, StackTrace _) {
+          debugPrint('AdService.initialize error: $e');
+        }),
+      );
+    });
+  });
 
   SystemChrome.setSystemUIOverlayStyle(
     fulookSystemUiOverlay(SettingsController.instance.settings.themeMode),
   );
 
   // Pre-warm saved places and gallery/metadata index in the background.
-  unawaited(LocationService.instance.loadSavedPlaces());
-  unawaited(StorageService.instance.prewarmIndex());
+  unawaited(
+    LocationService.instance.loadSavedPlaces().catchError((Object e, StackTrace _) {
+      debugPrint('LocationService.loadSavedPlaces error: $e');
+    }),
+  );
+  unawaited(
+    StorageService.instance.prewarmIndex().catchError((Object e, StackTrace _) {
+      debugPrint('StorageService.prewarmIndex error: $e');
+    }),
+  );
+  unawaited(
+    PermissionCoordinator.instance.onAppLaunched().catchError((
+      Object e,
+      StackTrace _,
+    ) {
+      debugPrint('PermissionCoordinator.onAppLaunched error: $e');
+      return 1;
+    }),
+  );
+  unawaited(
+    DailyReminderService.instance
+        .initialize()
+        .then((_) => DailyReminderService.instance.refreshAndReschedule())
+        .catchError((Object e, StackTrace _) {
+      debugPrint('DailyReminderService.initialize error: $e');
+    }),
+  );
+  unawaited(
+    SeasonalIconService.instance.initializeAndSync().catchError((
+      Object e,
+      StackTrace _,
+    ) {
+      debugPrint('SeasonalIconService.initializeAndSync error: $e');
+    }),
+  );
 
   runApp(const FulookApp());
 }
@@ -158,7 +230,7 @@ class FulookApp extends StatefulWidget {
   State<FulookApp> createState() => _FulookAppState();
 }
 
-class _FulookAppState extends State<FulookApp> {
+class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
   static final Map<String, WidgetBuilder> _routes = {
     '/camera': (_) => const CameraScreen(),
     '/gallery': (_) => const GalleryScreen(),
@@ -172,53 +244,146 @@ class _FulookAppState extends State<FulookApp> {
 
   late FulookThemeMode _themeMode;
   late ThemeData _themeData;
+  late AppLanguage _language;
 
   @override
   void initState() {
     super.initState();
     _themeMode = SettingsController.instance.settings.themeMode;
+    _language = SettingsController.instance.settings.language;
     _themeData = buildFulookTheme(_themeMode).copyWith(
       pageTransitionsTheme: fulookPageTransitionsTheme,
     );
     SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(_themeMode));
     SettingsController.instance.addListener(_onSettingsChanged);
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     SettingsController.instance.removeListener(_onSettingsChanged);
     super.dispose();
   }
 
+  @override
+  void didHaveMemoryPressure() {
+    WatermarkService.trimMemoryCaches();
+    MapTileCacheService.instance.trimMemoryCache();
+    GalleryScreen.trimMemoryCaches();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(
+        DailyReminderService.instance.refreshAndReschedule().catchError((
+          Object e,
+          StackTrace _,
+        ) {
+          debugPrint('DailyReminderService.refreshAndReschedule error: $e');
+        }),
+      );
+      unawaited(
+        SeasonalIconService.instance.initializeAndSync().catchError((
+          Object e,
+          StackTrace _,
+        ) {
+          debugPrint('SeasonalIconService.initializeAndSync error: $e');
+        }),
+      );
+      unawaited(
+        ProService.instance.verifyEntitlementIfNeeded().catchError((
+          Object e,
+          StackTrace _,
+        ) {
+          debugPrint('ProService.verifyEntitlementIfNeeded error: $e');
+        }),
+      );
+    }
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    if (_language == AppLanguage.system) {
+      final sysLocale = (locales != null && locales.isNotEmpty)
+          ? locales.first
+          : View.of(context).platformDispatcher.locale;
+      AppStrings.updateFromLanguage(_language, sysLocale);
+      unawaited(AppStrings.syncResolvedLanguageToPrefs());
+      if (mounted) setState(() {});
+    }
+  }
+
   void _onSettingsChanged() {
-    final nextMode = SettingsController.instance.settings.themeMode;
-    if (nextMode == _themeMode) return;
-    SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(nextMode));
-      if (mounted) {
-        setState(() {
-          _themeMode = nextMode;
-          _themeData = buildFulookTheme(nextMode).copyWith(
-            pageTransitionsTheme: fulookPageTransitionsTheme,
-          );
-        });
-      } else {
+    final s = SettingsController.instance.settings;
+    final nextMode = s.themeMode;
+    final nextLang = s.language;
+    if (nextMode == _themeMode && nextLang == _language) return;
+    if (nextMode != _themeMode) {
+      SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(nextMode));
+    }
+    if (nextLang != _language) {
+      final sysLocale = mounted
+          ? View.of(context).platformDispatcher.locale
+          : null;
+      AppStrings.updateFromLanguage(nextLang, sysLocale);
+    }
+    if (mounted) {
+      setState(() {
         _themeMode = nextMode;
+        _language = nextLang;
         _themeData = buildFulookTheme(nextMode).copyWith(
           pageTransitionsTheme: fulookPageTransitionsTheme,
         );
-      }
+      });
+    } else {
+      _themeMode = nextMode;
+      _language = nextLang;
+      _themeData = buildFulookTheme(nextMode).copyWith(
+        pageTransitionsTheme: fulookPageTransitionsTheme,
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    AppStrings.updateFromLanguage(
+      _language,
+      View.of(context).platformDispatcher.locale,
+    );
     return MaterialApp(
       title: 'FULOOK',
       debugShowCheckedModeBanner: false,
+      locale: switch (_language) {
+        AppLanguage.vi => const Locale('vi'),
+        AppLanguage.en => const Locale('en'),
+        AppLanguage.zh => const Locale('zh'),
+        AppLanguage.ja => const Locale('ja'),
+        AppLanguage.ko => const Locale('ko'),
+        AppLanguage.fr => const Locale('fr'),
+        AppLanguage.es => const Locale('es'),
+        AppLanguage.system => null,
+      },
+      supportedLocales: const [
+        Locale('en'),
+        Locale('vi'),
+        Locale('zh'),
+        Locale('ja'),
+        Locale('ko'),
+        Locale('fr'),
+        Locale('es'),
+      ],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       themeMode:
           _themeMode == FulookThemeMode.dark ? ThemeMode.dark : ThemeMode.light,
       theme: _themeData,
       darkTheme: _themeData,
-      home: const CameraScreen(),
+      home: FulookIntroOverlay(
+        themeMode: _themeMode,
+        child: const CameraScreen(),
+      ),
       routes: _routes,
       navigatorObservers: _navigatorObservers,
     );

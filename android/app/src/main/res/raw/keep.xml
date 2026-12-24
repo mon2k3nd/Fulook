@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@mipmap/ic_fulook*,@mipmap/ic_launcher*,@drawable/fulook_foreground*,@drawable/ic_stat_fulook,@xml/shortcuts" />

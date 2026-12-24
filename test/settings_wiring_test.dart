@@ -35,7 +35,6 @@ void main() {
       const configured = SettingsModel(
         showWatermark: true,
         showAppName: false,
-        appName: 'FIELD',
         showDateTime: true,
         showCoordinates: true,
         showAltitude: true,
@@ -44,7 +43,6 @@ void main() {
         showAccuracy: true,
         gridType: GridOverlayType.crosshair,
         timerSeconds: 10,
-        touchToCapture: true,
         burstMode: true,
         intervalSeconds: 5,
         showCompassHud: true,
@@ -76,13 +74,14 @@ void main() {
         mirrorFrontCamera: false,
         videoQuality: VideoQualityPreset.uhd4k,
         colorFilter: CameraFilterPreset.document,
-        showCounter: true,
-        photoCounter: 42,
         showAnchorDistance: true,
+        includeProjectInFilename: true,
         logoSizePercent: 140.0,
         compassHudBackground: true,
       );
 
+      // Run one-time defaults/clean migrations before saving configured values.
+      await SettingsModel.load();
       await configured.save();
       final loaded = await SettingsModel.load();
       expect(loaded, equals(configured));
@@ -97,7 +96,6 @@ void main() {
         timerSeconds: 999,
         intervalSeconds: -4,
         watermarkStyle: 99,
-        photoCounter: 0,
         fontScalePercent: double.nan,
         stampBgOpacity: 5.0,
         logoSizePercent: 10.0,
@@ -105,7 +103,6 @@ void main() {
       expect(clamped.timerSeconds, 60);
       expect(clamped.intervalSeconds, 0);
       expect(clamped.watermarkStyle, 4);
-      expect(clamped.photoCounter, 1);
       expect(clamped.fontScalePercent, 100.0);
       expect(clamped.stampBgOpacity, 0.65);
       expect(clamped.logoSizePercent, 40.0);
@@ -114,7 +111,6 @@ void main() {
         'timerSeconds': -10,
         'intervalSeconds': 120,
         'watermarkStyle': -2,
-        'photoCounter': 99999999,
         'fontScalePercent': double.infinity,
         'stampBgOpacity': -0.5,
         'logoSizePercent': 500.0,
@@ -122,27 +118,70 @@ void main() {
       expect(fromMapBad.timerSeconds, 0);
       expect(fromMapBad.intervalSeconds, 60);
       expect(fromMapBad.watermarkStyle, 0);
-      expect(fromMapBad.photoCounter, 999999);
       expect(fromMapBad.fontScalePercent, 100.0);
       expect(fromMapBad.stampBgOpacity, 0.0);
       expect(fromMapBad.logoSizePercent, 300.0);
     });
 
-    test('consumeNextPhotoNumber increments atomically and resetToDefaults restores factory values',
+    test('resetToDefaults restores factory values',
         () async {
       final ctrl = SettingsController.instance;
       await ctrl.updateSettings(
-        touchToCapture: true,
         burstMode: true,
         compassHudBackground: true,
-        photoCounter: 7,
       );
-      final used = await ctrl.consumeNextPhotoNumber();
-      expect(used, 7);
-      expect(ctrl.settings.photoCounter, 8);
+      expect(ctrl.settings.burstMode, isTrue);
 
       await ctrl.resetToDefaults();
       expect(ctrl.settings, equals(const SettingsModel()));
+      expect(ctrl.settings.includeProjectInFilename, isFalse);
+    });
+
+    test('CustomStampPreset save, apply, delete, and persistence', () async {
+      final ctrl = SettingsController.instance;
+      await ctrl.updateSettings(
+        watermarkStyle: 3,
+        watermarkPosition: WatermarkPosition.topRight,
+        fontScalePercent: 130.0,
+        stampBgOpacity: 0.4,
+        showProject: true,
+        projectName: 'CT-09',
+        includeProjectInFilename: true,
+      );
+
+      final saved = await ctrl.saveCustomPreset('Mẫu công trình');
+      expect(saved.name, 'Mẫu công trình');
+      expect(ctrl.customPresets.length, 1);
+      expect(ctrl.customPresets.first.id, saved.id);
+
+      // Modify settings away from preset, then apply preset back
+      await ctrl.updateSettings(
+        watermarkStyle: 0,
+        watermarkPosition: WatermarkPosition.bottomLeft,
+        fontScalePercent: 100.0,
+        showProject: false,
+        projectName: '',
+      );
+      expect(ctrl.settings.watermarkStyle, 0);
+
+      final applied = await ctrl.applyCustomPreset(saved.id);
+      expect(applied, isTrue);
+      expect(ctrl.settings.watermarkStyle, 3);
+      expect(ctrl.settings.watermarkPosition, WatermarkPosition.topRight);
+      expect(ctrl.settings.fontScalePercent, 130.0);
+      expect(ctrl.settings.stampBgOpacity, 0.4);
+      expect(ctrl.settings.showProject, isTrue);
+
+      // Reload from SharedPreferences to verify persistence
+      ctrl.debugResetForTest();
+      await ctrl.load();
+      expect(ctrl.customPresets.length, 1);
+      expect(ctrl.customPresets.first.name, 'Mẫu công trình');
+
+      final deleted = await ctrl.deleteCustomPreset(saved.id);
+      expect(deleted, isTrue);
+      expect(ctrl.customPresets, isEmpty);
+      expect(await ctrl.applyCustomPreset(saved.id), isFalse);
     });
   });
 
@@ -180,6 +219,21 @@ void main() {
       expect(loc.hasCompassHardware, isTrue);
       loc.stopLevelMonitoring();
       loc.startLevelMonitoring();
+    });
+
+    test('SettingsModel.load persists offlineMode: false and fromJson handles malformed JSON',
+        () async {
+      final ctrl = SettingsController.instance;
+      await ctrl.updateSettings(offlineMode: false);
+      await ctrl.flushSave();
+
+      ctrl.debugResetForTest();
+      await ctrl.load();
+      expect(ctrl.settings.offlineMode, isFalse);
+
+      expect(SettingsModel.fromJson('not valid json'), const SettingsModel());
+      expect(SettingsModel.fromJson(''), const SettingsModel());
+      expect(SettingsModel.fromJson('[]'), const SettingsModel());
     });
   });
 }

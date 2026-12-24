@@ -5,6 +5,7 @@ import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/settings_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/fulook_watermark_widget.dart';
@@ -348,6 +349,8 @@ void main() {
     });
 
     testWidgets('StampStudioScreen Tab 2 sensor toggle shows honest status without watermark placeholders', (tester) async {
+      await ProService.instance.setProStatus(true);
+      addTearDown(() => ProService.instance.setProStatus(false));
       _setViewport(tester, const Size(396, 858));
       await tester.pumpWidget(
         MaterialApp(
@@ -378,7 +381,7 @@ void main() {
       expect(find.textContaining('---- hPa'), findsNothing);
     });
 
-    testWidgets('SettingsScreen sensor toggle updates preview strip honestly without placeholders', (tester) async {
+    testWidgets('SettingsScreen opens StampStudio entry without orphaned sensor row', (tester) async {
       _setViewport(tester, const Size(396, 858));
       await tester.pumpWidget(
         MaterialApp(
@@ -388,22 +391,11 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 250));
 
-      final scrollable = find.byType(Scrollable).first;
-      final sensorLabel = find.text('Áp suất / Nhiệt độ');
-      await tester.scrollUntilVisible(sensorLabel, 150.0, scrollable: scrollable);
-      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('settings_cat_stamp')));
+      await tester.pumpAndSettle();
 
-      final sw = find.descendant(
-        of: find.ancestor(of: sensorLabel, matching: find.byType(Row)).first,
-        matching: find.byType(FulookIosSwitch),
-      );
-      await tester.tap(sw);
-      await tester.pump(const Duration(milliseconds: 250));
-
-      expect(SettingsController.instance.settings.showSensorData, isTrue);
-      expect(find.textContaining('Cảm biến:'), findsOneWidget);
-      expect(find.textContaining('--.-°C'), findsNothing);
-      expect(find.textContaining('---- hPa'), findsNothing);
+      expect(find.byKey(const ValueKey('settings_open_stamp_studio_btn')), findsOneWidget);
+      expect(find.text('Áp suất / Nhiệt độ'), findsNothing);
     });
   });
 }
