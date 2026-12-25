@@ -54,6 +54,7 @@ class _VideoSnapshot {
   final SettingsModel settings;
   final double zoom;
   final double? targetAspectRatio;
+  final int quarterTurns;
 
   const _VideoSnapshot({
     required this.position,
@@ -65,6 +66,7 @@ class _VideoSnapshot {
     required this.settings,
     required this.zoom,
     this.targetAspectRatio,
+    this.quarterTurns = 0,
   });
 }
 
@@ -497,6 +499,14 @@ class _CameraScreenState extends State<CameraScreen>
   double get _dialMinZoom {
     if (_isDemoMode) return 0.5;
     if (_isFrontCameraActive) return _minZoomLevel;
+    // On iOS (physical lens switch cannot happen mid-recording), hide the
+    // unswitchable 0.5x stop once video recording starts on the 1x lens.
+    if (_isRecordingVideo &&
+        !_isAndroid &&
+        !_isUltrawideLensActive &&
+        _minZoomLevel >= 0.99) {
+      return 1.0;
+    }
     if (_mainBackMinZoom < 0.99 || _minZoomLevel < 0.99) {
       final rawMin = math.min(_mainBackMinZoom, _minZoomLevel);
       return rawMin.clamp(0.4, 1.0);
@@ -620,10 +630,21 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _lockPortrait() {
     if (!_isMobile) return Future<void>.value();
-    final isUnfoldedWide =
-        mounted && MediaQuery.sizeOf(context).shortestSide >= 600.0;
+    double? shortestLogical;
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isNotEmpty) {
+      final view = views.first;
+      if (view.devicePixelRatio > 0 && !view.physicalSize.isEmpty) {
+        shortestLogical = view.physicalSize.shortestSide / view.devicePixelRatio;
+      }
+    }
+    final isUnfoldedWide = shortestLogical != null && shortestLogical >= 600.0;
     _lastUnfoldedWide = isUnfoldedWide;
-    return isUnfoldedWide ? _unlockOrientations() : _quietly(() => SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]));
+    return isUnfoldedWide
+        ? _unlockOrientations()
+        : _quietly(() => SystemChrome.setPreferredOrientations(
+              const [DeviceOrientation.portraitUp],
+            ));
   }
 
   @override
@@ -743,7 +764,10 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _playShutterAudio() async {
-    if (!_isMobile || !SettingsController.instance.settings.shutterSound) return;
+    // On iOS, AVCapturePhotoOutput natively plays Apple's shutter sound when
+    // enabled (and our patched camera_avfoundation suppresses it when off),
+    // so firing AudioServicesPlaySystemSound(1108) here would double-click.
+    if (!_isAndroid || !SettingsController.instance.settings.shutterSound) return;
     await _quietly(() => _audioCh.invokeMethod<void>('playShutter'));
   }
 
@@ -916,6 +940,9 @@ class _CameraScreenState extends State<CameraScreen>
 
   @override
   void didPopNext() {
+    if (!_isPushingRoute) {
+      unawaited(_lockPortrait());
+    }
     _resumeCameraSensorsForRoute();
   }
 
@@ -940,8 +967,7 @@ class _CameraScreenState extends State<CameraScreen>
       _isCameraInitialized = false;
       NativeCameraService.instance.onNativeZoomChanged = null;
       unawaited(NativeCameraService.instance.unbindAll());
-    } else if (_isAndroid &&
-        !_useNativeAndroidCamera &&
+    } else if (!_useNativeAndroidCamera &&
         _controller != null &&
         !_isRecordingVideo &&
         _isPreviewHealthy) {
@@ -1174,20 +1200,41 @@ class _CameraScreenState extends State<CameraScreen>
         SettingsController.instance.clampVideoQuality(curSettings.videoQuality);
     final videoQualityChanged =
         _activeVideoQuality != null && nextQuality != _activeVideoQuality;
-    final nativeVideoConfigChanged = _useNativeAndroidCamera &&
-        ((_activeVideoFps != null && curSettings.videoFps != _activeVideoFps) ||
-            (_activeVideoStabilization != null &&
-                curSettings.videoStabilization != _activeVideoStabilization));
+    final videoFpsChanged =
+        _activeVideoFps != null && curSettings.videoFps != _activeVideoFps;
+    final videoEisChanged = _activeVideoStabilization != null &&
+        curSettings.videoStabilization != _activeVideoStabilization;
+    if (!_useNativeAndroidCamera &&
+        _cameraMode == CameraMode.video &&
+        videoEisChanged &&
+        !videoQualityChanged &&
+        !videoFpsChanged &&
+        !_isRecordingVideo &&
+        _controller != null &&
+        _isCameraInitialized) {
+      _activeVideoStabilization = curSettings.videoStabilization;
+      unawaited(
+        _quietly(
+          () => _controller!.setVideoStabilizationMode(
+            curSettings.videoStabilization
+                ? VideoStabilizationMode.level2
+                : VideoStabilizationMode.off,
+            allowFallback: true,
+          ),
+        ),
+      );
+    }
+    final videoConfigChanged = _useNativeAndroidCamera
+        ? (videoFpsChanged || videoEisChanged)
+        : videoFpsChanged;
     if (_cameraMode == CameraMode.video &&
-        (videoQualityChanged || nativeVideoConfigChanged) &&
+        (videoQualityChanged || videoConfigChanged) &&
         !_isRecordingVideo &&
         !_isDemoMode &&
         !_isAppPaused &&
         !_isInitializingCamera &&
         _cameras.isNotEmpty) {
-      if (_useNativeAndroidCamera) {
-        _pendingLensSwitchZoom = _currentZoomLevel;
-      }
+      _pendingLensSwitchZoom = _currentZoomLevel;
       unawaited(_setupCameraController(
         _cameras[_selectedCameraIndex],
         softReinit: true,
@@ -1820,15 +1867,22 @@ class _CameraScreenState extends State<CameraScreen>
       if (prev != null && _currentFlashMode == FlashMode.torch) {
         await _quietly(() => prev.setFlashMode(FlashMode.off));
       }
-      bool enableAudio = forceEnableAudio ?? (_cachedMicGranted ?? false);
+      bool enableAudio = isVideoMode
+          ? (!_isVideoAudioMuted &&
+              (forceEnableAudio ?? (_cachedMicGranted ?? false)))
+          : (_isAndroid ? (forceEnableAudio ?? (_cachedMicGranted ?? false)) : false);
       Future<bool>? micCheckFuture;
-      if (forceEnableAudio == null && _cachedMicGranted == null) {
+      if (isVideoMode &&
+          !_isVideoAudioMuted &&
+          forceEnableAudio == null &&
+          _cachedMicGranted == null) {
         micCheckFuture = Permission.microphone.isGranted.catchError((_) => false);
       }
       await prev?.dispose();
       if (micCheckFuture != null) {
-        enableAudio = await micCheckFuture;
-        _cachedMicGranted = enableAudio;
+        final granted = await micCheckFuture;
+        _cachedMicGranted = granted;
+        enableAudio = granted && !_isVideoAudioMuted;
       }
       if (prev != null && _isAndroid) {
         await Future<void>.delayed(
@@ -1935,8 +1989,12 @@ class _CameraScreenState extends State<CameraScreen>
       CameraController? initialized;
       ResolutionPreset? appliedPreset;
       Object? lastErr;
-      final desiredFps = isVideoMode
-          ? SettingsController.instance.settings.videoFps
+      final curVidSettings = SettingsController.instance.settings;
+      _activeVideoFps = curVidSettings.videoFps;
+      _activeVideoStabilization = curVidSettings.videoStabilization;
+      final bool wants60Fps = isVideoMode && curVidSettings.videoFps == 60;
+      final int? explicitBitrate = wants60Fps
+          ? (targetQuality == VideoQualityPreset.uhd4k ? 35000000 : 16000000)
           : null;
       final presets = isVideoMode
           ? ((_isUltrawideLensActive && !Platform.isIOS)
@@ -1944,15 +2002,14 @@ class _CameraScreenState extends State<CameraScreen>
               : _resolutionFallbacks(targetQuality))
           : _photoResolutionFallbacks();
       for (final preset in presets) {
-        final fpsAttempts = (isVideoMode && desiredFps == 60)
-            ? const <int?>[60, null]
-            : <int?>[desiredFps];
+        final fpsAttempts = wants60Fps ? const <int?>[60, null] : const <int?>[null];
         for (final fpsArg in fpsAttempts) {
           final candidate = CameraController(
             desc,
             preset,
             enableAudio: enableAudio,
             fps: fpsArg,
+            videoBitrate: fpsArg == 60 ? explicitBitrate : null,
           );
           try {
             await candidate.initialize().timeout(const Duration(seconds: 4));
@@ -2051,6 +2108,13 @@ class _CameraScreenState extends State<CameraScreen>
         initialized.getMaxZoomLevel().then((v) {
           maxZ = v;
         }).catchError((_) {}),
+        if (!_isAndroid)
+          _quietly(() async {
+            await initialized!.lockCaptureOrientation(
+              DeviceOrientation.portraitUp,
+            );
+            _lastLockedCaptureOrientation = DeviceOrientation.portraitUp;
+          }),
         if (isVideoMode)
           _quietly(
             () => initialized!.setVideoStabilizationMode(
@@ -2060,6 +2124,8 @@ class _CameraScreenState extends State<CameraScreen>
               allowFallback: true,
             ),
           ),
+        if (isVideoMode && enableAudio && !_isAndroid)
+          _quietly(() => initialized!.prepareForVideoRecording()),
       ]);
 
       _minExposureOffset = minExp.isFinite ? minExp : 0.0;
@@ -2069,8 +2135,13 @@ class _CameraScreenState extends State<CameraScreen>
       _evValue = 0.0;
 
       _minZoomLevel = minZ.isFinite && minZ > 0 ? minZ : 1.0;
-      _maxZoomLevel =
+      final double rawMaxZoom =
           (maxZ.isFinite && maxZ > _minZoomLevel) ? maxZ : _minZoomLevel;
+      // iOS maxAvailableVideoZoomFactor can report 135x-189x raw digital zoom;
+      // cap to practical field range so pinch sensitivity & zoom pills stay crisp.
+      _maxZoomLevel = !_isAndroid
+          ? math.min(rawMaxZoom, _isFrontCameraActive ? 4.0 : 10.0)
+          : rawMaxZoom;
       if (_selectedCameraIndex == _mainBackCameraIndex) {
         _mainBackMinZoom = _minZoomLevel;
         _mainBackMaxZoom = _maxZoomLevel;
@@ -2187,11 +2258,11 @@ class _CameraScreenState extends State<CameraScreen>
         final needsVideoQualityReinit = _cameraMode == CameraMode.video &&
             _activeVideoQuality != null &&
             desiredQuality != _activeVideoQuality;
-        final needsNativeVideoConfigReinit = _useNativeAndroidCamera &&
-            _cameraMode == CameraMode.video &&
+        final needsNativeVideoConfigReinit = _cameraMode == CameraMode.video &&
             ((_activeVideoFps != null &&
                     latestSettings.videoFps != _activeVideoFps) ||
-                (_activeVideoStabilization != null &&
+                (_useNativeAndroidCamera &&
+                    _activeVideoStabilization != null &&
                     latestSettings.videoStabilization !=
                         _activeVideoStabilization));
         _pendingAudioEnableAfterInit = false;
@@ -2480,7 +2551,10 @@ class _CameraScreenState extends State<CameraScreen>
       _currentPosition ??= loc.currentPosition;
       _currentAddress ??= loc.currentAddress;
     }
-    LocationService.instance.checkAndRequestPermission();
+    unawaited(LocationService.instance.startPositionStreamIfPermitted());
+    if (_isMobile) {
+      unawaited(_consumeLaunchShortcutMode());
+    }
     unawaited(_verifyAndEnforceDeviceSecurity());
 
     final deferred = _pausedDeferredController;
@@ -2610,12 +2684,23 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _applyCaptureOrientationLock() async {
-    // Keep CameraController capture orientation unlocked so CameraPreview
-    // never jumps/rotates 90° when shooting landscape; Android's hardware
-    // OrientationEventListener writes the correct EXIF orientation automatically.
     if (!mounted || _controller == null || !_isCameraInitialized) {
       return;
     }
+    // On iOS, keep capture orientation strictly locked to portraitUp so
+    // camera_avfoundation's texture never flips 90° sideways or stretches 3x
+    // when tilting the iPhone; WatermarkService rotates saved output cleanly.
+    if (!_isAndroid) {
+      if (_lastLockedCaptureOrientation != DeviceOrientation.portraitUp) {
+        _lastLockedCaptureOrientation = DeviceOrientation.portraitUp;
+        await _quietly(
+          () => _controller!.lockCaptureOrientation(DeviceOrientation.portraitUp),
+        );
+      }
+      return;
+    }
+    // On Android Flutter fallback, keep capture orientation unlocked so
+    // OrientationEventListener writes EXIF orientation automatically.
     if (_lastLockedCaptureOrientation != null) {
       _lastLockedCaptureOrientation = null;
       await _quietly(() => _controller!.unlockCaptureOrientation());
@@ -2624,6 +2709,15 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _restorePreviewOrientationAfterCapture() async {
     if (!mounted || _controller == null || !_isCameraInitialized) {
+      return;
+    }
+    if (!_isAndroid) {
+      if (_lastLockedCaptureOrientation != DeviceOrientation.portraitUp) {
+        _lastLockedCaptureOrientation = DeviceOrientation.portraitUp;
+        await _quietly(
+          () => _controller!.lockCaptureOrientation(DeviceOrientation.portraitUp),
+        );
+      }
       return;
     }
     if (_lastLockedCaptureOrientation != null &&
@@ -3419,9 +3513,14 @@ class _CameraScreenState extends State<CameraScreen>
       );
       final rw = math.max(1.0, dim.width * scale);
       final rh = math.max(1.0, dim.height * scale);
+      final rawPtX =
+          ((local.dx + (rw - vfSize.width) / 2.0) / rw).clamp(0.0, 1.0);
+      final rawPtY =
+          ((local.dy + (rh - vfSize.height) / 2.0) / rh).clamp(0.0, 1.0);
+      // iOS front camera preview is mirrored horizontally; flip X so tap-to-focus lands accurately.
       final pt = Offset(
-        ((local.dx + (rw - vfSize.width) / 2.0) / rw).clamp(0.0, 1.0),
-        ((local.dy + (rh - vfSize.height) / 2.0) / rh).clamp(0.0, 1.0),
+        (!_isAndroid && _isFrontCameraActive) ? (1.0 - rawPtX) : rawPtX,
+        rawPtY,
       );
 
       bool activeController() =>
@@ -4401,7 +4500,9 @@ class _CameraScreenState extends State<CameraScreen>
         if (!hasAudio) {
           final mic = await Permission.microphone.request();
           hasAudio = mic.isGranted;
+          _cachedMicGranted = hasAudio;
         }
+        final wantsAudio = hasAudio && !_isVideoAudioMuted;
         if (_cameraMode == CameraMode.video &&
             !_isRecordingVideo &&
             !_isAppPaused &&
@@ -4411,7 +4512,7 @@ class _CameraScreenState extends State<CameraScreen>
           );
           final targetPreset = desiredQuality.resolutionPreset;
           final needsAudioReinit =
-              hasAudio && _controller != null && !_controller!.enableAudio;
+              wantsAudio && _controller != null && !_controller!.enableAudio;
           final needsVideoQualityReinit = _controller != null &&
               desiredQuality == VideoQualityPreset.hd720 &&
               _activeAppliedPreset != ResolutionPreset.high &&
@@ -6087,6 +6188,7 @@ class _CameraScreenState extends State<CameraScreen>
         settings: vidSettings,
         zoom: _currentZoomLevel,
         targetAspectRatio: computeVideoAspect(_videoLockedQuarterTurns ?? 0),
+        quarterTurns: _videoLockedQuarterTurns ?? 0,
       );
       _recordingStartedAt = DateTime.now();
       if (_videoStart != null) {
@@ -6337,7 +6439,11 @@ class _CameraScreenState extends State<CameraScreen>
       timestamp: snap?.timestamp ?? DateTime.now(),
       zoomLevel: snap?.zoom ?? _currentZoomLevel,
       targetAspectRatio: snap?.targetAspectRatio,
+      quarterTurns: snap?.quarterTurns ?? 0,
     ));
+    if (Platform.isIOS) {
+      unawaited(_quietly(() => _audioCh.invokeMethod<void>('resetAudioSession')));
+    }
   }
 
   Future<void> _processAndSaveVideoInBackground({
@@ -6351,6 +6457,7 @@ class _CameraScreenState extends State<CameraScreen>
     required DateTime timestamp,
     required double zoomLevel,
     double? targetAspectRatio,
+    int quarterTurns = 0,
   }) async {
     if (mounted) {
       setState(() => _activeVideoProcessingCount += 1);
@@ -6372,8 +6479,12 @@ class _CameraScreenState extends State<CameraScreen>
           settings.showCompassHud &&
           compassHeading != null &&
           compassHeading.isFinite;
-      final bool attemptedBurn =
-          (settings.showWatermark || wantsCompassBurn || needsAspectCrop) &&
+      final iosRotateTurns =
+          Platform.isIOS ? (((quarterTurns % 4) + 4) % 4) : 0;
+      final bool attemptedBurn = (settings.showWatermark ||
+              wantsCompassBurn ||
+              needsAspectCrop ||
+              iosRotateTurns != 0) &&
           _isMobile;
       if (attemptedBurn) {
         candidateBurnedPath =
@@ -6392,6 +6503,7 @@ class _CameraScreenState extends State<CameraScreen>
               ? _computePreviewShortHash(settings, position, timestamp)
               : null,
           targetAspectRatio: targetAspectRatio,
+          captureQuarterTurns: iosRotateTurns,
           referenceWidth: 720,
         );
         if (didBurn) {

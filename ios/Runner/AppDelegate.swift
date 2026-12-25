@@ -49,6 +49,14 @@ import UserNotifications
   private var savedScreenBrightness: CGFloat?
   private let geocoder = CLGeocoder()
   private let integrityLocationManager = CLLocationManager()
+  private lazy var srgbCiContext: CIContext = {
+    let srgb = CGColorSpaceCreateDeviceRGB()
+    return CIContext(options: [
+      .workingColorSpace: srgb,
+      .outputColorSpace: srgb,
+      .useSoftwareRenderer: false,
+    ])
+  }()
   private var compassStreamHandler: FulookCompassStreamHandler?
   private var levelStreamHandler: FulookLevelStreamHandler?
   private var envStreamHandler: FulookEnvStreamHandler?
@@ -335,7 +343,8 @@ import UserNotifications
     let targetAspectRatio: CGFloat? = (targetAspectRatioRaw != nil && targetAspectRatioRaw!.isFinite && targetAspectRatioRaw! >= 0.2 && targetAspectRatioRaw! <= 5.0)
       ? CGFloat(targetAspectRatioRaw!)
       : nil
-    if watermarkPngPath.isEmpty && tertiaryPngPath.isEmpty && targetAspectRatio == nil {
+    let quarterTurns = (((args["quarterTurns"] as? NSNumber)?.intValue ?? 0) % 4 + 4) % 4
+    if watermarkPngPath.isEmpty && tertiaryPngPath.isEmpty && targetAspectRatio == nil && quarterTurns == 0 {
       result(false)
       return
     }
@@ -405,8 +414,29 @@ import UserNotifications
       }
 
       let naturalSize = videoTrack.naturalSize
-      let transformedRect = CGRect(origin: .zero, size: naturalSize).applying(videoTrack.preferredTransform)
-      let rawRenderSize = CGSize(width: abs(transformedRect.width), height: abs(transformedRect.height))
+      let baseRect = CGRect(origin: .zero, size: naturalSize).applying(videoTrack.preferredTransform)
+      let baseIsPortrait = abs(baseRect.width) < abs(baseRect.height)
+      let effectiveQuarterTurns: Int =
+        ((quarterTurns == 1 || quarterTurns == 3) && !baseIsPortrait) ? 0 : quarterTurns
+      let extraTransform: CGAffineTransform
+      switch effectiveQuarterTurns {
+      case 1:
+        // landscapeLeft (phone top left): rotate portrait frame 90° CCW in y-down space.
+        extraTransform = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+      case 2:
+        // portraitDown: rotate 180°.
+        extraTransform = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
+      case 3:
+        // landscapeRight (phone top right): rotate portrait frame 90° CW in y-down space.
+        extraTransform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+      default:
+        extraTransform = .identity
+      }
+      let combinedTransform = videoTrack.preferredTransform.concatenating(extraTransform)
+      let transformedRect = CGRect(origin: .zero, size: naturalSize).applying(combinedTransform)
+      let rawW = CGFloat(max(16, Int(abs(transformedRect.width).rounded()) & ~1))
+      let rawH = CGFloat(max(16, Int(abs(transformedRect.height).rounded()) & ~1))
+      let rawRenderSize = CGSize(width: rawW, height: rawH)
       guard rawRenderSize.width > 0, rawRenderSize.height > 0 else {
         DispatchQueue.main.async { result(false) }
         return
@@ -432,12 +462,12 @@ import UserNotifications
       instruction.timeRange = timeRange
       let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideoTrack)
       let fixTransform = CGAffineTransform(
-        a: videoTrack.preferredTransform.a,
-        b: videoTrack.preferredTransform.b,
-        c: videoTrack.preferredTransform.c,
-        d: videoTrack.preferredTransform.d,
-        tx: videoTrack.preferredTransform.tx - transformedRect.origin.x - cropShiftX,
-        ty: videoTrack.preferredTransform.ty - transformedRect.origin.y - cropShiftY
+        a: combinedTransform.a,
+        b: combinedTransform.b,
+        c: combinedTransform.c,
+        d: combinedTransform.d,
+        tx: combinedTransform.tx - transformedRect.origin.x - cropShiftX,
+        ty: combinedTransform.ty - transformedRect.origin.y - cropShiftY
       )
       layerInstruction.setTransform(fixTransform, at: .zero)
       instruction.layerInstructions = [layerInstruction]
@@ -1017,6 +1047,13 @@ import UserNotifications
           AudioServicesPlaySystemSound(1104)
         }
         result(nil)
+      case "resetAudioSession":
+        DispatchQueue.global(qos: .userInitiated).async {
+          let session = AVAudioSession.sharedInstance()
+          try? session.setCategory(.ambient, options: [.mixWithOthers])
+          try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+          DispatchQueue.main.async { result(nil) }
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -1375,8 +1412,7 @@ import UserNotifications
               forKey: "inputBiasVector"
             )
             if let ciOut = filter.outputImage {
-              let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
-              if let filteredCg = ciCtx.createCGImage(ciOut, from: ciInput.extent) {
+              if let filteredCg = self.srgbCiContext.createCGImage(ciOut, from: ciInput.extent) {
                 baseCg = filteredCg
               }
             }
@@ -1839,18 +1875,18 @@ import UserNotifications
       case "checkDeviceTimeAndGpsIntegrity":
         DispatchQueue.global(qos: .utility).async { [weak self] in
           let locEnabled = CLLocationManager.locationServicesEnabled()
-          let latest = self?.integrityLocationManager.location
-          let isMock = latest?.sourceInformation?.isSimulatedBySoftware ?? false
-          let fixMs: Int64 = latest.map { Int64($0.timestamp.timeIntervalSince1970 * 1000.0) } ?? 0
-          // Avoid reporting the age of a stale cached fix as clock drift;
-          // only report signed drift when fix timestamp is ahead of wall clock
-          // (clock rolled backward) or within a fresh active fix window.
-          let signedAgeSec: Int? = latest.map { Int(Date().timeIntervalSince($0.timestamp)) }
-          let driftSec: Int? = signedAgeSec.flatMap { age in
-            if age < -60 || (age >= 0 && age <= 30) { return age }
-            return nil
-          }
           DispatchQueue.main.async {
+            let latest = self?.integrityLocationManager.location
+            let isMock = latest?.sourceInformation?.isSimulatedBySoftware ?? false
+            let fixMs: Int64 = latest.map { Int64($0.timestamp.timeIntervalSince1970 * 1000.0) } ?? 0
+            // Avoid reporting the age of a stale cached fix as clock drift;
+            // only report signed drift when fix timestamp is ahead of wall clock
+            // (clock rolled backward) or within a fresh active fix window.
+            let signedAgeSec: Int? = latest.map { Int(Date().timeIntervalSince($0.timestamp)) }
+            let driftSec: Int? = signedAgeSec.flatMap { age in
+              if age < -60 || (age >= 0 && age <= 30) { return age }
+              return nil
+            }
             result([
               "isAutoTimeEnabled": true,
               "isAutoTimeZoneEnabled": true,
@@ -1953,6 +1989,7 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
   private var sink: FlutterEventSink?
   private var lastEmitTime: TimeInterval = 0
   private var orientationObserver: NSObjectProtocol?
+  private var didBeginOrientationNotifications = false
 
   override init() {
     super.init()
@@ -1962,6 +1999,8 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
 
   private func syncHeadingOrientation() {
     switch UIDevice.current.orientation {
+    case .portrait:
+      manager.headingOrientation = .portrait
     case .landscapeLeft:
       manager.headingOrientation = .landscapeLeft
     case .landscapeRight:
@@ -1969,7 +2008,9 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
     case .portraitUpsideDown:
       manager.headingOrientation = .portraitUpsideDown
     default:
-      manager.headingOrientation = .portrait
+      // Preserve last valid orientation when held flat (.faceUp / .faceDown)
+      // or .unknown so compass heading stays stable during document scanning.
+      break
     }
   }
 
@@ -1978,6 +2019,10 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
     guard CLLocationManager.headingAvailable() else {
       events(["hasHardware": false, "accuracy": -1])
       return nil
+    }
+    if !didBeginOrientationNotifications {
+      UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+      didBeginOrientationNotifications = true
     }
     syncHeadingOrientation()
     orientationObserver = NotificationCenter.default.addObserver(
@@ -1996,6 +2041,10 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
     if let obs = orientationObserver {
       NotificationCenter.default.removeObserver(obs)
       orientationObserver = nil
+    }
+    if didBeginOrientationNotifications {
+      UIDevice.current.endGeneratingDeviceOrientationNotifications()
+      didBeginOrientationNotifications = false
     }
     sink = nil
     return nil
@@ -2033,6 +2082,7 @@ private final class FulookLevelStreamHandler: NSObject, FlutterStreamHandler {
   private let motionManager = CMMotionManager()
   private var sink: FlutterEventSink?
   private var lastEmitTime: TimeInterval = 0
+  private var lastStableRoll: Double = 0.0
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
     sink = events
@@ -2050,12 +2100,21 @@ private final class FulookLevelStreamHandler: NSObject, FlutterStreamHandler {
       let ay = -gravity.y
       let az = -gravity.z
       let xyNorm = sqrt(ax * ax + ay * ay)
-      let rollRad = atan2(ax, ay)
-      var rollDeg = rollRad * 180.0 / .pi
-      let nearestCardinal = (rollDeg / 90.0).rounded() * 90.0
-      rollDeg -= nearestCardinal
-      if rollDeg > 180.0 { rollDeg -= 360.0 }
-      if rollDeg < -180.0 { rollDeg += 360.0 }
+      let rollDeg: Double
+      if xyNorm >= 0.25 {
+        let rollRad = atan2(ax, ay)
+        var r = rollRad * 180.0 / .pi
+        let nearestCardinal = (r / 90.0).rounded() * 90.0
+        r -= nearestCardinal
+        if r > 180.0 { r -= 360.0 }
+        if r < -180.0 { r += 360.0 }
+        self.lastStableRoll = r
+        rollDeg = r
+      } else {
+        // Hold last stable roll when phone is nearly flat (gimbal lock zone)
+        // so spirit level does not spin or fire stray haptics during flat scans.
+        rollDeg = self.lastStableRoll
+      }
       let pitchDeg = min(max(atan2(-az, xyNorm) * 180.0 / .pi, -90.0), 90.0)
       if rollDeg.isFinite && pitchDeg.isFinite {
         sink(["roll": rollDeg, "pitch": pitchDeg])

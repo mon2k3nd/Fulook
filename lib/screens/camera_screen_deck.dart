@@ -617,6 +617,21 @@ extension _CameraScreenDeck on _CameraScreenState {
                 _showMicroToast(
                   _isVideoAudioMuted ? AppStrings.t('Đã tắt thu âm', 'Audio muted') : AppStrings.t('Thu âm Video: Bật', 'Video audio: On'),
                 );
+                if (!_useNativeAndroidCamera &&
+                    _cameraMode == CameraMode.video &&
+                    !_isRecordingVideo &&
+                    !_isInitializingCamera &&
+                    _cameras.isNotEmpty) {
+                  _pendingLensSwitchZoom = _currentZoomLevel;
+                  unawaited(
+                    _setupCameraController(
+                      _cameras[_selectedCameraIndex],
+                      forceEnableAudio:
+                          !_isVideoAudioMuted && (_cachedMicGranted ?? false),
+                      softReinit: true,
+                    ),
+                  );
+                }
               },
             ),
           ],

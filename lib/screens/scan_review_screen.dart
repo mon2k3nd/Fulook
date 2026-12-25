@@ -994,7 +994,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     final canCrop = page.rawBytes != null;
 
     return PopScope(
-      canPop: false,
+      canPop: !kIsWeb && Platform.isIOS && !_hasUnsavedEdits && !_isExporting,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && !_isExporting && mounted) {
           unawaited(_handleBackOrCancel());

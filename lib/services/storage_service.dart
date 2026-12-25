@@ -2261,12 +2261,27 @@ class StorageService {
   static const MethodChannel _dcimSyncCh =
       MethodChannel('com.fulook.fulook/camera_lens');
 
+  /// Serializes iOS Apple Photos writes so concurrent burst saves never race
+  /// inside `PHAssetCollectionChangeRequest` and spawn duplicate "Fulook" albums.
+  Future<void> _iosGallerySyncQueue = Future<void>.value();
+
   void _syncMediaToGallery(
     String filePath, {
     required bool isVideo,
     MediaMetadata? portableMetadata,
     String? targetAlbumName,
   }) {
+    if (!kIsWeb && Platform.isIOS) {
+      _iosGallerySyncQueue = _iosGallerySyncQueue.then(
+        (_) => _syncMediaToGalleryAsync(
+          filePath,
+          isVideo: isVideo,
+          portableMetadata: portableMetadata,
+          targetAlbumName: targetAlbumName,
+        ),
+      ).catchError((_) {});
+      return;
+    }
     unawaited(
       _syncMediaToGalleryAsync(
         filePath,
@@ -2329,6 +2344,24 @@ class StorageService {
             ? Gal.putVideo(syncPath, album: targetAlbum)
             : Gal.putImage(syncPath, album: targetAlbum));
       } catch (e) {
+        // Under iOS Limited Photos or Add-Only Photos permission, creating or
+        // adding to a named PHAssetCollection ("Fulook") throws PHPhotosError.
+        // Fall back to the default Recents library (album: null) so the user's
+        // photo/video still appears in Apple Photos reliably.
+        if (!kIsWeb && Platform.isIOS && targetAlbum != null) {
+          try {
+            await (isVideo
+                ? Gal.putVideo(syncPath, album: null)
+                : Gal.putImage(syncPath, album: null));
+            return;
+          } catch (fallbackErr) {
+            final op = isVideo ? 'Gal.putVideo' : 'Gal.putImage';
+            debugPrint(
+              'StorageService: $op iOS default-library fallback warning: $fallbackErr',
+            );
+            return;
+          }
+        }
         final op = isVideo ? 'Gal.putVideo' : 'Gal.putImage';
         debugPrint(
           'StorageService: $op warning (offline save persisted): $e',

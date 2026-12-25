@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -73,6 +76,9 @@ abstract final class FulookTransitions {
     Duration reverseDuration = const Duration(milliseconds: 200),
     double beginScale = 0.985,
   }) {
+    if (!kIsWeb && Platform.isIOS) {
+      return CupertinoPageRoute<T>(builder: (_) => page);
+    }
     return PageRouteBuilder<T>(
       transitionDuration: duration,
       reverseTransitionDuration: reverseDuration,
@@ -119,6 +125,9 @@ abstract final class FulookTransitions {
     Duration reverseDuration = const Duration(milliseconds: 190),
     double beginScale = 0.96,
   }) {
+    if (!kIsWeb && Platform.isIOS) {
+      return CupertinoPageRoute<T>(builder: (_) => page);
+    }
     return PageRouteBuilder<T>(
       transitionDuration: duration,
       reverseTransitionDuration: reverseDuration,
@@ -149,15 +158,28 @@ void main() async {
     ..maximumSize = 120
     ..maximumSizeBytes = 48 << 20;
 
+  final launchViews = WidgetsBinding.instance.platformDispatcher.views;
+  final isWideLaunchViewport = launchViews.isNotEmpty &&
+      launchViews.first.devicePixelRatio > 0 &&
+      !launchViews.first.physicalSize.isEmpty &&
+      (launchViews.first.physicalSize.shortestSide /
+              launchViews.first.devicePixelRatio) >=
+          600.0;
+
   await Future.wait<void>([
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge),
-    // Keep app-level orientations flexible for Gallery, Settings, Stamp Studio & Hub
-    // (CameraScreen locks portrait while active and restores on navigation/dispose)
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]),
+    // Start portrait-locked on phones (CameraScreen is root) so launching while
+    // tilted sideways on iOS never flashes a landscape camera frame; secondary
+    // screens (Gallery, Settings, Stamp Studio, Hub) unlock landscape on push.
+    SystemChrome.setPreferredOrientations(
+      (!kIsWeb && Platform.isIOS && !isWideLaunchViewport)
+          ? const [DeviceOrientation.portraitUp]
+          : const [
+              DeviceOrientation.portraitUp,
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ],
+    ),
     // Load persisted settings before rendering first frame so the active theme applies immediately.
     SettingsController.instance.load(),
   ]);

@@ -6,6 +6,7 @@ on:
     paths:
       - 'ios/**'
       - 'lib/**'
+      - 'packages/**'
       - 'pubspec.yaml'
       - '.github/workflows/ios-build.yml'
   workflow_dispatch:
@@ -48,7 +49,7 @@ jobs:
           flutter analyze --no-pub
           flutter test --no-pub -j 4
 
-      - name: Build unsigned iOS Release (Xcode & Swift verification)
+      - name: Build unsigned iOS Release IPA (Xcode & Swift verification)
         if: ${{ (inputs.build_mode || 'verify_no_codesign') == 'verify_no_codesign' }}
         run: |
           flutter build ios --release --no-codesign --no-pub
@@ -56,15 +57,18 @@ jobs:
           test -f build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
           test -f build/ios/iphoneos/Runner.app/en.lproj/InfoPlist.strings
           test -f build/ios/iphoneos/Runner.app/vi.lproj/InfoPlist.strings
-          cd build/ios/iphoneos
-          zip -qry ../../../Fulook-iOS-unsigned-Runner.app.zip Runner.app
+          rm -rf Payload Fulook-iOS-unsigned.ipa
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          zip -qry Fulook-iOS-unsigned.ipa Payload
+          rm -rf Payload
 
-      - name: Upload unsigned Runner.app archive
+      - name: Upload unsigned iOS IPA archive
         if: ${{ (inputs.build_mode || 'verify_no_codesign') == 'verify_no_codesign' }}
         uses: actions/upload-artifact@v4
         with:
-          name: fulook-ios-unsigned-app
-          path: Fulook-iOS-unsigned-Runner.app.zip
+          name: fulook-ios-unsigned-ipa
+          path: Fulook-iOS-unsigned.ipa
           retention-days: 14
 
       - name: Install Apple signing certificate & provisioning profile

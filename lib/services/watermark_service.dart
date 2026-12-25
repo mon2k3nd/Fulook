@@ -894,7 +894,7 @@ class WatermarkService {
             exifOri == 4 ||
             exifOri == 7 ||
             exifOri == 8 ||
-            (mirrorPhoto && exifOri == 6))) {
+            (Platform.isAndroid && mirrorPhoto && exifOri == 6))) {
       appliedExtraTurns = 0;
     }
 
@@ -3649,6 +3649,7 @@ class WatermarkService {
     EnvironmentData? env,
     String? shortHash,
     double? targetAspectRatio,
+    int captureQuarterTurns = 0,
     int referenceWidth = 720,
   }) async {
     final wantsWatermark = settings.showWatermark;
@@ -3659,7 +3660,11 @@ class WatermarkService {
         targetAspectRatio.isFinite &&
         targetAspectRatio >= 0.2 &&
         targetAspectRatio <= 5.0;
-    if ((!wantsWatermark && !wantsCompass && !wantsCrop) ||
+    final normQuarterTurns = ((captureQuarterTurns % 4) + 4) % 4;
+    if ((!wantsWatermark &&
+            !wantsCompass &&
+            !wantsCrop &&
+            normQuarterTurns == 0) ||
         !(Platform.isAndroid || Platform.isIOS)) {
       return false;
     }
@@ -3718,7 +3723,10 @@ class WatermarkService {
         compassPadPx = renderedCompass?.padPx ?? 0.0;
       }
 
-      if (overlayPng == null && compassPng == null && !wantsCrop) {
+      if (overlayPng == null &&
+          compassPng == null &&
+          !wantsCrop &&
+          normQuarterTurns == 0) {
         return false;
       }
 
@@ -3742,6 +3750,7 @@ class WatermarkService {
                 FulookWatermarkFormatter.resolveCompassPosition(settings).name,
           if (compassPng != null) 'tertiaryOverlayPadPx': compassPadPx,
           if (wantsCrop) 'targetAspectRatio': targetAspectRatio,
+          if (normQuarterTurns != 0) 'quarterTurns': normQuarterTurns,
         },
       );
       final ok = res == true || (res is String && res.trim().isNotEmpty);

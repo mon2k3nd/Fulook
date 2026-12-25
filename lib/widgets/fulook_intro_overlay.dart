@@ -327,6 +327,10 @@ class _FulookIntroOverlayState extends State<FulookIntroOverlay>
     }
   }
 
+  static const MethodChannel _audioCh = MethodChannel(
+    'com.fulook.fulook/audio',
+  );
+
   Future<void> _disposeSpecificVideoController(
     VideoPlayerController controller,
   ) async {
@@ -336,6 +340,15 @@ class _FulookIntroOverlayState extends State<FulookIntroOverlay>
     try {
       await controller.dispose();
     } catch (_) {}
+    // video_player_avfoundation sets AVAudioSession category to .playback
+    // during intro playback, which overrides the iPhone hardware Silent Switch
+    // and can leave camera shutter sounds audible. Restore .ambient once the
+    // muted launch intro finishes.
+    if (!kIsWeb && Platform.isIOS && widget.videoControllerFactory == null) {
+      try {
+        await _audioCh.invokeMethod<void>('resetAudioSession');
+      } catch (_) {}
+    }
   }
 
   @override

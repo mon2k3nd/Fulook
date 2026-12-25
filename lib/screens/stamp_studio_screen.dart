@@ -560,9 +560,23 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     final isCompactBar = size.height < 460;
 
     return PopScope(
-      canPop: false,
+      canPop: !kIsWeb && Platform.isIOS,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+        if (didPop) {
+          final project = _projectController.text;
+          final inspector = _inspectorController.text;
+          final note = _noteController.text;
+          unawaited(
+            _controller
+                .updateSettings(
+                  projectName: project,
+                  inspectorName: inspector,
+                  customNote: note,
+                )
+                .then((_) => _controller.flushSave()),
+          );
+          return;
+        }
         unawaited(_applyAndClose());
       },
       child: Scaffold(

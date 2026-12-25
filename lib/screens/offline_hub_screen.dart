@@ -840,6 +840,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
       return total > 0 ? '$name ($used/$total)' : '$name (0)';
     }
 
+    final isIos = !kIsWeb && Platform.isIOS;
     final pos = _position;
     final hasPos = _isUsablePosition(pos);
     final hasRawSatellites = gnss.totalCount > 0 && gnss.satellites.isNotEmpty;
@@ -858,6 +859,17 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
     } else if (_gpsStatus == GpsStatus.denied) {
       statusText = AppStrings.t('Chưa cấp quyền', 'Permission needed');
       statusColor = c.danger;
+    } else if (isIos) {
+      if (hasPos) {
+        final strongFix = hasValidAcc && pos.accuracy <= 25;
+        statusText = strongFix
+            ? AppStrings.t('GPS đã khóa$accPart', 'GPS locked$accPart')
+            : AppStrings.t('Đang định vị$accPart', 'Location active$accPart');
+        statusColor = strongFix ? c.emerald : c.skyText;
+      } else {
+        statusText = AppStrings.t('Đang tìm tín hiệu GPS', 'Acquiring GPS fix');
+        statusColor = c.skyText;
+      }
     } else if (hasSatFix) {
       statusText = AppStrings.t('Khóa ${gnss.usedCount}/${gnss.totalCount} vệ tinh$accPart', 'Locked ${gnss.usedCount}/${gnss.totalCount} satellites$accPart');
       statusColor = c.emerald;
@@ -874,15 +886,23 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
     String? fixSourceText;
     if (hasPos) {
       final isOffline = _isOfflineNow;
-      final source = hasSatFix
-          ? AppStrings.t('Nguồn: GNSS vệ tinh (${gnss.usedCount} vệ tinh dùng định vị)', 'Source: GNSS satellites (${gnss.usedCount} in fix)')
-          : isOffline
-              ? (hasRawSatellites
-                  ? AppStrings.t('Nguồn: Vị trí gần nhất / bộ nhớ đệm — đang bắt ${gnss.totalCount} vệ tinh nhưng chưa khóa vệ tinh', 'Source: Last known / cached — tracking ${gnss.totalCount} satellites without lock')
-                  : AppStrings.t('Nguồn: Vị trí gần nhất / bộ nhớ đệm — chưa khóa vệ tinh', 'Source: Last known / cached — no satellite lock'))
-              : (hasRawSatellites
-                  ? AppStrings.t('Nguồn: Wi-Fi/mạng di động — đang bắt ${gnss.totalCount} vệ tinh nhưng chưa dùng để định vị', 'Source: Wi-Fi/cellular — tracking ${gnss.totalCount} satellites not yet in fix')
-                  : AppStrings.t('Nguồn: Wi-Fi/mạng di động hoặc vị trí gần nhất — chưa nhận dữ liệu vệ tinh', 'Source: Wi-Fi/cellular or last known — no satellite data yet'));
+      final String source;
+      if (isIos) {
+        source = AppStrings.t(
+          'Nguồn: Apple CoreLocation (GPS / GLONASS / Galileo)',
+          'Source: Apple CoreLocation (GPS / GLONASS / Galileo)',
+        );
+      } else {
+        source = hasSatFix
+            ? AppStrings.t('Nguồn: GNSS vệ tinh (${gnss.usedCount} vệ tinh dùng định vị)', 'Source: GNSS satellites (${gnss.usedCount} in fix)')
+            : isOffline
+                ? (hasRawSatellites
+                    ? AppStrings.t('Nguồn: Vị trí gần nhất / bộ nhớ đệm — đang bắt ${gnss.totalCount} vệ tinh nhưng chưa khóa vệ tinh', 'Source: Last known / cached — tracking ${gnss.totalCount} satellites without lock')
+                    : AppStrings.t('Nguồn: Vị trí gần nhất / bộ nhớ đệm — chưa khóa vệ tinh', 'Source: Last known / cached — no satellite lock'))
+                : (hasRawSatellites
+                    ? AppStrings.t('Nguồn: Wi-Fi/mạng di động — đang bắt ${gnss.totalCount} vệ tinh nhưng chưa dùng để định vị', 'Source: Wi-Fi/cellular — tracking ${gnss.totalCount} satellites not yet in fix')
+                    : AppStrings.t('Nguồn: Wi-Fi/mạng di động hoặc vị trí gần nhất — chưa nhận dữ liệu vệ tinh', 'Source: Wi-Fi/cellular or last known — no satellite data yet'));
+      }
       fixSourceText = isStaleFix
           ? AppStrings.t('$source • cập nhật ${_formatAge(fixAge)}', '$source • updated ${_formatAge(fixAge)}')
           : source;
@@ -956,7 +976,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                   child: Material(
                     type: MaterialType.transparency,
                     child: Text(
-                      AppStrings.t('Bầu trời vệ tinh GNSS', 'GNSS Satellite Skyplot'),
+                      isIos
+                          ? AppStrings.t('Định vị GPS & CoreLocation', 'GPS & CoreLocation Status')
+                          : AppStrings.t('Bầu trời vệ tinh GNSS', 'GNSS Satellite Skyplot'),
                       style: TextStyle(
                         color: c.ink,
                         fontSize: 14,
@@ -1005,7 +1027,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: hasSatFix ? c.ink2 : c.muted,
+                  color: (hasSatFix || (isIos && hasPos)) ? c.ink2 : c.muted,
                   fontSize: 11,
                   height: 1.3,
                 ),
@@ -1024,7 +1046,19 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _telemetryTile(c, label: AppStrings.t('Tín hiệu TB', 'Avg Signal'), value: snrText),
+                child: isIos
+                    ? _telemetryTile(
+                        c,
+                        label: AppStrings.t('Chất lượng', 'Fix Quality'),
+                        value: !hasValidAcc
+                            ? '--'
+                            : pos.accuracy <= 10
+                                ? AppStrings.t('Rất cao', 'High')
+                                : pos.accuracy <= 25
+                                    ? AppStrings.t('Tốt', 'Good')
+                                    : AppStrings.t('Trung bình', 'Fair'),
+                      )
+                    : _telemetryTile(c, label: AppStrings.t('Tín hiệu TB', 'Avg Signal'), value: snrText),
               ),
             ],
           ),
@@ -1042,6 +1076,65 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
             ),
           ],
           const SizedBox(height: 16),
+          if (isIos)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              decoration: BoxDecoration(
+                color: c.bgControl,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: c.skyTint,
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      Icons.gps_fixed_rounded,
+                      size: 20,
+                      color: c.skyDeep,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          AppStrings.t(
+                            'Định vị đa hệ thống Apple CoreLocation',
+                            'Apple CoreLocation Multi-Constellation GPS',
+                          ),
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          AppStrings.t(
+                            'iPhone tự động kết hợp GPS, GLONASS và Galileo qua CoreLocation. Hệ điều hành iOS không mở danh sách từng vệ tinh thô cho ứng dụng bên thứ ba — tọa độ, độ chính xác, cao độ và la bàn vẫn hoạt động đầy đủ.',
+                            'iPhone automatically fuses GPS, GLONASS, and Galileo via CoreLocation. iOS does not expose raw individual satellite lists to third-party apps — coordinates, accuracy, altitude, and compass remain fully active.',
+                          ),
+                          style: TextStyle(
+                            color: c.ink2,
+                            fontSize: 11.5,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
           ListenableBuilder(
             listenable: ProService.instance,
             builder: (context, _) {

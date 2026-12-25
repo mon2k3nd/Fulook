@@ -76,6 +76,9 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
   DateTime? _fallbackLastModified;
 
   static const List<double> _speedOptions = [0.5, 1.0, 1.5, 2.0];
+  static const MethodChannel _audioCh = MethodChannel(
+    'com.fulook.fulook/audio',
+  );
 
   bool get _controlsVisible => widget.showControls ?? _localShowControls;
 
@@ -421,9 +424,20 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
     widget.pauseSignal?.removeListener(_handleExternalPause);
     _hideControlsTimer?.cancel();
     _skipFeedbackTimer?.cancel();
-    _controller?.removeListener(_onVideoTick);
-    _controller?.dispose();
+    final ctrl = _controller;
     _controller = null;
+    ctrl?.removeListener(_onVideoTick);
+    if (ctrl != null) {
+      unawaited(
+        ctrl.dispose().whenComplete(() async {
+          if (!kIsWeb && Platform.isIOS) {
+            try {
+              await _audioCh.invokeMethod<void>('resetAudioSession');
+            } catch (_) {}
+          }
+        }),
+      );
+    }
     super.dispose();
   }
 

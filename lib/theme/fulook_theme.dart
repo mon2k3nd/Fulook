@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../l10n/app_strings.dart';
@@ -275,11 +276,13 @@ class FulookSmoothPageTransitionsBuilder extends PageTransitionsBuilder {
 }
 
 /// Smooth cross-platform page transitions for screen pushes/pops.
+/// Uses native [CupertinoPageTransitionsBuilder] on Apple platforms so iPhone's
+/// interactive left-edge swipe-back gesture works across all routes.
 const PageTransitionsTheme fulookPageTransitionsTheme = PageTransitionsTheme(
   builders: <TargetPlatform, PageTransitionsBuilder>{
     TargetPlatform.android: FulookSmoothPageTransitionsBuilder(),
-    TargetPlatform.iOS: FulookSmoothPageTransitionsBuilder(),
-    TargetPlatform.macOS: FulookSmoothPageTransitionsBuilder(),
+    TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+    TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
     TargetPlatform.windows: FulookSmoothPageTransitionsBuilder(),
     TargetPlatform.linux: FulookSmoothPageTransitionsBuilder(),
     TargetPlatform.fuchsia: FulookSmoothPageTransitionsBuilder(),

@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -104,15 +107,30 @@ class PermissionCoordinator {
         for (final (key, perm) in entries) perm: key,
       };
       if (toRequest.isNotEmpty) {
-        final results = await toRequest.request();
-        results.forEach((perm, status) {
-          final key = permByKey[perm];
-          if (key != null &&
-              status.isPermanentlyDenied &&
-              !permanentlyDenied.contains(key)) {
-            permanentlyDenied.add(key);
+        if (!kIsWeb && Platform.isIOS) {
+          // Request sequentially on iOS: concurrent permission_handler requests
+          // race inside PermissionManager.m and stack system dialogs, causing
+          // Location to auto-fail as denied on first launch.
+          for (final perm in toRequest) {
+            final status = await perm.request();
+            final key = permByKey[perm];
+            if (key != null &&
+                status.isPermanentlyDenied &&
+                !permanentlyDenied.contains(key)) {
+              permanentlyDenied.add(key);
+            }
           }
-        });
+        } else {
+          final results = await toRequest.request();
+          results.forEach((perm, status) {
+            final key = permByKey[perm];
+            if (key != null &&
+                status.isPermanentlyDenied &&
+                !permanentlyDenied.contains(key)) {
+              permanentlyDenied.add(key);
+            }
+          });
+        }
       }
 
       // Handle permanently denied permissions independently so none are dropped.

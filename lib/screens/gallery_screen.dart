@@ -1427,6 +1427,7 @@ class _GalleryScreenState extends State<GalleryScreen>
 
     _VideoGridInfoCache.setPaused(true);
     Object? result;
+    bool didMutate = false;
     try {
       result = await Navigator.of(context).push<Object?>(
         FulookTransitions.fadeScaleRoute<Object?>(
@@ -1434,6 +1435,7 @@ class _GalleryScreenState extends State<GalleryScreen>
             photos: List<File>.from(filtered),
             initialIndex: safeIndex,
             initialMetadata: Map<String, MediaMetadata?>.from(_metadataCache),
+            onMutated: () => didMutate = true,
           ),
         ),
       );
@@ -1446,7 +1448,7 @@ class _GalleryScreenState extends State<GalleryScreen>
       Navigator.of(context).pop(result);
       return;
     }
-    if (result == true) {
+    if (result == true || didMutate) {
       final viewedFile = filtered[safeIndex];
       if (!StorageService.isVideoFile(viewedFile)) {
         await _evictGalleryPhotoFileCache(viewedFile);
@@ -4131,12 +4133,14 @@ class FullScreenPhotoViewer extends StatefulWidget {
   final List<File> photos;
   final int initialIndex;
   final Map<String, MediaMetadata?>? initialMetadata;
+  final VoidCallback? onMutated;
 
   const FullScreenPhotoViewer({
     super.key,
     required this.photos,
     required this.initialIndex,
     this.initialMetadata,
+    this.onMutated,
   });
 
   @override
@@ -4446,6 +4450,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
         }
         _integrityMap.remove(currentFile.path);
         _hasMutated = true;
+        widget.onMutated?.call();
         _isSavingNote = false;
         _showNoteDrawer = false;
       });
@@ -4494,6 +4499,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       _integrityMap.remove(originalFile.path);
       _integrityMap.remove(targetFile.path);
       _hasMutated = true;
+      widget.onMutated?.call();
     });
     await _loadPageDetails(targetFile);
     if (mounted && snackMessage != null) {
@@ -4889,6 +4895,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     }
 
     _hasMutated = true;
+    widget.onMutated?.call();
     if (!mounted) return;
 
     final removedIdx = _photos.indexWhere((f) => f.path == currentFile.path);
@@ -4924,7 +4931,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     final c = context.fulook;
     if (_photos.isEmpty) {
       return PopScope(
-        canPop: false,
+        canPop: widget.onMutated != null || !_hasMutated,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) Navigator.of(context).pop(_hasMutated);
         },
@@ -4959,7 +4966,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
         : _extractFileName(currentFile.path);
 
     return PopScope(
-      canPop: false,
+      canPop: widget.onMutated != null || !_hasMutated,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) Navigator.of(context).pop(_hasMutated);
       },

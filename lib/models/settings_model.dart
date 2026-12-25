@@ -2603,6 +2603,13 @@ class SettingsController extends ChangeNotifier {
       language: language,
     );
     await update(updated);
+    if (shutterSound != null &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.iOS) {
+      // Flush shutter sound preference non-blockingly so native iOS
+      // camera_avfoundation reads the updated UserDefaults immediately.
+      unawaited(flushSave());
+    }
   }
 
   /// Mark whether the user has completed or skipped the onboarding guide.
