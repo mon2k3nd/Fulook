@@ -208,6 +208,13 @@ class _BatchIntegrityAuditSheetState extends State<BatchIntegrityAuditSheet> {
                       summary.tamperedCount > 0 ? c.danger : c.ink2,
                       summary.tamperedCount > 0 ? c.dangerTint : c.bgChrome,
                     ),
+                    if (summary.missingCount > 0)
+                      _statPill(
+                        c,
+                        AppStrings.t('Thiếu tệp: ${summary.missingCount}', 'Missing: ${summary.missingCount}'),
+                        c.danger,
+                        c.dangerTint,
+                      ),
                     _statPill(
                       c,
                       AppStrings.t('Chưa ký: ${summary.unsealedCount}', 'Unsealed: ${summary.unsealedCount}'),

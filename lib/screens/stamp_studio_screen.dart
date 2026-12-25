@@ -1123,6 +1123,17 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
               shortEdge: math.min(constraints.maxWidth, constraints.maxHeight),
               sizePercent: settings.miniMapSizePercent,
             ).clamp(38.0, math.max(38.0, maxStampHeight * 0.68));
+            final bool standaloneOppositeSameRow = settings.isStandaloneMiniMap &&
+                settings.effectiveMiniMapPosition !=
+                    settings.watermarkPosition &&
+                settings.effectiveMiniMapPosition ==
+                    settings.watermarkPosition.oppositeHorizontal;
+            final double effectiveStampWidth = standaloneOppositeSameRow
+                ? math.max(
+                    120.0,
+                    maxStampWidth - standalonePreviewSize - 10.0,
+                  )
+                : maxStampWidth;
 
             return Stack(
               fit: StackFit.expand,
@@ -1184,7 +1195,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                       alignment: cornerAlignment,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
-                          maxWidth: maxStampWidth,
+                          maxWidth: effectiveStampWidth,
                           maxHeight: maxStampHeight,
                         ),
                         child: FittedBox(
@@ -1210,7 +1221,7 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                     : null,
                                 previewScale: cardPreviewScale,
                                 rightAligned: isRight,
-                                maxWidth: math.max(200.0, maxStampWidth),
+                                maxWidth: math.max(120.0, effectiveStampWidth),
                                 showStandaloneMapOfflineFallback: true,
                               );
                             },
@@ -1596,8 +1607,20 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
     HapticFeedback.selectionClick();
     setState(() => _isPickingLogo = true);
     try {
-      final rawBytes = await pickCustomLogoImageBytes();
-      if (rawBytes == null || rawBytes.isEmpty || !mounted) return;
+      final picked = await pickImageBytesDetailed();
+      if (!mounted) return;
+      if (picked.tooLarge) {
+        _showStudioNotice(
+          AppStrings.t(
+            'Ảnh logo vượt quá giới hạn 12 MB. Vui lòng chọn ảnh nhỏ hơn.',
+            'Logo image exceeds the 12 MB limit. Please choose a smaller image.',
+          ),
+          duration: const Duration(seconds: 3),
+        );
+        return;
+      }
+      final rawBytes = picked.bytes;
+      if (rawBytes == null || rawBytes.isEmpty) return;
 
       final String? b64 = await compute(_encodeCustomLogoBase64Isolate, rawBytes);
       if (!mounted) return;

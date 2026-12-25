@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -124,6 +125,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
     });
 
     _loadStorageStats();
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      unawaited(_refreshNetworkStatus());
+    }
     _coachTimer = Timer(
       const Duration(milliseconds: 450),
       _maybeShowOfflineHubCoachMarks,
@@ -2254,7 +2258,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
   }
 
   Future<void> _runHubIntegrityAudit() async {
-    if (_isAuditingIntegrity || !mounted) return;
+    if (_isAuditingIntegrity || _isSealingIntegrity || !mounted) return;
     HapticFeedback.selectionClick();
     if (!await ProService.requirePro(
       context,
@@ -2288,7 +2292,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
 
   Future<void> _sealUnsealedFromHub() async {
     final summary = _integritySummary;
-    if (summary == null || _isSealingIntegrity) return;
+    if (summary == null || _isSealingIntegrity || _isAuditingIntegrity) return;
     if (!await ProService.requirePro(
       context,
       featureTitle: AppStrings.t(
@@ -2303,6 +2307,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
     setState(() => _isSealingIntegrity = true);
     try {
       for (final item in summary.items) {
+        if (!mounted) break;
         if (item.report.status == IntegrityStatus.unsealed) {
           try {
             await StorageService.instance.sealExistingMedia(item.file);
@@ -2356,7 +2361,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                   return GestureDetector(
                     key: const ValueKey('hub_integrity_audit_btn'),
                     behavior: HitTestBehavior.opaque,
-                    onTap: _isAuditingIntegrity ? null : _runHubIntegrityAudit,
+                    onTap: (_isAuditingIntegrity || _isSealingIntegrity)
+                        ? null
+                        : _runHubIntegrityAudit,
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 42),
                       padding: const EdgeInsets.symmetric(
@@ -2437,7 +2444,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                 GestureDetector(
                   key: const ValueKey('hub_seal_unsealed_btn'),
                   behavior: HitTestBehavior.opaque,
-                  onTap: _isSealingIntegrity ? null : _sealUnsealedFromHub,
+                  onTap: (_isSealingIntegrity || _isAuditingIntegrity)
+                      ? null
+                      : _sealUnsealedFromHub,
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 42),
                     alignment: Alignment.center,
@@ -2479,6 +2488,12 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                   summary.tamperedCount > 0 ? c.danger : c.ink2,
                   summary.tamperedCount > 0 ? c.dangerTint : c.bgControl,
                 ),
+                if (summary.missingCount > 0)
+                  statPill(
+                    AppStrings.t('Thiếu tệp: ${summary.missingCount}', 'Missing: ${summary.missingCount}'),
+                    c.danger,
+                    c.dangerTint,
+                  ),
                 statPill(
                   AppStrings.t('Chưa niêm phong: ${summary.unsealedCount}', 'Unsealed: ${summary.unsealedCount}'),
                   c.ink2,
@@ -2486,7 +2501,9 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                 ),
               ],
             ),
-            if (summary.tamperedCount > 0 || summary.unsealedCount > 0) ...[
+            if (summary.tamperedCount > 0 ||
+                summary.missingCount > 0 ||
+                summary.unsealedCount > 0) ...[
               const SizedBox(height: 8),
               Builder(
                 builder: (context) {

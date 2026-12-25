@@ -67,10 +67,13 @@ class StampDataTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final liveAddress =
-        (currentAddress != null && currentAddress!.trim().isNotEmpty)
+    final isCustomAddressActive =
+        settings.useCustomAddress && settings.customAddress.trim().isNotEmpty;
+    final liveAddress = isCustomAddressActive
+        ? settings.customAddress.trim()
+        : ((currentAddress != null && currentAddress!.trim().isNotEmpty)
             ? currentAddress!.trim()
-            : AppStrings.t('Chưa có địa chỉ GPS', 'No GPS address yet');
+            : AppStrings.t('Chưa có địa chỉ GPS', 'No GPS address yet'));
 
     final altReading = (currentPosition == null ||
             identical(currentPosition, locationService.currentPosition))
@@ -120,6 +123,7 @@ class StampDataTab extends StatelessWidget {
         !settings.showWeekday ||
         settings.hasCustomDateTime ||
         !settings.showAddress ||
+        settings.useCustomAddress ||
         settings.activeSavedPlaceId != null ||
         settings.showCoordinates ||
         settings.coordinateFormat != CoordinateFormat.dec;
@@ -173,6 +177,8 @@ class StampDataTab extends StatelessWidget {
                       showWeekday: true,
                       clearCustomDateTime: true,
                       showAddress: true,
+                      useCustomAddress: false,
+                      customAddress: '',
                       clearActiveSavedPlaceId: true,
                       showCoordinates: false,
                       coordinateFormat: CoordinateFormat.dec,
@@ -845,10 +851,16 @@ class StampDataTab extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            AppStrings.t(
-                              'Địa chỉ lấy tự động 100% từ GPS (gói Pro hỗ trợ nhập địa chỉ riêng trong Cài đặt → Tem GPS)',
-                              'Address is 100% auto-resolved from GPS (Pro supports custom address in Settings → GPS Stamp)',
-                            ),
+                            settings.useCustomAddress &&
+                                    settings.customAddress.trim().isNotEmpty
+                                ? AppStrings.t(
+                                    'Đang dùng địa chỉ tùy chỉnh (Pro) — bấm Đặt lại ở góc trên hoặc tắt trong Cài đặt → Tem GPS để quay về địa chỉ GPS tự động',
+                                    'Using custom Pro address — tap Reset above or disable in Settings → GPS Stamp to return to automatic GPS address',
+                                  )
+                                : AppStrings.t(
+                                    'Địa chỉ lấy tự động 100% từ GPS (gói Pro hỗ trợ nhập địa chỉ riêng trong Cài đặt → Tem GPS)',
+                                    'Address is 100% auto-resolved from GPS (Pro supports custom address in Settings → GPS Stamp)',
+                                  ),
                             style: TextStyle(
                               color: c.ink2,
                               fontSize: 11.5,

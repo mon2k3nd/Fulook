@@ -127,6 +127,7 @@ class MainActivity : FlutterActivity() {
         private const val REQ_PICK_LOGO_IMAGE = 7401
         private const val REQ_DELETE_DCIM_MEDIA = 9402
         private const val MAX_LOGO_PICKER_BYTES = 12 * 1024 * 1024
+        private const val MAX_INSPECT_PICKER_BYTES = 40 * 1024 * 1024
         private const val GEOCODER_API33_TIMEOUT_MS = 4000L
 
         // Orientation hysteresis: switch only when within <= 30 deg of the new cardinal angle
@@ -209,6 +210,11 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var isActivityInForeground = false
     private var pendingLogoPickerResult: MethodChannel.Result? = null
+    private var pendingLogoPickerMaxBytes: Int = MAX_LOGO_PICKER_BYTES
+    private data class BoundedUriReadResult(
+        val bytes: ByteArray? = null,
+        val tooLarge: Boolean = false
+    )
     private data class QueuedDcimDelete(
         val uris: List<Uri>,
         val alreadyDeletedCount: Int,
@@ -584,6 +590,8 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     pendingLogoPickerResult = result
+                    val requestedMax = call.argument<Int>("maxBytes") ?: MAX_LOGO_PICKER_BYTES
+                    pendingLogoPickerMaxBytes = requestedMax.coerceIn(1024 * 1024, MAX_INSPECT_PICKER_BYTES)
                     val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -755,7 +763,9 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_PICK_LOGO_IMAGE) {
             val pending = pendingLogoPickerResult
+            val maxBytes = pendingLogoPickerMaxBytes
             pendingLogoPickerResult = null
+            pendingLogoPickerMaxBytes = MAX_LOGO_PICKER_BYTES
             if (pending != null) {
                 val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
                 if (uri == null || isActivityDestroyed || isDestroyed || isFinishing) {
@@ -769,25 +779,29 @@ class MainActivity : FlutterActivity() {
                     return
                 }
                 val replied = AtomicBoolean(false)
-                fun replyOnMain(bytes: ByteArray?) {
+                fun replyOnMain(res: BoundedUriReadResult) {
                     mainHandler.post {
                         if (!isActivityDestroyed && !isDestroyed && !isFinishing &&
                             replied.compareAndSet(false, true)
                         ) {
-                            pending.success(bytes)
+                            if (res.tooLarge) {
+                                pending.error("FILE_TOO_LARGE", "Image exceeds size limit", null)
+                            } else {
+                                pending.success(res.bytes)
+                            }
                         }
                     }
                 }
                 try {
                     imageEncodeExecutor.execute {
                         if (isActivityDestroyed) {
-                            replyOnMain(null)
+                            replyOnMain(BoundedUriReadResult())
                             return@execute
                         }
                         val valid = try {
-                            readBoundedUriBytes(uri, MAX_LOGO_PICKER_BYTES)
+                            readBoundedUriBytes(uri, maxBytes)
                         } catch (_: Throwable) {
-                            null
+                            BoundedUriReadResult()
                         }
                         replyOnMain(valid)
                     }
@@ -829,21 +843,21 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    private fun readBoundedUriBytes(uri: Uri, maxBytes: Int): ByteArray? {
+    private fun readBoundedUriBytes(uri: Uri, maxBytes: Int): BoundedUriReadResult {
         return contentResolver.openInputStream(uri)?.use { stream ->
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(16384)
             var total = 0
             while (true) {
-                if (isActivityDestroyed) return@use null
+                if (isActivityDestroyed) return@use BoundedUriReadResult()
                 val read = stream.read(buffer)
                 if (read < 0) break
                 total += read
-                if (total > maxBytes) return@use null
+                if (total > maxBytes) return@use BoundedUriReadResult(tooLarge = true)
                 out.write(buffer, 0, read)
             }
-            if (total == 0) null else out.toByteArray()
-        }
+            if (total == 0) BoundedUriReadResult() else BoundedUriReadResult(bytes = out.toByteArray())
+        } ?: BoundedUriReadResult()
     }
 
     override fun onStart() {
@@ -1794,11 +1808,17 @@ class MainActivity : FlutterActivity() {
         val secondaryPosition = call.argument<String>("secondaryPosition")?.trim().orEmpty().ifEmpty { "bottomRight" }
         val secondaryOverlayPadPx = (call.argument<Number>("secondaryOverlayPadPx")?.toFloat() ?: 0f)
             .coerceIn(0f, 512f)
+        val tertiaryPngPath = call.argument<String>("tertiaryPngPath")?.trim().orEmpty()
+        val tertiaryPosition = call.argument<String>("tertiaryPosition")?.trim().orEmpty().ifEmpty { "topRight" }
+        val tertiaryOverlayPadPx = (call.argument<Number>("tertiaryOverlayPadPx")?.toFloat() ?: 0f)
+            .coerceIn(0f, 512f)
         val targetAspectRatio = call.argument<Number>("targetAspectRatio")?.toDouble()
             ?.takeIf { it.isFinite() && it in 0.2..5.0 }
 
-        if (inputPath.isEmpty() || outputPath.isEmpty() || (watermarkPngPath.isEmpty() && targetAspectRatio == null)) {
-            result.error("INVALID_ARGS", "inputPath, outputPath, and watermarkPngPath or targetAspectRatio are required.", null)
+        if (inputPath.isEmpty() || outputPath.isEmpty() ||
+            (watermarkPngPath.isEmpty() && tertiaryPngPath.isEmpty() && targetAspectRatio == null)
+        ) {
+            result.error("INVALID_ARGS", "inputPath, outputPath, and watermark/compass PNG or targetAspectRatio are required.", null)
             return
         }
 
@@ -1817,6 +1837,7 @@ class MainActivity : FlutterActivity() {
             videoBurnExecutor.execute {
                 var watermarkBitmap: Bitmap? = null
                 var secondaryBitmapLocal: Bitmap? = null
+                var tertiaryBitmapLocal: Bitmap? = null
                 try {
                     if (isActivityDestroyed) {
                         replyErrorOnMain("CANCELLED", "Activity destroyed before watermark burn-in started.")
@@ -1880,6 +1901,28 @@ class MainActivity : FlutterActivity() {
                                 decodedSecondaryBitmap = null
                             }
                             secondaryBitmapLocal = decodedSecondaryBitmap
+                        }
+                    }
+
+                    var decodedTertiaryBitmap: Bitmap? = null
+                    if (tertiaryPngPath.isNotEmpty()) {
+                        val terFile = File(tertiaryPngPath)
+                        if (terFile.exists() && terFile.length() > 0L) {
+                            val terOpts = BitmapFactory.Options().apply {
+                                inPreferredConfig = Bitmap.Config.ARGB_8888
+                            }
+                            decodedTertiaryBitmap = try {
+                                BitmapFactory.decodeFile(terFile.absolutePath, terOpts)
+                            } catch (_: OutOfMemoryError) {
+                                null
+                            }
+                            if (decodedTertiaryBitmap != null &&
+                                (decodedTertiaryBitmap.width <= 0 || decodedTertiaryBitmap.height <= 0)
+                            ) {
+                                decodedTertiaryBitmap.recycle()
+                                decodedTertiaryBitmap = null
+                            }
+                            tertiaryBitmapLocal = decodedTertiaryBitmap
                         }
                     }
 
@@ -1962,6 +2005,10 @@ class MainActivity : FlutterActivity() {
                         decodedSecondaryBitmap?.let {
                             buildOverlaySettingsFor(it, secondaryPosition, secondaryOverlayPadPx)
                         }
+                    val tertiaryOverlaySettings: StaticOverlaySettings? =
+                        decodedTertiaryBitmap?.let {
+                            buildOverlaySettingsFor(it, tertiaryPosition, tertiaryOverlayPadPx)
+                        }
 
                     // Ensure parent directory exists and handle in-place overwrite safely via temp output file
                     val outputParent = finalOutputFile.parentFile
@@ -1986,6 +2033,8 @@ class MainActivity : FlutterActivity() {
                         overlaySettings = overlaySettings,
                         secondaryBitmap = decodedSecondaryBitmap,
                         secondaryOverlaySettings = secondaryOverlaySettings,
+                        tertiaryBitmap = decodedTertiaryBitmap,
+                        tertiaryOverlaySettings = tertiaryOverlaySettings,
                         cropEffect = cropEffect,
                         presentationEffect = presentationEffect,
                         result = result,
@@ -1994,6 +2043,7 @@ class MainActivity : FlutterActivity() {
                     // Ownership transferred to PendingBurnJob / main-thread queue
                     watermarkBitmap = null
                     secondaryBitmapLocal = null
+                    tertiaryBitmapLocal = null
 
                     mainHandler.post {
                         if (isActivityDestroyed || isDestroyed || isFinishing) {
@@ -2001,6 +2051,9 @@ class MainActivity : FlutterActivity() {
                                 if (!bmp.isRecycled) bmp.recycle()
                             }
                             decodedSecondaryBitmap?.let { bmp ->
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                            decodedTertiaryBitmap?.let { bmp ->
                                 if (!bmp.isRecycled) bmp.recycle()
                             }
                             if (replied.compareAndSet(false, true)) {
@@ -2018,6 +2071,11 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     secondaryBitmapLocal?.let { bmp ->
+                        if (!bmp.isRecycled) {
+                            bmp.recycle()
+                        }
+                    }
+                    tertiaryBitmapLocal?.let { bmp ->
                         if (!bmp.isRecycled) {
                             bmp.recycle()
                         }
@@ -2052,6 +2110,9 @@ class MainActivity : FlutterActivity() {
             if (job.secondaryBitmap != null && job.secondaryOverlaySettings != null) {
                 overlays.add(BitmapOverlay.createStaticBitmapOverlay(job.secondaryBitmap, job.secondaryOverlaySettings))
             }
+            if (job.tertiaryBitmap != null && job.tertiaryOverlaySettings != null) {
+                overlays.add(BitmapOverlay.createStaticBitmapOverlay(job.tertiaryBitmap, job.tertiaryOverlaySettings))
+            }
             if (overlays.isNotEmpty()) {
                 videoEffects.add(OverlayEffect(overlays))
             }
@@ -2074,6 +2135,9 @@ class MainActivity : FlutterActivity() {
                             if (!bmp.isRecycled) bmp.recycle()
                         }
                         job.secondaryBitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                        job.tertiaryBitmap?.let { bmp ->
                             if (!bmp.isRecycled) bmp.recycle()
                         }
 
@@ -2128,6 +2192,9 @@ class MainActivity : FlutterActivity() {
                         job.secondaryBitmap?.let { bmp ->
                             if (!bmp.isRecycled) bmp.recycle()
                         }
+                        job.tertiaryBitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
                         if (job.workOutputFile.exists()) {
                             job.workOutputFile.delete()
                         }
@@ -2152,6 +2219,7 @@ class MainActivity : FlutterActivity() {
                 transformer = transformer,
                 bitmap = job.bitmap,
                 secondaryBitmap = job.secondaryBitmap,
+                tertiaryBitmap = job.tertiaryBitmap,
                 workOutputFile = job.workOutputFile,
                 result = job.result,
                 replied = job.replied
@@ -2189,6 +2257,9 @@ class MainActivity : FlutterActivity() {
                 if (!bmp.isRecycled) bmp.recycle()
             }
             pending.secondaryBitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            pending.tertiaryBitmap?.let { bmp ->
                 if (!bmp.isRecycled) bmp.recycle()
             }
             if (pending.replied.compareAndSet(false, true)) {
@@ -5036,6 +5107,8 @@ class MainActivity : FlutterActivity() {
         val overlaySettings: StaticOverlaySettings?,
         val secondaryBitmap: Bitmap?,
         val secondaryOverlaySettings: StaticOverlaySettings?,
+        val tertiaryBitmap: Bitmap?,
+        val tertiaryOverlaySettings: StaticOverlaySettings?,
         val cropEffect: Crop?,
         val presentationEffect: Presentation?,
         val result: MethodChannel.Result,
@@ -5046,6 +5119,7 @@ class MainActivity : FlutterActivity() {
         val transformer: Transformer,
         val bitmap: Bitmap?,
         val secondaryBitmap: Bitmap?,
+        val tertiaryBitmap: Bitmap?,
         val workOutputFile: File,
         val result: MethodChannel.Result,
         val replied: AtomicBoolean

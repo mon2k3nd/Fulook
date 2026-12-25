@@ -301,6 +301,40 @@ class FulookWatermarkFormatter {
     return raw.clamp(minSz, maxSz).toDouble();
   }
 
+  /// Computes the available horizontal span for the watermark text block so
+  /// opposite-corner standalone Mini-Maps on the same vertical edge never cover
+  /// long addresses/notes — without shifting edge-anchored WYSIWYG placement.
+  static double computeEffectiveWatermarkMaxWidth({
+    required SettingsModel settings,
+    required double availSpan,
+    required double shortEdge,
+    required double frameScale,
+    bool hasMiniMapCoords = true,
+  }) {
+    final safeAvail = math.max(1.0, availSpan);
+    if (settings.isAttachedMistyMiniMap) {
+      return safeAvail;
+    }
+    final baseMax = math.min(safeAvail, shortEdge * maxWidthFraction);
+    if (!hasMiniMapCoords || !settings.isStandaloneMiniMap) {
+      return baseMax;
+    }
+    final mapPos = settings.effectiveMiniMapPosition;
+    final wmPos = settings.watermarkPosition;
+    final bool sameRowOppositeCorner =
+        mapPos != wmPos && mapPos == wmPos.oppositeHorizontal;
+    if (!sameRowOppositeCorner) return baseMax;
+    final mapSize = computeStandaloneMiniMapSize(
+      frameScale: frameScale,
+      shortEdge: shortEdge,
+      sizePercent: settings.miniMapSizePercent,
+    );
+    final gap = math.max(8.0, 10.0 * frameScale);
+    final remaining = safeAvail - mapSize - gap;
+    if (remaining <= 0) return math.min(baseMax, safeAvail * 0.5);
+    return math.max(math.min(80.0, baseMax), math.min(baseMax, remaining));
+  }
+
   /// Picks the cleanest unoccupied corner for the Compass HUD so it never
   /// collides with the live/burned watermark OR any Mini-Map shape.
   static WatermarkPosition resolveCompassPosition(SettingsModel settings) {

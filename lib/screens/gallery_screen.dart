@@ -18,6 +18,7 @@ import 'package:fulook/models/settings_model.dart';
 import 'package:fulook/screens/report_modal.dart';
 import 'package:fulook/services/gallery_album_service.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/logo_picker.dart';
 import 'package:fulook/services/offline_pdf_service.dart';
 import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/storage_service.dart';
@@ -27,6 +28,11 @@ import 'package:fulook/widgets/fulook_feedback.dart';
 import 'package:fulook/widgets/gallery/gallery_batch_audit_sheet.dart';
 import 'package:fulook/widgets/gallery/gallery_video_player.dart';
 import 'package:fulook/widgets/gallery/offline_map_view.dart';
+
+String _computeExternalStrippedSha256Isolate(Uint8List bytes) {
+  final stripped = StorageService.stripFulookEmbeddedMetadataFromBytes(bytes);
+  return StorageService.computeBytesSha256(stripped ?? bytes);
+}
 
 enum GalleryViewMode { photos, map }
 
@@ -751,11 +757,14 @@ class _GalleryScreenState extends State<GalleryScreen>
     final now = DateTime.now();
     final List<File> byChip;
     if (_activeCustomAlbum != null) {
-      final paths =
-          GalleryAlbumService.instance.customAlbums[_activeCustomAlbum] ??
-              const <String>[];
-      final pathSet = paths.toSet();
-      byChip = _photos.where((f) => pathSet.contains(f.path)).toList();
+      byChip = _photos
+          .where(
+            (f) => GalleryAlbumService.instance.albumContainsPath(
+              _activeCustomAlbum!,
+              f.path,
+            ),
+          )
+          .toList();
     } else {
       switch (_activeFilter) {
         case GalleryFilter.all:
@@ -1019,6 +1028,25 @@ class _GalleryScreenState extends State<GalleryScreen>
                   ),
                 ),
                 const SizedBox(height: 6),
+                if (_activeCustomAlbum != null)
+                  ListTile(
+                    leading: Icon(
+                      Icons.folder_off_outlined,
+                      color: c.danger,
+                    ),
+                    title: Text(
+                      AppStrings.t(
+                        'Gỡ ${_selectedPaths.length} mục khỏi "$_activeCustomAlbum"',
+                        'Remove ${_selectedPaths.length} items from "$_activeCustomAlbum"',
+                      ),
+                      style: TextStyle(
+                        color: c.danger,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    onTap: () => Navigator.of(sheetCtx).pop('__remove_active__'),
+                  ),
                 for (final name in albums)
                   ListTile(
                     leading: Icon(Icons.folder_outlined, color: c.skyText),
@@ -1029,6 +1057,16 @@ class _GalleryScreenState extends State<GalleryScreen>
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
+                    ),
+                    trailing: IconButton(
+                      tooltip: AppStrings.t('Xóa album', 'Delete album'),
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 20,
+                        color: c.muted,
+                      ),
+                      onPressed: () =>
+                          Navigator.of(sheetCtx).pop('__delete__:$name'),
                     ),
                     onTap: () => Navigator.of(sheetCtx).pop(name),
                   ),
@@ -1054,6 +1092,30 @@ class _GalleryScreenState extends State<GalleryScreen>
       ),
     );
     if (chosen == null || !mounted) return;
+    if (chosen == '__remove_active__' && _activeCustomAlbum != null) {
+      final album = _activeCustomAlbum!;
+      final count = _selectedPaths.length;
+      await GalleryAlbumService.instance.removePathsFromAlbum(
+        album,
+        _selectedPaths,
+      );
+      if (!mounted) return;
+      _exitSelectionMode();
+      FulookFeedback.showSuccess(
+        context,
+        AppStrings.t(
+          'Đã gỡ $count mục khỏi "$album"',
+          'Removed $count items from "$album"',
+        ),
+        duration: const Duration(seconds: 2),
+      );
+      return;
+    }
+    if (chosen.startsWith('__delete__:')) {
+      final albumToDelete = chosen.substring('__delete__:'.length);
+      await _confirmDeleteAlbum(albumToDelete);
+      return;
+    }
     String? targetAlbum = chosen;
     if (chosen == '__create__') {
       if (GalleryAlbumService.instance.customAlbums.isNotEmpty &&
@@ -1122,12 +1184,15 @@ class _GalleryScreenState extends State<GalleryScreen>
         )
         .toList();
 
-    await showOfflineReportModal(
+    final createdPdf = await showOfflineReportModal(
       context,
       projectName: settings.projectName,
       items: items,
       inspectorName: settings.inspectorName,
     );
+    if (createdPdf != null && mounted) {
+      unawaited(_loadSavedPdfs());
+    }
   }
 
   Future<void> _copySelectedGps(SettingsModel settings) async {
@@ -1913,12 +1978,15 @@ class _GalleryScreenState extends State<GalleryScreen>
           ),
         )
         .toList();
-    await showOfflineReportModal(
+    final createdPdf = await showOfflineReportModal(
       context,
       projectName: settings.projectName,
       items: items,
       inspectorName: settings.inspectorName,
     );
+    if (createdPdf != null && mounted) {
+      unawaited(_loadSavedPdfs());
+    }
   }
 
   Future<void> _inspectExternalFulookPhoto() async {
@@ -1933,16 +2001,40 @@ class _GalleryScreenState extends State<GalleryScreen>
       return;
     }
     if (!mounted) return;
-    Uint8List? bytes;
-    try {
-      bytes = await const MethodChannel(
-        'com.fulook.fulook/media_picker',
-      ).invokeMethod<Uint8List>('pickImageBytes');
-    } catch (_) {
-      bytes = null;
+    final picked = await pickImageBytesDetailed(
+      preserveMetadata: true,
+      maxBytes: defaultMaxInspectPickerBytes,
+    );
+    if (!mounted) return;
+    if (picked.tooLarge) {
+      FulookFeedback.showError(
+        context,
+        AppStrings.t(
+          'Ảnh vượt quá giới hạn 32 MB nên không thể kiểm tra metadata.',
+          'Photo exceeds the 32 MB inspection limit.',
+        ),
+        duration: const Duration(seconds: 3),
+      );
+      return;
     }
-    if (!mounted || bytes == null || bytes.isEmpty) return;
+    final bytes = picked.bytes;
+    if (bytes == null || bytes.isEmpty) return;
     final meta = StorageService.extractFulookMetadataFromImageBytes(bytes);
+    bool? hashMatches;
+    String? liveHash;
+    final storedHash = meta?.sha256Hash?.trim() ?? '';
+    if (meta != null && storedHash.isNotEmpty) {
+      try {
+        final computedHash = await compute(
+          _computeExternalStrippedSha256Isolate,
+          bytes,
+        );
+        liveHash = computedHash;
+        hashMatches = computedHash.toLowerCase() == storedHash.toLowerCase();
+      } catch (_) {
+        hashMatches = null;
+      }
+    }
     if (!mounted) return;
     final c = context.fulook;
     await showDialog<void>(
@@ -1951,7 +2043,9 @@ class _GalleryScreenState extends State<GalleryScreen>
         backgroundColor: c.bgCard,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Text(
-          meta != null ? AppStrings.t('Đã đọc thông số Fulook', 'Fulook metadata found') : AppStrings.t('Không thấy thông số Fulook', 'No Fulook metadata found'),
+          meta != null
+              ? AppStrings.t('Đã đọc thông số Fulook', 'Fulook metadata found')
+              : AppStrings.t('Không thấy thông số Fulook', 'No Fulook metadata found'),
           style: TextStyle(color: c.ink, fontSize: 16, fontWeight: FontWeight.w700),
         ),
         content: meta == null
@@ -1988,18 +2082,95 @@ class _GalleryScreenState extends State<GalleryScreen>
                   if (meta.projectName.trim().isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
-                      AppStrings.t(AppStrings.t('Dự án: ${meta.projectName.trim()}', 'Project: ${meta.projectName.trim()}'), 'Project: ${meta.projectName.trim()}'),
+                      AppStrings.t('Dự án: ${meta.projectName.trim()}', 'Project: ${meta.projectName.trim()}'),
                       style: TextStyle(color: c.ink2, fontSize: 12.5),
                     ),
                   ],
-                  if ((meta.sha256Hash ?? '').trim().isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      'SHA-256: ${meta.sha256Hash!.substring(0, math.min(16, meta.sha256Hash!.length))}...',
-                      style: TextStyle(
-                        color: c.emerald,
-                        fontSize: 12,
-                        fontFamily: 'monospace',
+                  if (storedHash.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: hashMatches == true
+                            ? c.emeraldTint
+                            : (hashMatches == false ? c.dangerTint : c.bgControl),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                hashMatches == true
+                                    ? Icons.verified_rounded
+                                    : (hashMatches == false
+                                        ? Icons.gpp_bad_rounded
+                                        : Icons.info_outline_rounded),
+                                size: 16,
+                                color: hashMatches == true
+                                    ? c.emerald
+                                    : (hashMatches == false ? c.danger : c.ink2),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  hashMatches == true
+                                      ? AppStrings.t(
+                                          'SHA-256 hợp lệ · Ảnh nguyên bản',
+                                          'SHA-256 verified · Unaltered pixels',
+                                        )
+                                      : (hashMatches == false
+                                          ? AppStrings.t(
+                                              'CẢNH BÁO: SHA-256 không khớp — Ảnh đã bị chỉnh sửa hoặc nén lại!',
+                                              'WARNING: SHA-256 mismatch — Photo pixels were altered or re-encoded!',
+                                            )
+                                          : AppStrings.t(
+                                              'SHA-256 chưa thể xác thực trực tiếp',
+                                              'SHA-256 could not be verified',
+                                            )),
+                                  style: TextStyle(
+                                    color: hashMatches == true
+                                        ? c.emerald
+                                        : (hashMatches == false
+                                            ? c.danger
+                                            : c.ink),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'SHA-256: ${storedHash.substring(0, math.min(16, storedHash.length))}...',
+                            style: TextStyle(
+                              color: hashMatches == true
+                                  ? c.emerald
+                                  : (hashMatches == false ? c.danger : c.ink2),
+                              fontSize: 11.5,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                          if (hashMatches == false &&
+                              liveHash != null &&
+                              liveHash.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${AppStrings.t('Thực tế', 'Actual')}: ${liveHash.substring(0, math.min(16, liveHash.length))}...',
+                              style: TextStyle(
+                                color: c.danger,
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
@@ -2312,6 +2483,60 @@ class _GalleryScreenState extends State<GalleryScreen>
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _confirmDeleteAlbum(String albumName) async {
+    HapticFeedback.selectionClick();
+    final c = context.fulook;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: c.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          AppStrings.t('Xóa album "$albumName"?', 'Delete album "$albumName"?'),
+          style: TextStyle(
+            color: c.ink,
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Text(
+          AppStrings.t(
+            'Chỉ xóa danh sách album, ảnh và video gốc trong thư viện vẫn được giữ nguyên.',
+            'Only the album grouping is removed. Your photos and videos stay intact.',
+          ),
+          style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text(
+              AppStrings.t('Hủy', 'Cancel'),
+              style: TextStyle(color: c.muted),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: Text(
+              AppStrings.t('Xóa album', 'Delete album'),
+              style: TextStyle(color: c.danger, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await GalleryAlbumService.instance.deleteAlbum(albumName);
+    if (!mounted) return;
+    if (_activeCustomAlbum == albumName) {
+      setState(() => _activeCustomAlbum = null);
+    }
+    FulookFeedback.showSuccess(
+      context,
+      AppStrings.t('Đã xóa album "$albumName"', 'Deleted album "$albumName"'),
+      duration: const Duration(seconds: 2),
     );
   }
 
@@ -2726,9 +2951,13 @@ class _GalleryScreenState extends State<GalleryScreen>
                             _activeCustomAlbum == album ? null : album;
                       });
                     },
+                    onLongPress: () => unawaited(_confirmDeleteAlbum(album)),
                     child: Container(
                       height: 32,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      padding: EdgeInsets.only(
+                        left: 12,
+                        right: _activeCustomAlbum == album ? 6 : 12,
+                      ),
                       decoration: BoxDecoration(
                         color: _activeCustomAlbum == album
                             ? c.skyDeep
@@ -2736,15 +2965,37 @@ class _GalleryScreenState extends State<GalleryScreen>
                         borderRadius: BorderRadius.circular(10),
                       ),
                       alignment: Alignment.center,
-                      child: Text(
-                        album,
-                        style: TextStyle(
-                          color: _activeCustomAlbum == album
-                              ? c.onAccent
-                              : c.ink,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            album,
+                            style: TextStyle(
+                              color: _activeCustomAlbum == album
+                                  ? c.onAccent
+                                  : c.ink,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (_activeCustomAlbum == album) ...[
+                            const SizedBox(width: 4),
+                            GestureDetector(
+                              key: ValueKey('gallery_delete_album_$album'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () =>
+                                  unawaited(_confirmDeleteAlbum(album)),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 14,
+                                  color: c.onAccent.withValues(alpha: 0.9),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),

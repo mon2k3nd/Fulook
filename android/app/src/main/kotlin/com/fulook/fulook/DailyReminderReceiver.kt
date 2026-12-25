@@ -46,6 +46,9 @@ class DailyReminderReceiver : BroadcastReceiver() {
         private const val KEY_FORECAST_CODE = "flutter.fulook_tomorrow_forecast_code_v1"
         private const val KEY_FORECAST_PRECIP = "flutter.fulook_tomorrow_forecast_precip_prob_v1"
         private const val KEY_FORECAST_PLACE = "flutter.fulook_tomorrow_forecast_place_v1"
+        private const val KEY_FORECAST_LAT = "flutter.fulook_forecast_lat_v1"
+        private const val KEY_FORECAST_LNG = "flutter.fulook_forecast_lng_v1"
+        private const val KEY_CACHED_ADDRESS = "flutter.fulook_cached_address"
 
         private const val FLUTTER_DOUBLE_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBEb3VibGUu"
         private const val WEATHER_TIMEOUT_MS = 3500
@@ -214,9 +217,24 @@ class DailyReminderReceiver : BroadcastReceiver() {
         all: Map<String, *>,
         tomorrowStr: String,
     ): TomorrowForecast? {
-        val place = (all[KEY_FORECAST_PLACE] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val lat = readFlutterDouble(all, KEY_CACHED_LAT)
+        val lng = readFlutterDouble(all, KEY_CACHED_LNG)
+        val cachedForecastLat = readFlutterDouble(all, KEY_FORECAST_LAT)
+        val cachedForecastLng = readFlutterDouble(all, KEY_FORECAST_LNG)
+        val sameLocation = when {
+            lat == null || lng == null -> true
+            cachedForecastLat == null || cachedForecastLng == null -> false
+            else -> kotlin.math.abs(lat - cachedForecastLat) < 0.05 &&
+                kotlin.math.abs(lng - cachedForecastLng) < 0.05
+        }
+        val cachedAddr = (all[KEY_CACHED_ADDRESS] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val place = cachedAddr ?: if (sameLocation) {
+            (all[KEY_FORECAST_PLACE] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         val cachedDate = all[KEY_FORECAST_DATE] as? String
-        if (cachedDate == tomorrowStr) {
+        if (cachedDate == tomorrowStr && sameLocation) {
             val minT = readFlutterDouble(all, KEY_FORECAST_TEMP_MIN)
             val maxT = readFlutterDouble(all, KEY_FORECAST_TEMP_MAX)
             val code = (all[KEY_FORECAST_CODE] as? Number)?.toInt()
@@ -232,21 +250,26 @@ class DailyReminderReceiver : BroadcastReceiver() {
             }
         }
 
-        val lat = readFlutterDouble(all, KEY_CACHED_LAT) ?: return null
-        val lng = readFlutterDouble(all, KEY_CACHED_LNG) ?: return null
-        if (!lat.isFinite() || !lng.isFinite()) return null
+        if (lat == null || lng == null || !lat.isFinite() || !lng.isFinite()) return null
 
         val fetched = fetchOpenMeteoTomorrow(lat, lng, tomorrowStr, place) ?: return null
         prefs.edit()
             .putString(KEY_FORECAST_DATE, tomorrowStr)
             .putString(KEY_FORECAST_TEMP_MIN, "$FLUTTER_DOUBLE_PREFIX${fetched.tempMin}")
             .putString(KEY_FORECAST_TEMP_MAX, "$FLUTTER_DOUBLE_PREFIX${fetched.tempMax}")
+            .putString(KEY_FORECAST_LAT, "$FLUTTER_DOUBLE_PREFIX$lat")
+            .putString(KEY_FORECAST_LNG, "$FLUTTER_DOUBLE_PREFIX$lng")
             .putLong(KEY_FORECAST_CODE, fetched.weatherCode.toLong())
             .apply {
                 if (fetched.precipProb != null) {
                     putLong(KEY_FORECAST_PRECIP, fetched.precipProb.toLong())
                 } else {
                     remove(KEY_FORECAST_PRECIP)
+                }
+                if (!fetched.place.isNullOrEmpty()) {
+                    putString(KEY_FORECAST_PLACE, fetched.place)
+                } else {
+                    remove(KEY_FORECAST_PLACE)
                 }
             }
             .commit()

@@ -4446,6 +4446,7 @@ class StorageService {
             !name.startsWith('fulook_vid_') &&
             !name.startsWith('fulook_wm_overlay_') &&
             !name.startsWith('fulook_map_overlay_') &&
+            !name.startsWith('fulook_compass_overlay_') &&
             !name.startsWith('fulook_frame_') &&
             !name.startsWith('fulook_exif_')) {
           continue;

@@ -23,6 +23,7 @@ import 'package:fulook/screens/scan_review_screen.dart';
 import 'package:fulook/screens/settings_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
 import 'package:fulook/services/ad_service.dart';
+import 'package:fulook/services/app_update_service.dart';
 import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/native_camera_service.dart';
@@ -647,7 +648,7 @@ class _CameraScreenState extends State<CameraScreen>
       : Future<void>.value();
 
   Future<void> _maybeCheckAutoAppUpdate() async {
-    if (!mounted || !_isAndroid || _isDemoMode) return;
+    if (!mounted || !_isMobile || _isDemoMode) return;
     if (FulookIntroOverlay.isCurrentlyShowing || !_startupPermissionsDone) {
       _deferredUpdateTimer?.cancel();
       _deferredUpdateTimer = Timer(const Duration(milliseconds: 800), () {
@@ -659,28 +660,53 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _checkAutoAppUpdate() async {
-    if (!_isAndroid || _isDemoMode) return;
+    if (!_isMobile || _isDemoMode) return;
     try {
-      final status = await _cameraLensCh.invokeMethod<String>('checkForAppUpdate');
+      final status = await AppUpdateService.instance.checkForUpdate(
+        background: true,
+      );
       if (!mounted) return;
-      if (status == 'available_store') {
+      if (status == AppUpdateStatus.downloaded) {
         ScaffoldMessenger.maybeOf(context)
           ?..clearSnackBars()
           ..showSnackBar(
             SnackBar(
               behavior: SnackBarBehavior.floating,
               duration: const Duration(seconds: 8),
-              content: Text(AppStrings.t('Đã có phiên bản Fulook mới trên Google Play', 'A new version of Fulook is available on Google Play')),
+              content: Text(
+                AppStrings.t(
+                  'Bản cập nhật Fulook đã tải xong. Khởi động lại để cài đặt.',
+                  'A Fulook update is downloaded. Restart to install.',
+                ),
+              ),
+              action: SnackBarAction(
+                label: AppStrings.t('Cài ngay', 'Install'),
+                onPressed: () {
+                  unawaited(
+                    AppUpdateService.instance.completeDownloadedUpdate(),
+                  );
+                },
+              ),
+            ),
+          );
+      } else if (status == AppUpdateStatus.storeOnly) {
+        final storeLabel = Platform.isIOS ? 'App Store' : 'Google Play';
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 8),
+              content: Text(
+                AppStrings.t(
+                  'Đã có phiên bản Fulook mới trên $storeLabel',
+                  'A new version of Fulook is available on $storeLabel',
+                ),
+              ),
               action: SnackBarAction(
                 label: AppStrings.t('Cập nhật', 'Update'),
                 onPressed: () {
-                  unawaited(
-                    _cameraLensCh.invokeMethod<bool>('openExternalUrl', {
-                      'url': 'market://details?id=com.fulook.fulook',
-                      'fallbackUrl':
-                          'https://play.google.com/store/apps/details?id=com.fulook.fulook',
-                    }),
-                  );
+                  unawaited(AppUpdateService.instance.openStoreListing());
                 },
               ),
             ),
@@ -6320,7 +6346,13 @@ class _CameraScreenState extends State<CameraScreen>
       final needsAspectCrop =
           targetAspectRatio != null &&
           settings.aspectRatio != CameraAspectRatio.ratio16_9;
-      final bool attemptedBurn = (settings.showWatermark || needsAspectCrop) && _isMobile;
+      final wantsCompassBurn =
+          settings.showCompassHud &&
+          compassHeading != null &&
+          compassHeading.isFinite;
+      final bool attemptedBurn =
+          (settings.showWatermark || wantsCompassBurn || needsAspectCrop) &&
+          _isMobile;
       if (attemptedBurn) {
         candidateBurnedPath =
             '${rawFile.parent.path}/fulook_vid_wm_${timestamp.microsecondsSinceEpoch}.mp4';
@@ -6343,7 +6375,7 @@ class _CameraScreenState extends State<CameraScreen>
         if (didBurn) {
           burnedTempFile = File(candidateBurnedPath);
           finalVideoFile = burnedTempFile;
-          burnedIn = settings.showWatermark;
+          burnedIn = settings.showWatermark || wantsCompassBurn;
         }
       }
 
@@ -8886,7 +8918,7 @@ class _CameraScreenState extends State<CameraScreen>
                             quarterTurns: compassQt,
                             child: _buildCompassHudPill(
                               colors,
-                              alignLeft: false,
+                              alignLeft: cIsLeft,
                               maxExpandedHeight: math.max(
                                 96.0,
                                 vfSize.height - compassTopY - 24.0,
@@ -11104,12 +11136,18 @@ class _CameraScreenState extends State<CameraScreen>
     );
     final previewScale =
         shortEdge / FulookWatermarkFormatter.referenceShortEdge;
-    final maxWidth = settings.isAttachedMistyMiniMap
-        ? availSpan
-        : math.min(
-            availSpan,
-            shortEdge * FulookWatermarkFormatter.maxWidthFraction,
-          );
+    final hasLiveMiniMapCoords = settings.effectiveMiniMapCoords(
+          gpsLat: _currentPosition?.latitude,
+          gpsLng: _currentPosition?.longitude,
+        ) !=
+        null;
+    final maxWidth = FulookWatermarkFormatter.computeEffectiveWatermarkMaxWidth(
+      settings: settings,
+      availSpan: availSpan,
+      shortEdge: shortEdge,
+      frameScale: previewScale,
+      hasMiniMapCoords: hasLiveMiniMapCoords,
+    );
     final wmAlignment = Alignment(isLeft ? -1.0 : 1.0, isTop ? -1.0 : 1.0);
 
     return Positioned(

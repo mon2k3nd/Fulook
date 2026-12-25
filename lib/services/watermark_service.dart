@@ -944,11 +944,19 @@ class WatermarkService {
         ui.Picture? wmPicture;
         try {
           final availW = math.max(1.0, ovW - margin * 2);
-          final maxTextW = settings.isAttachedMistyMiniMap
-              ? availW
-              : math
-                  .min(availW, minOv * FulookWatermarkFormatter.maxWidthFraction)
-                  .toDouble();
+          final hasMapCoords = settings.effectiveMiniMapCoords(
+                gpsLat: position?.latitude,
+                gpsLng: position?.longitude,
+              ) !=
+              null;
+          final maxTextW =
+              FulookWatermarkFormatter.computeEffectiveWatermarkMaxWidth(
+            settings: settings,
+            availSpan: availW,
+            shortEdge: minOv,
+            frameScale: frameScale,
+            hasMiniMapCoords: hasMapCoords,
+          );
           prepared = await _prepareWatermark(
             settings: settings,
             scale: frameScale,
@@ -1738,19 +1746,25 @@ class WatermarkService {
           iconBox,
         );
         if (logoImage != null) {
+          final imgW = logoImage.width.toDouble();
+          final imgH = logoImage.height.toDouble();
+          final fitScale = math.min(iconBox / imgW, iconBox / imgH);
+          final drawW = imgW * fitScale;
+          final drawH = imgH * fitScale;
+          final dstRect = Rect.fromLTWH(
+            iconRect.left + (iconBox - drawW) / 2.0,
+            iconRect.top + (iconBox - drawH) / 2.0,
+            drawW,
+            drawH,
+          );
           canvas.save();
           canvas.clipRRect(
             RRect.fromRectAndRadius(iconRect, Radius.circular(6.0 * s)),
           );
           canvas.drawImageRect(
             logoImage,
-            Rect.fromLTWH(
-              0,
-              0,
-              logoImage.width.toDouble(),
-              logoImage.height.toDouble(),
-            ),
-            iconRect,
+            Rect.fromLTWH(0, 0, imgW, imgH),
+            dstRect,
             Paint()
               ..filterQuality = FilterQuality.high
               ..isAntiAlias = true,
@@ -2089,14 +2103,19 @@ class WatermarkService {
 
         if (settings.showWatermark) {
           final availableTextWidth = math.max(1.0, outW - margin * 2);
-          final maxTextWidth = settings.isAttachedMistyMiniMap
-              ? availableTextWidth
-              : math
-                  .min(
-                    availableTextWidth,
-                    minDim * FulookWatermarkFormatter.maxWidthFraction,
-                  )
-                  .toDouble();
+          final hasMapCoords = settings.effectiveMiniMapCoords(
+                gpsLat: position?.latitude,
+                gpsLng: position?.longitude,
+              ) !=
+              null;
+          final maxTextWidth =
+              FulookWatermarkFormatter.computeEffectiveWatermarkMaxWidth(
+            settings: settings,
+            availSpan: availableTextWidth,
+            shortEdge: minDim,
+            frameScale: frameScale,
+            hasMiniMapCoords: hasMapCoords,
+          );
 
           prepared = await _prepareWatermark(
             settings: settings,
@@ -2625,13 +2644,15 @@ class WatermarkService {
       );
     }
 
+    final bool renderAttachedMistyMap =
+        hasAttachedMistyMap && miniMapTiles != null && miniMapTiles.isNotEmpty;
     final miniMapScale =
         settings.miniMapSizePercent.clamp(60.0, 150.0) / 100.0;
-    final miniMapSize = hasAttachedMistyMap
+    final miniMapSize = renderAttachedMistyMap
         ? (math.min(196.0 * s, math.max(88.0, innerMaxW * 0.52)) * miniMapScale)
             .clamp(64.0, innerMaxW * 0.68)
         : 0.0;
-    final textColumnMaxW = hasAttachedMistyMap
+    final textColumnMaxW = renderAttachedMistyMap
         ? math.max(40.0, innerMaxW - miniMapSize * 0.58)
         : innerMaxW;
 
@@ -2672,7 +2693,7 @@ class WatermarkService {
       final logoScale =
           (rawLogoPercent.isFinite ? rawLogoPercent : 100.0).clamp(40.0, 300.0) /
               100.0;
-      final baseIconSize = hasAttachedMistyMap
+      final baseIconSize = settings.hasMiniMapEnabled
           ? 40.0
           : (styleIndex == 1 ? 30.0 : (styleIndex == 0 ? 52.0 : 36.0));
       final rawIconSize = baseIconSize * s * logoScale;
@@ -2942,37 +2963,51 @@ class WatermarkService {
 
     void addAddress() {
       if (!showAddress) return;
+      final isMinimal = styleIndex == 1;
+      final isTelemetry = styleIndex == 2;
       addTextBlock(
         cleanAddress,
         TextStyle(
           color: Colors.white,
           fontSize: (styleIndex == 0
                   ? 13.0
-                  : (styleIndex == 4 ? 12.0 : (styleIndex == 2 ? 12.2 : 12.5))) *
+                  : (isMinimal
+                      ? 11.2
+                      : (isTelemetry ? 11.8 : 12.2))) *
               fs,
+          fontFamily: isTelemetry ? 'monospace' : null,
           fontWeight: FontWeight.w700,
-          height: 1.3,
+          height: isMinimal ? 1.22 : 1.3,
           shadows: shadows,
         ),
-        maxLines: 3,
+        maxLines: isMinimal ? 2 : 3,
         ellipsis: '…',
+        bottomGap: (isMinimal ? 1.5 : 2.5) * s,
       );
     }
 
     void addTelemetry() {
       if (telemetryItems.isEmpty) return;
+      final isMinimal = styleIndex == 1;
+      final isTelemetry = styleIndex == 2;
       addTextBlock(
-        telemetryItems.join(styleIndex == 2 ? ' | ' : ' • '),
+        telemetryItems.join(isTelemetry ? ' | ' : ' • '),
         TextStyle(
-          color: styleIndex == 2 ? Colors.white : const Color(0xFFF8FAFC),
-          fontSize: (styleIndex == 0 ? 11.2 : 10.8) * fs,
-          fontFamily: styleIndex == 2 ? 'monospace' : null,
+          color: isTelemetry
+              ? const Color(0xFFBAE6FD)
+              : const Color(0xFFF8FAFC),
+          fontSize: (styleIndex == 0
+                  ? 11.2
+                  : (isMinimal ? 10.0 : 10.8)) *
+              fs,
+          fontFamily: isTelemetry ? 'monospace' : null,
           fontWeight: FontWeight.w600,
           height: 1.28,
           shadows: shadows,
         ),
         maxLines: 3,
         ellipsis: '…',
+        bottomGap: (isMinimal ? 1.5 : 2.5) * s,
       );
     }
 
@@ -3111,7 +3146,7 @@ class WatermarkService {
     double totalH = colH + padY * 2;
     Rect? bgRectOverride;
 
-    if (hasAttachedMistyMap) {
+    if (renderAttachedMistyMap) {
       final loadedTiles = miniMapTiles;
       contentW = innerMaxW;
       contentH = math.max(miniMapSize, colH);
@@ -3142,25 +3177,21 @@ class WatermarkService {
         );
         canvas.save();
         canvas.clipRect(mapRect);
-        if (loadedTiles != null && loadedTiles.isNotEmpty) {
-          final tilePx = miniMapSize * 1.15;
-          final imgPaint = Paint()
-            ..filterQuality = FilterQuality.high
-            ..isAntiAlias = true;
-          for (final entry in loadedTiles.tiles.entries) {
-            final coord = entry.key;
-            final img = entry.value;
-            final left = pinTip.dx + (coord.x - loadedTiles.worldTileX) * tilePx;
-            final top = pinTip.dy + (coord.y - loadedTiles.worldTileY) * tilePx;
-            canvas.drawImageRect(
-              img,
-              Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
-              Rect.fromLTWH(left, top, tilePx + 0.5, tilePx + 0.5),
-              imgPaint,
-            );
-          }
-        } else {
-          _paintOfflineRadarGrid(canvas, mapRect, pinTip, s);
+        final tilePx = miniMapSize * 1.15;
+        final imgPaint = Paint()
+          ..filterQuality = FilterQuality.high
+          ..isAntiAlias = true;
+        for (final entry in loadedTiles.tiles.entries) {
+          final coord = entry.key;
+          final img = entry.value;
+          final left = pinTip.dx + (coord.x - loadedTiles.worldTileX) * tilePx;
+          final top = pinTip.dy + (coord.y - loadedTiles.worldTileY) * tilePx;
+          canvas.drawImageRect(
+            img,
+            Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+            Rect.fromLTWH(left, top, tilePx + 0.5, tilePx + 0.5),
+            imgPaint,
+          );
         }
         canvas.restore();
         final cornerAnchor = Offset(
@@ -3360,14 +3391,19 @@ class WatermarkService {
           ? (refShort * targetAspectRatio).clamp(refShort, 3840.0)
           : refShort;
       final availableTextWidth = math.max(1.0, refFrameW - margin * 2);
-      final maxTextWidth = settings.isAttachedMistyMiniMap
-          ? availableTextWidth
-          : math
-              .min(
-                availableTextWidth,
-                refShort * FulookWatermarkFormatter.maxWidthFraction,
-              )
-              .toDouble();
+      final hasMapCoords = settings.effectiveMiniMapCoords(
+            gpsLat: position?.latitude,
+            gpsLng: position?.longitude,
+          ) !=
+          null;
+      final maxTextWidth =
+          FulookWatermarkFormatter.computeEffectiveWatermarkMaxWidth(
+        settings: settings,
+        availSpan: availableTextWidth,
+        shortEdge: refShort,
+        frameScale: frameScale,
+        hasMiniMapCoords: hasMapCoords,
+      );
 
       prepared = await _prepareWatermark(
         settings: settings,
@@ -3520,6 +3556,81 @@ class WatermarkService {
     }
   }
 
+  Future<({File file, double padPx})?> _renderCompassHudOverlayPngWithMetrics({
+    required SettingsModel settings,
+    required double headingDeg,
+    int width = 720,
+  }) async {
+    ui.Picture? picture;
+    try {
+      final refShort = width.clamp(240, 3840).toDouble();
+      final frameScale =
+          (refShort / FulookWatermarkFormatter.referenceShortEdge)
+              .clamp(0.35, 24.0)
+              .toDouble();
+      final rect = _measureCompassHudRect(
+        outW: refShort.round(),
+        outH: refShort.round(),
+        s: frameScale,
+        headingDeg: headingDeg,
+        settings: settings,
+      );
+      final pad = math.max(8.0, 10.0 * frameScale).ceilToDouble();
+      final imgW = (rect.width + pad * 2).ceil().clamp(2, 1024);
+      final imgH = (rect.height + pad * 2).ceil().clamp(2, 1024);
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, imgW.toDouble(), imgH.toDouble()),
+        Paint()..blendMode = BlendMode.clear,
+      );
+      _paintCompassHudOnCanvas(
+        canvas,
+        outW: imgW,
+        outH: imgH,
+        margin: 0.0,
+        s: frameScale,
+        headingDeg: headingDeg,
+        settings: settings,
+        originOverride: Offset(pad, pad),
+      );
+      picture = recorder.endRecording();
+      final straightRgba = await rasterizePictureVerified(
+        picture,
+        width: imgW,
+        height: imgH,
+        format: ui.ImageByteFormat.rawStraightRgba,
+        isTransparentOverlay: true,
+      );
+      if (straightRgba == null) return null;
+      final pngReq = _PngEncodeRequest(
+        straightRgbaBytes: straightRgba,
+        width: imgW,
+        height: imgH,
+      );
+      final pngBytes = straightRgba.length > 160 * 1024
+          ? await compute(_encodePngFromStraightRgba, pngReq)
+          : _encodePngFromStraightRgba(pngReq);
+
+      Directory tempDir;
+      try {
+        tempDir = await getTemporaryDirectory();
+      } catch (_) {
+        tempDir = Directory.systemTemp;
+      }
+      final file = File(
+        '${tempDir.path}/fulook_compass_overlay_${DateTime.now().microsecondsSinceEpoch}.png',
+      );
+      await file.writeAsBytes(pngBytes, flush: false);
+      return (file: file, padPx: pad);
+    } catch (e) {
+      debugPrint('WatermarkService renderCompassHudOverlayPng error: $e');
+      return null;
+    } finally {
+      picture?.dispose();
+    }
+  }
+
   static const MethodChannel _videoWatermarkChannel =
       MethodChannel('com.fulook.fulook/video_watermark');
 
@@ -3541,11 +3652,14 @@ class WatermarkService {
     int referenceWidth = 720,
   }) async {
     final wantsWatermark = settings.showWatermark;
+    final wantsCompass = settings.showCompassHud &&
+        compassHeading != null &&
+        compassHeading.isFinite;
     final wantsCrop = targetAspectRatio != null &&
         targetAspectRatio.isFinite &&
         targetAspectRatio >= 0.2 &&
         targetAspectRatio <= 5.0;
-    if ((!wantsWatermark && !wantsCrop) ||
+    if ((!wantsWatermark && !wantsCompass && !wantsCrop) ||
         !(Platform.isAndroid || Platform.isIOS)) {
       return false;
     }
@@ -3553,6 +3667,8 @@ class WatermarkService {
     double overlayPadPx = 0.0;
     File? miniMapPng;
     double miniMapPadPx = 0.0;
+    File? compassPng;
+    double compassPadPx = 0.0;
     try {
       if (wantsWatermark) {
         final rendered = await _renderWatermarkOverlayPngWithMetrics(
@@ -3569,7 +3685,9 @@ class WatermarkService {
         );
         overlayPng = rendered?.file;
         overlayPadPx = rendered?.padPx ?? 0.0;
-        if ((overlayPng == null || !await overlayPng.exists()) && !wantsCrop) {
+        if ((overlayPng == null || !await overlayPng.exists()) &&
+            !wantsCompass &&
+            !wantsCrop) {
           return false;
         }
         final mapCoords = settings.effectiveMiniMapCoords(
@@ -3590,6 +3708,20 @@ class WatermarkService {
         }
       }
 
+      if (wantsCompass) {
+        final renderedCompass = await _renderCompassHudOverlayPngWithMetrics(
+          settings: settings,
+          headingDeg: compassHeading,
+          width: referenceWidth,
+        );
+        compassPng = renderedCompass?.file;
+        compassPadPx = renderedCompass?.padPx ?? 0.0;
+      }
+
+      if (overlayPng == null && compassPng == null && !wantsCrop) {
+        return false;
+      }
+
       final res = await _videoWatermarkChannel.invokeMethod<dynamic>(
         'burnWatermark',
         <String, dynamic>{
@@ -3604,6 +3736,11 @@ class WatermarkService {
           if (miniMapPng != null)
             'secondaryPosition': settings.effectiveMiniMapPosition.name,
           if (miniMapPng != null) 'secondaryOverlayPadPx': miniMapPadPx,
+          if (compassPng != null) 'tertiaryPngPath': compassPng.path,
+          if (compassPng != null)
+            'tertiaryPosition':
+                FulookWatermarkFormatter.resolveCompassPosition(settings).name,
+          if (compassPng != null) 'tertiaryOverlayPadPx': compassPadPx,
           if (wantsCrop) 'targetAspectRatio': targetAspectRatio,
         },
       );
@@ -3625,6 +3762,11 @@ class WatermarkService {
       if (miniMapPng != null) {
         try {
           if (await miniMapPng.exists()) await miniMapPng.delete();
+        } catch (_) {}
+      }
+      if (compassPng != null) {
+        try {
+          if (await compassPng.exists()) await compassPng.delete();
         } catch (_) {}
       }
     }
@@ -3710,11 +3852,11 @@ class WatermarkService {
     final vPad = settings.compassHudBackground ? 6.0 * s : 2.0 * s;
     final gap = 6.0 * s;
 
-    const textShadows = [
+    final textShadows = [
       Shadow(
-        color: Color(0xCC000000),
-        blurRadius: 6,
-        offset: Offset(0, 1),
+        color: const Color(0xCC000000),
+        blurRadius: 6.0 * s,
+        offset: Offset(0, 1.0 * s),
       ),
     ];
 

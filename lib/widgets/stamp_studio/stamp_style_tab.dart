@@ -121,12 +121,16 @@ class StampStyleTab extends StatelessWidget {
                       color: c.skyText,
                     ),
                     const SizedBox(width: 5),
-                    Text(
-                      AppStrings.t('Lưu thành mẫu riêng', 'Save as custom preset'),
-                      style: TextStyle(
-                        color: c.skyText,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                    Flexible(
+                      child: Text(
+                        AppStrings.t('Lưu thành mẫu riêng', 'Save as custom preset'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.skyText,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -777,7 +781,12 @@ class StampStyleTab extends StatelessWidget {
       child: StampTactilePressScale(
         onTap: () {
           HapticFeedback.selectionClick();
-          controller.updateSettings(watermarkStyle: meta.index);
+          final preserveLegacyMiniMap =
+              settings.watermarkStyle == 4 && !settings.showMiniMap;
+          controller.updateSettings(
+            watermarkStyle: meta.index,
+            showMiniMap: preserveLegacyMiniMap ? true : null,
+          );
         },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),

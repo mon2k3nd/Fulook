@@ -12,6 +12,7 @@ class GalleryAlbumService extends ChangeNotifier {
   static const String _keyCustomAlbums = 'fulook_gallery_custom_albums_v1';
 
   final Set<String> _favorites = {};
+  final Set<String> _favoriteKeys = {};
   final Map<String, List<String>> _customAlbums = {};
   bool _loaded = false;
   Future<void>? _loadInFlight;
@@ -20,7 +21,57 @@ class GalleryAlbumService extends ChangeNotifier {
   Set<String> get favorites => Set.unmodifiable(_favorites);
   Map<String, List<String>> get customAlbums => Map.unmodifiable(_customAlbums);
 
-  bool isFavorite(String path) => _favorites.contains(path);
+  /// Normalizes a media path into a container-independent key so iOS app
+  /// updates (which rotate `/Containers/Data/Application/<UUID>/`) never break
+  /// Favorites or Custom Albums.
+  static String canonicalMediaKey(String path) {
+    final normalized = path.replaceAll('\\', '/').trim();
+    if (normalized.isEmpty) return '';
+    const anchors = <String>[
+      '/fulook_media/',
+      '/Documents/',
+      '/DCIM/Fulook/',
+      '/Movies/Fulook/',
+    ];
+    for (final anchor in anchors) {
+      final idx = normalized.lastIndexOf(anchor);
+      if (idx >= 0) {
+        return normalized.substring(idx + 1);
+      }
+    }
+    return normalized;
+  }
+
+  void _rebuildFavoriteKeys() {
+    _favoriteKeys
+      ..clear()
+      ..addAll(_favorites.map(canonicalMediaKey));
+  }
+
+  bool isFavorite(String path) {
+    if (_favorites.contains(path)) return true;
+    final key = canonicalMediaKey(path);
+    return key.isNotEmpty && _favoriteKeys.contains(key);
+  }
+
+  bool albumContainsPath(String albumName, String path) {
+    final list = _customAlbums[albumName];
+    if (list == null || list.isEmpty) return false;
+    final key = canonicalMediaKey(path);
+    for (final stored in list) {
+      if (stored == path || canonicalMediaKey(stored) == key) return true;
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  void resetForTesting() {
+    _favorites.clear();
+    _favoriteKeys.clear();
+    _customAlbums.clear();
+    _loaded = false;
+    _loadInFlight = null;
+  }
 
   Future<void> load() {
     if (_loaded) return Future<void>.value();
@@ -30,23 +81,37 @@ class GalleryAlbumService extends ChangeNotifier {
   Future<void> _loadImpl() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final favList = prefs.getStringList(_keyFavorites) ?? const [];
-      _favorites
-        ..clear()
-        ..addAll(favList);
-
-      final rawAlbums = prefs.getString(_keyCustomAlbums);
-      if (rawAlbums != null && rawAlbums.isNotEmpty) {
-        final decoded = jsonDecode(rawAlbums);
-        if (decoded is Map<String, dynamic>) {
-          _customAlbums.clear();
-          decoded.forEach((key, value) {
-            if (value is List) {
-              _customAlbums[key] = value.whereType<String>().toList();
-            }
-          });
-        }
+      try {
+        final favList = prefs.getStringList(_keyFavorites) ?? const [];
+        _favorites
+          ..clear()
+          ..addAll(favList.where((e) => e.trim().isNotEmpty));
+        _rebuildFavoriteKeys();
+      } catch (e) {
+        debugPrint('GalleryAlbumService.load favorites error: $e');
+        _favorites.clear();
+        _favoriteKeys.clear();
       }
+
+      try {
+        final rawAlbums = prefs.getString(_keyCustomAlbums);
+        _customAlbums.clear();
+        if (rawAlbums != null && rawAlbums.isNotEmpty) {
+          final decoded = jsonDecode(rawAlbums);
+          if (decoded is Map<String, dynamic>) {
+            decoded.forEach((key, value) {
+              if (value is List) {
+                _customAlbums[key] =
+                    value.whereType<String>().where((e) => e.trim().isNotEmpty).toList();
+              }
+            });
+          }
+        }
+      } catch (e) {
+        debugPrint('GalleryAlbumService.load albums error: $e');
+        _customAlbums.clear();
+      }
+
       _loaded = true;
       notifyListeners();
     } catch (e) {
@@ -58,11 +123,13 @@ class GalleryAlbumService extends ChangeNotifier {
 
   Future<void> toggleFavorite(String path) async {
     await load();
-    if (_favorites.contains(path)) {
-      _favorites.remove(path);
-    } else {
-      _favorites.add(path);
+    final key = canonicalMediaKey(path);
+    if (isFavorite(path)) {
+      _favorites.removeWhere((p) => p == path || canonicalMediaKey(p) == key);
+    } else if (key.isNotEmpty) {
+      _favorites.add(key);
     }
+    _rebuildFavoriteKeys();
     notifyListeners();
     await _persistFavorites();
   }
@@ -88,10 +155,14 @@ class GalleryAlbumService extends ChangeNotifier {
   Future<void> addPathsToAlbum(String albumName, Iterable<String> paths) async {
     await load();
     final list = _customAlbums.putIfAbsent(albumName, () => <String>[]);
+    final existingKeys = list.map(canonicalMediaKey).toSet();
     bool changed = false;
     for (final p in paths) {
-      if (!list.contains(p)) {
-        list.insert(0, p);
+      final key = canonicalMediaKey(p);
+      if (key.isEmpty) continue;
+      if (!existingKeys.contains(key)) {
+        list.insert(0, key);
+        existingKeys.add(key);
         changed = true;
       }
     }
@@ -101,12 +172,37 @@ class GalleryAlbumService extends ChangeNotifier {
     }
   }
 
+  Future<void> removePathsFromAlbum(
+    String albumName,
+    Iterable<String> paths,
+  ) async {
+    await load();
+    final list = _customAlbums[albumName];
+    if (list == null || list.isEmpty) return;
+    final removeKeys = paths.map(canonicalMediaKey).toSet();
+    final before = list.length;
+    list.removeWhere(
+      (p) => removeKeys.contains(canonicalMediaKey(p)),
+    );
+    if (list.length != before) {
+      notifyListeners();
+      await _persistAlbums();
+    }
+  }
+
   Future<void> removePathEverywhere(String path) async {
     await load();
-    bool favChanged = _favorites.remove(path);
+    final key = canonicalMediaKey(path);
+    final favBefore = _favorites.length;
+    _favorites.removeWhere((p) => p == path || canonicalMediaKey(p) == key);
+    final favChanged = _favorites.length != favBefore;
+    if (favChanged) _rebuildFavoriteKeys();
+
     bool albumChanged = false;
     for (final list in _customAlbums.values) {
-      if (list.remove(path)) albumChanged = true;
+      final before = list.length;
+      list.removeWhere((p) => p == path || canonicalMediaKey(p) == key);
+      if (list.length != before) albumChanged = true;
     }
     if (favChanged || albumChanged) {
       notifyListeners();

@@ -34,10 +34,13 @@ import UserNotifications
   private let dailyReminderIdentifier = "fulook_daily_21h"
   private let integrityKeychainAccount = "fulook_evidence_hmac_v1"
   private let maxLogoPickerBytes = 12 * 1024 * 1024
+  private let maxInspectPickerBytes = 40 * 1024 * 1024
 
   private var pathMonitor: NWPathMonitor?
   private var isNetworkOnline: Bool = true
   private var pendingLogoPickerResult: FlutterResult?
+  private var pendingLogoPickerPreserveMetadata: Bool = false
+  private var pendingLogoPickerMaxBytes: Int = 12 * 1024 * 1024
   private var lastTickSoundTime: TimeInterval = 0
   private var savedScreenBrightness: CGFloat?
   private let geocoder = CLGeocoder()
@@ -320,11 +323,12 @@ import UserNotifications
       return
     }
     let watermarkPngPath = (args["watermarkPngPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let tertiaryPngPath = (args["tertiaryPngPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let targetAspectRatioRaw = (args["targetAspectRatio"] as? NSNumber)?.doubleValue
     let targetAspectRatio: CGFloat? = (targetAspectRatioRaw != nil && targetAspectRatioRaw!.isFinite && targetAspectRatioRaw! >= 0.2 && targetAspectRatioRaw! <= 5.0)
       ? CGFloat(targetAspectRatioRaw!)
       : nil
-    if watermarkPngPath.isEmpty && targetAspectRatio == nil {
+    if watermarkPngPath.isEmpty && tertiaryPngPath.isEmpty && targetAspectRatio == nil {
       result(false)
       return
     }
@@ -335,6 +339,8 @@ import UserNotifications
     let secondaryPngPath = (args["secondaryPngPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let secondaryPosition = (args["secondaryPosition"] as? String) ?? "bottomRight"
     let secondaryOverlayPadPx = CGFloat(min(max((args["secondaryOverlayPadPx"] as? NSNumber)?.doubleValue ?? 0.0, 0.0), 512.0))
+    let tertiaryPosition = (args["tertiaryPosition"] as? String) ?? "topRight"
+    let tertiaryOverlayPadPx = CGFloat(min(max((args["tertiaryOverlayPadPx"] as? NSNumber)?.doubleValue ?? 0.0, 0.0), 512.0))
 
     DispatchQueue.global(qos: .userInitiated).async {
       let inputURL = URL(fileURLWithPath: inputPath)
@@ -353,6 +359,12 @@ import UserNotifications
          let secImage = UIImage(contentsOfFile: secondaryPngPath),
          let secCg = secImage.cgImage {
         cgSecondary = secCg
+      }
+      var cgTertiary: CGImage? = nil
+      if !tertiaryPngPath.isEmpty,
+         let terImage = UIImage(contentsOfFile: tertiaryPngPath),
+         let terCg = terImage.cgImage {
+        cgTertiary = terCg
       }
 
       let asset = AVAsset(url: inputURL)
@@ -429,7 +441,7 @@ import UserNotifications
       videoComposition.frameDuration = CMTime(value: 1, timescale: max(nominalFps, 1))
       videoComposition.instructions = [instruction]
 
-      if cgWatermark != nil || cgSecondary != nil {
+      if cgWatermark != nil || cgSecondary != nil || cgTertiary != nil {
         let minDim = min(renderSize.width, renderSize.height)
         let maxMargin = minDim * 0.25
         let minMargin = min(8.0, maxMargin)
@@ -475,6 +487,9 @@ import UserNotifications
         }
         if let cgSecondary = cgSecondary {
           parentLayer.addSublayer(makeOverlayLayer(cgImg: cgSecondary, pos: secondaryPosition, padPx: secondaryOverlayPadPx))
+        }
+        if let cgTertiary = cgTertiary {
+          parentLayer.addSublayer(makeOverlayLayer(cgImg: cgTertiary, pos: tertiaryPosition, padPx: tertiaryOverlayPadPx))
         }
 
         videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
@@ -651,9 +666,13 @@ import UserNotifications
     let tomorrowIso = isoFormatter.string(from: tomorrowDate)
     let resolvedLang = defaults.string(forKey: "flutter.fulook_resolved_lang_v1") ?? "vi"
     let isEnglish = (resolvedLang != "vi")
+    let cachedForecastLat = readDouble(from: defaults, key: "flutter.fulook_forecast_lat_v1")
+    let cachedForecastLng = readDouble(from: defaults, key: "flutter.fulook_forecast_lng_v1")
+    let sameForecastLocation = cachedForecastLat != nil && cachedForecastLng != nil &&
+      abs(lat - cachedForecastLat!) < 0.05 && abs(lng - cachedForecastLng!) < 0.05
     let placeName = normalizePlaceName(
       defaults.string(forKey: "flutter.fulook_cached_address")
-        ?? defaults.string(forKey: "flutter.fulook_tomorrow_forecast_place_v1")
+        ?? (sameForecastLocation ? defaults.string(forKey: "flutter.fulook_tomorrow_forecast_place_v1") : nil)
     )
 
     let posixLocale = Locale(identifier: "en_US_POSIX")
@@ -709,6 +728,13 @@ import UserNotifications
       defaults.set(forecast.tempMaxC, forKey: "flutter.fulook_tomorrow_forecast_temp_max_v1")
       defaults.set(forecast.weatherCode, forKey: "flutter.fulook_tomorrow_forecast_code_v1")
       defaults.set(forecast.precipProbability, forKey: "flutter.fulook_tomorrow_forecast_precip_prob_v1")
+      defaults.set(lat, forKey: "flutter.fulook_forecast_lat_v1")
+      defaults.set(lng, forKey: "flutter.fulook_forecast_lng_v1")
+      if let placeName = placeName, !placeName.isEmpty {
+        defaults.set(placeName, forKey: "flutter.fulook_tomorrow_forecast_place_v1")
+      } else {
+        defaults.removeObject(forKey: "flutter.fulook_tomorrow_forecast_place_v1")
+      }
 
       let copy = self.buildWeatherNotificationCopy(
         tomorrowIso: tomorrowIso,
@@ -1066,6 +1092,10 @@ import UserNotifications
         result(FlutterMethodNotImplemented)
         return
       }
+      let args = call.arguments as? [String: Any]
+      let preserveMetadata = (args?["preserveMetadata"] as? Bool) ?? false
+      let requestedMax = (args?["maxBytes"] as? NSNumber)?.intValue ?? self.maxLogoPickerBytes
+      let clampedMax = max(1024 * 1024, min(requestedMax, self.maxInspectPickerBytes))
       DispatchQueue.main.async {
         if let existing = self.pendingLogoPickerResult {
           existing(nil)
@@ -1076,6 +1106,8 @@ import UserNotifications
           return
         }
         self.pendingLogoPickerResult = result
+        self.pendingLogoPickerPreserveMetadata = preserveMetadata
+        self.pendingLogoPickerMaxBytes = clampedMax
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.filter = .images
         config.selectionLimit = 1
@@ -1089,7 +1121,11 @@ import UserNotifications
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
     picker.dismiss(animated: true)
     guard let callback = pendingLogoPickerResult else { return }
+    let preserveMetadata = pendingLogoPickerPreserveMetadata
+    let maxBytes = pendingLogoPickerMaxBytes
     pendingLogoPickerResult = nil
+    pendingLogoPickerPreserveMetadata = false
+    pendingLogoPickerMaxBytes = maxLogoPickerBytes
 
     guard let provider = results.first?.itemProvider,
           provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
@@ -1101,20 +1137,48 @@ import UserNotifications
         DispatchQueue.main.async { callback(nil) }
         return
       }
-      // Normalize HEIC/WebP to standard PNG (preserving transparent logos) or JPEG <= 12 MB
-      var normalized: Data? = nil
-      if let img = UIImage(data: rawData) {
-        if let png = img.pngData(), png.count <= self.maxLogoPickerBytes {
-          normalized = png
-        } else if let jpg = img.jpegData(compressionQuality: 0.9), jpg.count <= self.maxLogoPickerBytes {
-          normalized = jpg
+      let isJpeg = rawData.count >= 2 && rawData[0] == 0xFF && rawData[1] == 0xD8
+      let isPng = rawData.count >= 4 &&
+        rawData[0] == 0x89 && rawData[1] == 0x50 && rawData[2] == 0x4E && rawData[3] == 0x47
+      if preserveMetadata || isJpeg || isPng {
+        DispatchQueue.main.async {
+          if rawData.count > maxBytes {
+            callback(FlutterError(
+              code: "FILE_TOO_LARGE",
+              message: "Image exceeds size limit",
+              details: nil
+            ))
+          } else {
+            callback(FlutterStandardTypedData(bytes: rawData))
+          }
         }
-      } else if rawData.count <= self.maxLogoPickerBytes {
+        return
+      }
+      // Normalize HEIC/WebP logos to standard PNG (preserving transparency) or JPEG <= maxBytes
+      var normalized: Data? = nil
+      var tooLarge = false
+      if let img = UIImage(data: rawData) {
+        if let png = img.pngData(), png.count <= maxBytes {
+          normalized = png
+        } else if let jpg = img.jpegData(compressionQuality: 0.9), jpg.count <= maxBytes {
+          normalized = jpg
+        } else {
+          tooLarge = true
+        }
+      } else if rawData.count <= maxBytes {
         normalized = rawData
+      } else {
+        tooLarge = true
       }
       DispatchQueue.main.async {
         if let bytes = normalized {
           callback(FlutterStandardTypedData(bytes: bytes))
+        } else if tooLarge {
+          callback(FlutterError(
+            code: "FILE_TOO_LARGE",
+            message: "Image exceeds size limit",
+            details: nil
+          ))
         } else {
           callback(nil)
         }

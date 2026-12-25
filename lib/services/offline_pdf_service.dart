@@ -29,6 +29,11 @@ class ReportEvidenceItem {
   });
 }
 
+/// Thrown when report generation is cancelled while in progress (e.g., modal closed).
+class ReportCancelledException implements Exception {
+  const ReportCancelledException();
+}
+
 /// Complete generated PDF report bundle including cryptographic manifest and
 /// file-level SHA-256 verification summary.
 @immutable
@@ -41,6 +46,7 @@ class GeneratedReportBundle {
   final int totalCount;
   final int verifiedCount;
   final int tamperedCount;
+  final int missingCount;
   final int unsealedCount;
   final DateTime generatedAt;
 
@@ -53,12 +59,32 @@ class GeneratedReportBundle {
     required this.totalCount,
     required this.verifiedCount,
     required this.tamperedCount,
+    this.missingCount = 0,
     required this.unsealedCount,
     required this.generatedAt,
   });
 
   bool get allVerified =>
-      totalCount > 0 && tamperedCount == 0 && unsealedCount == 0;
+      totalCount > 0 &&
+      tamperedCount == 0 &&
+      missingCount == 0 &&
+      unsealedCount == 0;
+
+  /// Returns a lightweight copy without retaining the full PDF bytes in RAM
+  /// once [file] has been persisted to disk.
+  GeneratedReportBundle withoutBytes() => GeneratedReportBundle(
+        bytes: Uint8List(0),
+        fileName: fileName,
+        file: file,
+        manifestSha256: manifestSha256,
+        pdfSha256: pdfSha256,
+        totalCount: totalCount,
+        verifiedCount: verifiedCount,
+        tamperedCount: tamperedCount,
+        missingCount: missingCount,
+        unsealedCount: unsealedCount,
+        generatedAt: generatedAt,
+      );
 }
 
 class _PdfPageJpegRequest {
@@ -89,6 +115,56 @@ Uint8List _encodePdfPageJpeg(_PdfPageJpegRequest req) {
 
 String _computePdfSha256Isolate(Uint8List bytes) =>
     StorageService.computeBytesSha256(bytes);
+
+List<String?> _computeScanPageHashesIsolate(List<Uint8List> pages) => [
+      for (final p in pages)
+        p.isNotEmpty ? StorageService.computeBytesSha256(p) : null,
+    ];
+
+({int width, int height})? _readImageHeaderDims(Uint8List bytes) {
+  // PNG IHDR
+  if (bytes.length >= 24 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47) {
+    final w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+    final h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+    if (w > 0 && h > 0) return (width: w, height: h);
+  }
+  // JPEG SOF0..SOF15
+  if (bytes.length >= 10 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+    int i = 2;
+    while (i + 8 < bytes.length) {
+      if (bytes[i] != 0xFF) {
+        i++;
+        continue;
+      }
+      while (i < bytes.length && bytes[i] == 0xFF) {
+        i++;
+      }
+      if (i >= bytes.length) break;
+      final marker = bytes[i++];
+      if (marker == 0xD9 || marker == 0xDA) break;
+      if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+      if (i + 1 >= bytes.length) break;
+      final len = (bytes[i] << 8) | bytes[i + 1];
+      if (len < 2 || i + len > bytes.length) break;
+      final isSof = (marker >= 0xC0 && marker <= 0xC3) ||
+          (marker >= 0xC5 && marker <= 0xC7) ||
+          (marker >= 0xC9 && marker <= 0xCB) ||
+          (marker >= 0xCD && marker <= 0xCF);
+      if (isSof && i + 7 < bytes.length) {
+        final h = (bytes[i + 3] << 8) | bytes[i + 4];
+        final w = (bytes[i + 5] << 8) | bytes[i + 6];
+        if (w > 0 && h > 0) return (width: w, height: h);
+        break;
+      }
+      i += len;
+    }
+  }
+  return null;
+}
 
 /// Pure-Dart offline PDF 1.4 field report generator (ZERO external PDF packages).
 /// Renders crisp A4-proportioned (`1240×1754`) Vietnamese UTF-8 daylight pages
@@ -141,6 +217,7 @@ class OfflinePdfService {
     required List<ReportEvidenceItem> items,
     String? inspectorName,
     bool saveToDisk = true,
+    bool Function()? isCancelled,
   }) async {
     final now = DateTime.now();
     final effectiveProject = projectName.trim().isNotEmpty
@@ -151,15 +228,21 @@ class OfflinePdfService {
     final reports = <MediaIntegrityReport>[];
     int verifiedCount = 0;
     int tamperedCount = 0;
+    int missingCount = 0;
     int unsealedCount = 0;
 
     for (final item in items) {
+      if (isCancelled?.call() == true) {
+        throw const ReportCancelledException();
+      }
       final report = await StorageService.instance.verifyMediaIntegrity(item.file);
       reports.add(report);
       if (report.status == IntegrityStatus.verified) {
         verifiedCount++;
       } else if (report.isTampered) {
         tamperedCount++;
+      } else if (report.status == IntegrityStatus.missingFile) {
+        missingCount++;
       } else {
         unsealedCount++;
       }
@@ -187,6 +270,9 @@ class OfflinePdfService {
     final encodedPages = <({Uint8List jpegBytes, int width, int height})>[];
 
     for (int pageIndex = 0; pageIndex < totalPages; pageIndex++) {
+      if (isCancelled?.call() == true) {
+        throw const ReportCancelledException();
+      }
       final start = pageIndex * _itemsPerPage;
       final end = math.min(items.length, start + _itemsPerPage);
       final pageItems =
@@ -208,6 +294,7 @@ class OfflinePdfService {
         manifestSha256: manifestSha256,
         verifiedCount: verifiedCount,
         tamperedCount: tamperedCount,
+        missingCount: missingCount,
       );
 
       encodedPages.add((
@@ -217,11 +304,19 @@ class OfflinePdfService {
       ));
     }
 
+    if (isCancelled?.call() == true) {
+      encodedPages.clear();
+      throw const ReportCancelledException();
+    }
+
     final pdfBytes = buildPdf14Document(encodedPages);
     encodedPages.clear();
     final pdfSha256 = pdfBytes.length > 256 * 1024
         ? await compute(_computePdfSha256Isolate, pdfBytes)
         : StorageService.computeBytesSha256(pdfBytes);
+    if (isCancelled?.call() == true) {
+      throw const ReportCancelledException();
+    }
     final tsSlug = DateFormat('yyyyMMdd_HHmmss').format(now);
     final fileName = 'FULOOK_Report_$tsSlug.pdf';
 
@@ -244,6 +339,7 @@ class OfflinePdfService {
       totalCount: items.length,
       verifiedCount: verifiedCount,
       tamperedCount: tamperedCount,
+      missingCount: missingCount,
       unsealedCount: unsealedCount,
       generatedAt: now,
     );
@@ -323,13 +419,19 @@ class OfflinePdfService {
     final effectiveTitle =
         (title == null || title.trim().isEmpty) ? fallbackTitle : title.trim();
 
+    int totalScanBytes = 0;
+    for (final p in pageBytes) {
+      totalScanBytes += p.length;
+    }
+    final pageHashes = totalScanBytes > 128 * 1024
+        ? await compute(_computeScanPageHashesIsolate, pageBytes)
+        : _computeScanPageHashesIsolate(pageBytes);
+
     final manifestEntries = <({String fileName, String? sha256, String status})>[
       for (int i = 0; i < pageBytes.length; i++)
         (
           fileName: 'scan_page_${(i + 1).toString().padLeft(2, '0')}.jpg',
-          sha256: pageBytes[i].isNotEmpty
-              ? StorageService.computeBytesSha256(pageBytes[i])
-              : null,
+          sha256: pageHashes[i],
           status: 'scanned',
         ),
     ];
@@ -446,9 +548,26 @@ class OfflinePdfService {
 
     try {
       try {
+        // Bound the constraining axis only so tall narrow scans never upscale
+        // past GPU texture limits while preserving exact aspect ratio.
+        final dims = _readImageHeaderDims(rawImageBytes);
+        int? targetW;
+        int? targetH;
+        if (dims != null && dims.width > 0 && dims.height > 0) {
+          final imgAspect = dims.width / dims.height;
+          const pageAspect = _pageWidth / _pageHeight;
+          if (imgAspect >= pageAspect) {
+            if (dims.width > _pageWidth) targetW = _pageWidth;
+          } else {
+            if (dims.height > _pageHeight) targetH = _pageHeight;
+          }
+        } else {
+          targetW = _pageWidth;
+        }
         codec = await ui.instantiateImageCodec(
           rawImageBytes,
-          targetWidth: _pageWidth,
+          targetWidth: targetW,
+          targetHeight: targetH,
         );
         final frame = await codec.getNextFrame();
         decodedPage = frame.image;
@@ -691,6 +810,7 @@ class OfflinePdfService {
     required String manifestSha256,
     required int verifiedCount,
     required int tamperedCount,
+    int missingCount = 0,
   }) async {
     final painters = <TextPainter>[];
     final decodedThumbs = <ui.Image?>[];
@@ -817,15 +937,28 @@ class OfflinePdfService {
         );
 
         final dateStr = DateFormat('HH:mm • dd/MM/yyyy').format(generatedAt);
-        final integritySummary = tamperedCount > 0
-            ? AppStrings.t(
-                'Cảnh báo SHA-256: $tamperedCount tệp không khớp',
-                'SHA-256 warning: $tamperedCount file mismatch',
-              )
-            : AppStrings.t(
-                'SHA-256: $verifiedCount/$totalItemsCount toàn vẹn',
-                'SHA-256: $verifiedCount/$totalItemsCount verified',
-              );
+        final String integritySummary;
+        if (tamperedCount > 0 && missingCount > 0) {
+          integritySummary = AppStrings.t(
+            'Cảnh báo SHA-256: $tamperedCount tệp sửa, $missingCount tệp bị thiếu',
+            'SHA-256 warning: $tamperedCount altered, $missingCount missing',
+          );
+        } else if (tamperedCount > 0) {
+          integritySummary = AppStrings.t(
+            'Cảnh báo SHA-256: $tamperedCount tệp không khớp',
+            'SHA-256 warning: $tamperedCount file mismatch',
+          );
+        } else if (missingCount > 0) {
+          integritySummary = AppStrings.t(
+            'Cảnh báo: $missingCount tệp bị thiếu trên thiết bị',
+            'Warning: $missingCount missing files on device',
+          );
+        } else {
+          integritySummary = AppStrings.t(
+            'SHA-256: $verifiedCount/$totalItemsCount toàn vẹn',
+            'SHA-256: $verifiedCount/$totalItemsCount verified',
+          );
+        }
         final metaLine = [
           AppStrings.t('Ngày xuất: $dateStr', 'Exported: $dateStr'),
           AppStrings.t('$totalItemsCount ảnh/video', '$totalItemsCount media'),
@@ -1150,12 +1283,20 @@ class OfflinePdfService {
               .trim();
           final hasHash = effectiveHash.isNotEmpty;
           final isTampered = report?.isTampered ?? false;
+          final isMissing = report?.status == IntegrityStatus.missingFile;
           final isVerified = report?.isVerified ?? false;
 
           final Color stripBg;
           final Color stripFg;
           final String statusBadge;
-          if (isTampered) {
+          if (isMissing) {
+            stripBg = const Color(0xFFFEF2F2);
+            stripFg = const Color(0xFFDC2626);
+            statusBadge = AppStrings.t(
+              'CẢNH BÁO TỆP BỊ THIẾU',
+              'WARNING: FILE MISSING',
+            );
+          } else if (isTampered) {
             stripBg = const Color(0xFFFEF2F2);
             stripFg = const Color(0xFFDC2626);
             statusBadge = report?.status == IntegrityStatus.metadataTampered

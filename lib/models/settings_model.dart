@@ -1554,7 +1554,8 @@ class SettingsModel {
           PhotoQualityPreset.values,
           PhotoQualityPreset.balanced,
         ),
-        videoFps: (prefs.getInt(_keyVideoFps) == 60) ? 60 : 30,
+        videoFps:
+            (readInt(_keyVideoFps, 30, min: 24, max: 60) == 60) ? 60 : 30,
         videoStabilization: readBool(_keyVideoStabilization, true),
         fieldGloveMode: readBool(_keyFieldGloveMode, false),
         useCustomAddress: readBool(_keyUseCustomAddress, false),
@@ -1589,7 +1590,7 @@ class SettingsModel {
         hasSeenOnboarding: readBool(_keyHasSeenOnboarding, false),
         dailyReminderEnabled: readBool(_keyDailyReminderEnabled, true),
         language: AppLanguage.values.firstWhere(
-          (e) => e.name == prefs.getString(_keyAppLanguage),
+          (e) => e.name == readString(_keyAppLanguage, ''),
           orElse: () => AppLanguage.system,
         ),
       );
@@ -1719,6 +1720,7 @@ class SettingsModel {
         prefs.setBool(_keyCleanNoBgV5Migrated, true),
         prefs.setBool(_keyDefaultsV3Migrated, true),
         prefs.setBool(_keyDefaultsV6Migrated, true),
+        prefs.setBool(_keyDefaultsV7SaveOrigOffMigrated, true),
       ]);
     } catch (e) {
       debugPrint('SettingsModel.save error: $e');
@@ -2633,7 +2635,17 @@ class SettingsController extends ChangeNotifier {
 
   /// Reset all settings back to factory defaults and persist immediately.
   Future<void> resetToDefaults() async {
+    final languageChanged = _settings.language != AppLanguage.system;
     await update(const SettingsModel(), immediate: true);
+    if (languageChanged) {
+      AppStrings.updateFromLanguage(AppLanguage.system);
+      await AppStrings.syncResolvedLanguageToPrefs();
+      unawaited(
+        DailyReminderService.instance
+            .refreshAndReschedule()
+            .catchError((Object _) {}),
+      );
+    }
     unawaited(
       DailyReminderService.instance
           .setEnabled(const SettingsModel().dailyReminderEnabled)

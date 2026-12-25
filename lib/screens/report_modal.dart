@@ -87,6 +87,7 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
   String? _savedPdfName;
   GeneratedReportBundle? _generatedBundle;
   String? _errorMessage;
+  bool _isDisposed = false;
   late final DateTime _openedAt;
 
   late final Future<void> _hydrationFuture;
@@ -99,38 +100,52 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     _hydrationFuture = _hydrateMissingMetadata();
   }
 
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
+  }
+
   Future<void> _hydrateMissingMetadata() async {
     if (_resolvedItems.isEmpty) return;
 
     final updated = List<ReportEvidenceItem>.from(_resolvedItems);
     bool changed = false;
+    const int chunkSize = 8;
 
-    await Future.wait(
-      List.generate(updated.length, (index) async {
-        final item = updated[index];
-        try {
-          if (await item.file.exists()) {
-            _fileDateCache[item.file.path] = await item.file.lastModified();
-          }
-        } catch (_) {}
-
-        if (item.metadata == null) {
+    for (int start = 0; start < updated.length; start += chunkSize) {
+      if (_isDisposed || !mounted) return;
+      final end = (start + chunkSize < updated.length)
+          ? start + chunkSize
+          : updated.length;
+      await Future.wait(
+        List.generate(end - start, (offset) async {
+          final index = start + offset;
+          final item = updated[index];
           try {
-            final loaded = await StorageService.instance.loadMediaMetadata(
-              item.file,
-            );
-            if (loaded != null) {
-              updated[index] = ReportEvidenceItem(
-                file: item.file,
-                metadata: loaded,
-                isVideo: item.isVideo,
-              );
-              changed = true;
+            if (await item.file.exists()) {
+              _fileDateCache[item.file.path] = await item.file.lastModified();
             }
           } catch (_) {}
-        }
-      }),
-    );
+
+          if (item.metadata == null) {
+            try {
+              final loaded = await StorageService.instance.loadMediaMetadata(
+                item.file,
+              );
+              if (loaded != null) {
+                updated[index] = ReportEvidenceItem(
+                  file: item.file,
+                  metadata: loaded,
+                  isVideo: item.isVideo,
+                );
+                changed = true;
+              }
+            } catch (_) {}
+          }
+        }),
+      );
+    }
 
     if (mounted && (changed || _fileDateCache.isNotEmpty)) {
       setState(() => _resolvedItems = updated);
@@ -171,16 +186,20 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
             ? _effectiveInspectorName
             : null,
         saveToDisk: true,
+        isCancelled: () => _isDisposed || !mounted,
       );
-      if (!mounted) return;
+      if (!mounted || _isDisposed) return;
       HapticFeedback.lightImpact();
       setState(() {
-        _generatedBundle = bundle;
+        _generatedBundle =
+            bundle.file != null ? bundle.withoutBytes() : bundle;
         _savedPdfFile = bundle.file;
-        _savedPdfBytes = null;
+        _savedPdfBytes = bundle.file == null ? bundle.bytes : null;
         _savedPdfName = bundle.fileName;
         _isGenerating = false;
       });
+    } on ReportCancelledException {
+      return;
     } on UnsupportedError catch (e) {
       if (!mounted) return;
       setState(() {
@@ -518,17 +537,58 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    _generatedBundle!.tamperedCount > 0
-                        ? AppStrings.t('Cảnh báo: ${_generatedBundle!.tamperedCount}/${_generatedBundle!.totalCount} tệp không khớp SHA-256', 'Warning: ${_generatedBundle!.tamperedCount}/${_generatedBundle!.totalCount} files failed SHA-256')
-                        : AppStrings.t('SHA-256: ${_generatedBundle!.verifiedCount}/${_generatedBundle!.totalCount} tệp đã xác minh', 'SHA-256: ${_generatedBundle!.verifiedCount}/${_generatedBundle!.totalCount} files verified'),
-                    style: TextStyle(
-                      color: _generatedBundle!.tamperedCount > 0
-                          ? c.danger
-                          : c.emerald,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Builder(
+                    builder: (_) {
+                      final b = _generatedBundle!;
+                      final hasAlert = b.tamperedCount > 0 || b.missingCount > 0;
+                      final String summaryText;
+                      final Color summaryColor;
+                      if (b.tamperedCount > 0 && b.missingCount > 0) {
+                        summaryText = AppStrings.t(
+                          'Cảnh báo: ${b.tamperedCount} tệp sai SHA-256 · ${b.missingCount} tệp bị thiếu',
+                          'Warning: ${b.tamperedCount} failed SHA-256 · ${b.missingCount} missing',
+                        );
+                        summaryColor = c.danger;
+                      } else if (b.tamperedCount > 0) {
+                        summaryText = AppStrings.t(
+                          'Cảnh báo: ${b.tamperedCount}/${b.totalCount} tệp không khớp SHA-256',
+                          'Warning: ${b.tamperedCount}/${b.totalCount} files failed SHA-256',
+                        );
+                        summaryColor = c.danger;
+                      } else if (b.missingCount > 0) {
+                        summaryText = AppStrings.t(
+                          'Cảnh báo: ${b.missingCount}/${b.totalCount} tệp bị thiếu trên máy',
+                          'Warning: ${b.missingCount}/${b.totalCount} files missing on device',
+                        );
+                        summaryColor = c.danger;
+                      } else if (b.verifiedCount == 0 && b.totalCount > 0) {
+                        summaryText = AppStrings.t(
+                          'SHA-256: 0/${b.totalCount} tệp đã niêm phong (${b.unsealedCount} chưa niêm phong)',
+                          'SHA-256: 0/${b.totalCount} files sealed (${b.unsealedCount} unsealed)',
+                        );
+                        summaryColor = c.warning;
+                      } else if (!hasAlert && b.unsealedCount > 0) {
+                        summaryText = AppStrings.t(
+                          'SHA-256: ${b.verifiedCount}/${b.totalCount} đã xác minh · ${b.unsealedCount} chưa niêm phong',
+                          'SHA-256: ${b.verifiedCount}/${b.totalCount} verified · ${b.unsealedCount} unsealed',
+                        );
+                        summaryColor = c.warning;
+                      } else {
+                        summaryText = AppStrings.t(
+                          'SHA-256: ${b.verifiedCount}/${b.totalCount} tệp đã xác minh',
+                          'SHA-256: ${b.verifiedCount}/${b.totalCount} files verified',
+                        );
+                        summaryColor = c.emerald;
+                      }
+                      return Text(
+                        summaryText,
+                        style: TextStyle(
+                          color: summaryColor,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      );
+                    },
                   ),
                   const SizedBox(height: 4),
                   Text(

@@ -36,13 +36,13 @@ class AdService {
   // Production Ad Unit IDs
   // ---------------------------------------------------------------------------
   static const String _prodAndroidBannerId =
-      'ca-app-pub-9429562045098639/3590210779';
+      'ca-app-pub-9429562045098639/4371956745';
   static const String _prodIosBannerId = String.fromEnvironment(
     'FULOOK_IOS_BANNER_AD_UNIT_ID',
     defaultValue: _testIosBannerId,
   );
   static const String _prodAndroidInterstitialId =
-      'ca-app-pub-9429562045098639/3980328673';
+      'ca-app-pub-9429562045098639/6955731360';
   static const String _prodIosInterstitialId = String.fromEnvironment(
     'FULOOK_IOS_INTERSTITIAL_AD_UNIT_ID',
     defaultValue: _testIosInterstitialId,

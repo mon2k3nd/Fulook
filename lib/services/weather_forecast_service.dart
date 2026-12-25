@@ -64,8 +64,16 @@ class WeatherForecastService {
   static const String keyForecastPrecipProb =
       'fulook_tomorrow_forecast_precip_prob_v1';
   static const String keyForecastPlace = 'fulook_tomorrow_forecast_place_v1';
+  static const String keyForecastLat = 'fulook_forecast_lat_v1';
+  static const String keyForecastLng = 'fulook_forecast_lng_v1';
 
   static const Duration _requestTimeout = Duration(seconds: 4);
+
+  /// Computes a DST-safe local calendar date offset by [days] from today.
+  static DateTime _localCalendarDateOffset(int days) {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day + days);
+  }
 
   /// Returns real tomorrow's weather forecast for [latitude]/[longitude] or
   /// the cached coordinates in `SharedPreferences`.
@@ -78,28 +86,31 @@ class WeatherForecastService {
     String? placeName,
     bool forceRefresh = false,
   }) async {
-    final tomorrow = DateTime.now().add(const Duration(days: 1));
+    final tomorrow = _localCalendarDateOffset(1);
     final tomorrowIso = formatDateIso(tomorrow);
 
     final prefs = await SharedPreferences.getInstance();
     final lat = latitude ?? prefs.getDouble(keyCachedLat);
     final lng = longitude ?? prefs.getDouble(keyCachedLng);
 
-    if (!forceRefresh) {
-      final cachedLat = prefs.getDouble('fulook_forecast_lat_v1');
-      final cachedLng = prefs.getDouble('fulook_forecast_lng_v1');
-      final sameLocation = lat == null ||
-          lng == null ||
-          cachedLat == null ||
-          cachedLng == null ||
-          ((lat - cachedLat).abs() < 0.05 && (lng - cachedLng).abs() < 0.05);
-      if (sameLocation) {
-        final cached = await getCachedTomorrowForecast(
-          expectedDateIso: tomorrowIso,
-        );
-        if (cached != null) {
-          return cached;
-        }
+    final cachedLat = prefs.getDouble(keyForecastLat);
+    final cachedLng = prefs.getDouble(keyForecastLng);
+    final bool sameLocation;
+    if (lat == null || lng == null) {
+      sameLocation = true;
+    } else if (cachedLat == null || cachedLng == null) {
+      sameLocation = false;
+    } else {
+      sameLocation =
+          (lat - cachedLat).abs() < 0.05 && (lng - cachedLng).abs() < 0.05;
+    }
+
+    if (!forceRefresh && sameLocation) {
+      final cached = await getCachedTomorrowForecast(
+        expectedDateIso: tomorrowIso,
+      );
+      if (cached != null) {
+        return cached;
       }
     }
 
@@ -110,7 +121,7 @@ class WeatherForecastService {
     final resolvedPlace = _normalizePlace(
       placeName ??
           prefs.getString(keyCachedAddress) ??
-          prefs.getString(keyForecastPlace),
+          (sameLocation ? prefs.getString(keyForecastPlace) : null),
     );
 
     final fetched = await _fetchOpenMeteoForDate(
@@ -123,12 +134,14 @@ class WeatherForecastService {
 
     if (fetched != null) {
       await _persistForecast(prefs, fetched);
-      await prefs.setDouble('fulook_forecast_lat_v1', lat);
-      await prefs.setDouble('fulook_forecast_lng_v1', lng);
+      await prefs.setDouble(keyForecastLat, lat);
+      await prefs.setDouble(keyForecastLng, lng);
       return fetched;
     }
 
-    return getCachedTomorrowForecast(expectedDateIso: tomorrowIso);
+    return sameLocation
+        ? getCachedTomorrowForecast(expectedDateIso: tomorrowIso)
+        : null;
   }
 
   /// Fetches real weather forecast for [daysAhead] days from today (e.g. `2`
@@ -154,12 +167,18 @@ class WeatherForecastService {
     final lng = longitude ?? prefs.getDouble(keyCachedLng);
     if (lat == null || lng == null) return null;
 
-    final targetDate = DateTime.now().add(Duration(days: daysAhead));
+    final targetDate = _localCalendarDateOffset(daysAhead);
     final targetIso = formatDateIso(targetDate);
+    final cachedLat = prefs.getDouble(keyForecastLat);
+    final cachedLng = prefs.getDouble(keyForecastLng);
+    final sameLocation = cachedLat != null &&
+        cachedLng != null &&
+        (lat - cachedLat).abs() < 0.05 &&
+        (lng - cachedLng).abs() < 0.05;
     final resolvedPlace = _normalizePlace(
       placeName ??
           prefs.getString(keyCachedAddress) ??
-          prefs.getString(keyForecastPlace),
+          (sameLocation ? prefs.getString(keyForecastPlace) : null),
     );
 
     return _fetchOpenMeteoForDate(
@@ -177,8 +196,7 @@ class WeatherForecastService {
     String? expectedDateIso,
   }) async {
     final targetIso =
-        expectedDateIso ??
-        formatDateIso(DateTime.now().add(const Duration(days: 1)));
+        expectedDateIso ?? formatDateIso(_localCalendarDateOffset(1));
     final prefs = await SharedPreferences.getInstance();
 
     final date = prefs.getString(keyForecastDate);
@@ -320,6 +338,8 @@ class WeatherForecastService {
     await prefs.setInt(keyForecastPrecipProb, forecast.precipProbability);
     if (forecast.placeName != null && forecast.placeName!.isNotEmpty) {
       await prefs.setString(keyForecastPlace, forecast.placeName!);
+    } else {
+      await prefs.remove(keyForecastPlace);
     }
   }
 

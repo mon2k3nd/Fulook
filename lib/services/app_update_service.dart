@@ -47,6 +47,7 @@ class AppUpdateService extends ChangeNotifier {
       : 'https://apps.apple.com/search?term=Fulook';
 
   bool _initialized = false;
+  Future<void>? _initInFlight;
   bool _handlerRegistered = false;
 
   String _versionName = '1.0.4';
@@ -114,22 +115,29 @@ class AppUpdateService extends ChangeNotifier {
     return false;
   }
 
-  Future<void> init() async {
+  Future<void> init() {
     _ensureHandlerRegistered();
-    if (_initialized) return;
-    _initialized = true;
+    if (_initialized) return Future<void>.value();
+    return _initInFlight ??= _initImpl();
+  }
 
+  Future<void> _initImpl() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      _autoDownloadUpdates = prefs.getBool(_keyAutoBgUpdate) ?? true;
-      final lastMs = prefs.getInt(_keyLastCheckedMs);
-      if (lastMs != null && lastMs > 0) {
-        _lastCheckedAt = DateTime.fromMillisecondsSinceEpoch(lastMs);
-      }
-    } catch (_) {}
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        _autoDownloadUpdates = prefs.getBool(_keyAutoBgUpdate) ?? true;
+        final lastMs = prefs.getInt(_keyLastCheckedMs);
+        if (lastMs != null && lastMs > 0) {
+          _lastCheckedAt = DateTime.fromMillisecondsSinceEpoch(lastMs);
+        }
+      } catch (_) {}
 
-    await refreshBuildInfo();
-    notifyListeners();
+      await refreshBuildInfo();
+      _initialized = true;
+      notifyListeners();
+    } finally {
+      _initInFlight = null;
+    }
   }
 
   void _ensureHandlerRegistered() {
@@ -224,9 +232,11 @@ class AppUpdateService extends ChangeNotifier {
   }
 
   Future<bool> _isDeviceOnline() async {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
-        final online = await _networkCh.invokeMethod<bool>('isOnline');
+        final online = await _networkCh
+            .invokeMethod<bool>('isOnline')
+            .timeout(const Duration(milliseconds: 500));
         if (online != null) return online;
       } catch (_) {}
     }
@@ -329,12 +339,19 @@ class AppUpdateService extends ChangeNotifier {
     HttpClient? client;
     try {
       client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
-      final uri = Uri.parse(
-        'https://itunes.apple.com/lookup?bundleId=$_bundleId&country=vn',
-      );
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 4));
-      final res = await req.close().timeout(const Duration(seconds: 4));
-      if (res.statusCode == 200) {
+
+      Future<({int statusCode, Map<String, dynamic>? firstItem})> queryLookup(
+        Uri uri,
+      ) async {
+        final req = await client!.getUrl(uri).timeout(const Duration(seconds: 4));
+        final res = await req.close().timeout(const Duration(seconds: 4));
+        if (res.statusCode != 200) {
+          await res.drain<void>().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {},
+          );
+          return (statusCode: res.statusCode, firstItem: null);
+        }
         final body = await utf8
             .decodeStream(res)
             .timeout(const Duration(seconds: 4));
@@ -342,32 +359,47 @@ class AppUpdateService extends ChangeNotifier {
         if (decoded is Map<String, dynamic>) {
           final results = decoded['results'];
           if (results is List && results.isNotEmpty && results.first is Map) {
-            final item = Map<String, dynamic>.from(results.first as Map);
-            final storeVer = item['version']?.toString().trim() ?? '';
-            final trackUrl = item['trackViewUrl']?.toString().trim();
-            if (trackUrl != null && trackUrl.isNotEmpty) {
-              _iosStoreTrackUrl = trackUrl;
-            }
-            await _recordCheckedNow();
-            if (storeVer.isNotEmpty && isNewerSemver(storeVer, _versionName)) {
-              _availableStoreVersion = storeVer;
-              _status = AppUpdateStatus.storeOnly;
-            } else {
-              _status = AppUpdateStatus.upToDate;
-            }
-            notifyListeners();
-            return _status;
+            return (
+              statusCode: 200,
+              firstItem: Map<String, dynamic>.from(results.first as Map),
+            );
           }
         }
-      } else {
-        await res.drain<void>().timeout(
-          const Duration(seconds: 2),
-          onTimeout: () {},
+        return (statusCode: 200, firstItem: null);
+      }
+
+      // Query global storefront first; fall back to Vietnam storefront if empty.
+      var lookup = await queryLookup(
+        Uri.parse('https://itunes.apple.com/lookup?bundleId=$_bundleId'),
+      );
+      if (lookup.statusCode == 200 && lookup.firstItem == null) {
+        lookup = await queryLookup(
+          Uri.parse(
+            'https://itunes.apple.com/lookup?bundleId=$_bundleId&country=vn',
+          ),
         );
       }
-      await _recordCheckedNow();
+
+      if (lookup.statusCode == 200 && lookup.firstItem != null) {
+        final item = lookup.firstItem!;
+        final storeVer = item['version']?.toString().trim() ?? '';
+        final trackUrl = item['trackViewUrl']?.toString().trim();
+        if (trackUrl != null && trackUrl.isNotEmpty) {
+          _iosStoreTrackUrl = trackUrl;
+        }
+        await _recordCheckedNow();
+        if (storeVer.isNotEmpty && isNewerSemver(storeVer, _versionName)) {
+          _availableStoreVersion = storeVer;
+          _status = AppUpdateStatus.storeOnly;
+        } else {
+          _status = AppUpdateStatus.upToDate;
+        }
+        notifyListeners();
+        return _status;
+      }
+
       if (!background) {
-        _status = AppUpdateStatus.upToDate;
+        _status = AppUpdateStatus.unavailable;
         notifyListeners();
       }
       return _status;
@@ -505,6 +537,7 @@ class AppUpdateService extends ChangeNotifier {
   @visibleForTesting
   void debugResetForTest() {
     _initialized = false;
+    _initInFlight = null;
     _versionName = '1.0.4';
     _buildNumber = 14;
     _installerPackage = '';
