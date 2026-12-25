@@ -550,9 +550,9 @@ class MainActivity : FlutterActivity() {
                 }
                 "getAppVersion" -> {
                     val ver = try {
-                        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.4"
+                        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.5"
                     } catch (_: Exception) {
-                        "1.0.4"
+                        "1.0.5"
                     }
                     result.success(ver)
                 }
@@ -968,7 +968,7 @@ class MainActivity : FlutterActivity() {
     private fun handleGetAppBuildInfo(result: MethodChannel.Result) {
         try {
             val pkgInfo = packageManager.getPackageInfo(packageName, 0)
-            val versionName = pkgInfo.versionName ?: "1.0.4"
+            val versionName = pkgInfo.versionName ?: "1.0.5"
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pkgInfo.longVersionCode
             } else {
@@ -997,8 +997,8 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             result.success(
                 mapOf(
-                    "versionName" to "1.0.4",
-                    "versionCode" to 14L,
+                    "versionName" to "1.0.5",
+                    "versionCode" to 15L,
                     "installerPackage" to "",
                     "packageName" to packageName,
                     "sdkInt" to Build.VERSION.SDK_INT,

@@ -88,7 +88,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _isAdBannerVisible = false;
 
   Timer? _clockTimer;
-  String _appVersion = '1.0.4';
+  String _appVersion = '1.0.5';
   int _cacheBytes = 0;
 
 

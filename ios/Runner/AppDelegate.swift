@@ -180,9 +180,9 @@ import UserNotifications
       switch call.method {
       case "getAppBuildInfo":
         let info = Bundle.main.infoDictionary
-        let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
-        let buildStr = (info?["CFBundleVersion"] as? String) ?? "14"
-        let versionCode = Int(buildStr) ?? 14
+        let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.5"
+        let buildStr = (info?["CFBundleVersion"] as? String) ?? "15"
+        let versionCode = Int(buildStr) ?? 15
         let bundleId = Bundle.main.bundleIdentifier ?? "com.fulook.fulook"
         result([
           "versionName": versionName,
@@ -1033,8 +1033,8 @@ import UserNotifications
       switch call.method {
       case "getAppVersion":
         let info = Bundle.main.infoDictionary
-        let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
-        let buildStr = (info?["CFBundleVersion"] as? String) ?? "14"
+        let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.5"
+        let buildStr = (info?["CFBundleVersion"] as? String) ?? "15"
         result("\(versionName)+\(buildStr)")
       case "consumeLaunchMode":
         let mode = AppDelegate.pendingLaunchMode

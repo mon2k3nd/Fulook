@@ -50,8 +50,8 @@ class AppUpdateService extends ChangeNotifier {
   Future<void>? _initInFlight;
   bool _handlerRegistered = false;
 
-  String _versionName = '1.0.4';
-  int _buildNumber = 14;
+  String _versionName = '1.0.5';
+  int _buildNumber = 15;
   String _installerPackage = '';
   AppUpdateStatus _status = AppUpdateStatus.idle;
   int? _availableVersionCode;
@@ -538,8 +538,8 @@ class AppUpdateService extends ChangeNotifier {
   void debugResetForTest() {
     _initialized = false;
     _initInFlight = null;
-    _versionName = '1.0.4';
-    _buildNumber = 14;
+    _versionName = '1.0.5';
+    _buildNumber = 15;
     _installerPackage = '';
     _status = AppUpdateStatus.idle;
     _availableVersionCode = null;
