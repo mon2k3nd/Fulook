@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:material_ui/material_ui.dart';
@@ -15,24 +13,19 @@ import 'package:video_player/video_player.dart';
 import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
+import 'package:fulook/screens/integrity_verify_screen.dart';
 import 'package:fulook/screens/report_modal.dart';
 import 'package:fulook/services/gallery_album_service.dart';
 import 'package:fulook/services/location_service.dart';
-import 'package:fulook/services/logo_picker.dart';
 import 'package:fulook/services/offline_pdf_service.dart';
 import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/fulook_coach_marks.dart';
 import 'package:fulook/widgets/fulook_feedback.dart';
-import 'package:fulook/widgets/gallery/gallery_batch_audit_sheet.dart';
 import 'package:fulook/widgets/gallery/gallery_video_player.dart';
+import 'package:fulook/widgets/gallery/media_details_sheet.dart';
 import 'package:fulook/widgets/gallery/offline_map_view.dart';
-
-String _computeExternalStrippedSha256Isolate(Uint8List bytes) {
-  final stripped = StorageService.stripFulookEmbeddedMetadataFromBytes(bytes);
-  return StorageService.computeBytesSha256(stripped ?? bytes);
-}
 
 enum GalleryViewMode { photos, map }
 
@@ -618,17 +611,23 @@ class _GalleryScreenState extends State<GalleryScreen>
     }
   }
 
-  Rect? _shareOriginRect() {
+  Rect _shareOriginRect() {
     final box = context.findRenderObject() as RenderBox?;
     if (box != null && box.hasSize && box.attached) {
       final origin = box.localToGlobal(Offset.zero);
       if (box.size.width > 0 && box.size.height > 0) {
-        return origin & box.size;
+        return Rect.fromCenter(
+          center: origin + Offset(box.size.width * 0.5, box.size.height * 0.5),
+          width: 2,
+          height: 2,
+        );
       }
     }
     final size = MediaQuery.maybeSizeOf(context);
-    if (size == null || size.width <= 0 || size.height <= 0) return null;
-    return Rect.fromLTWH(size.width * 0.5 - 1, size.height * 0.5 - 1, 2, 2);
+    if (size != null && size.width > 0 && size.height > 0) {
+      return Rect.fromLTWH(size.width * 0.5 - 1, size.height * 0.5 - 1, 2, 2);
+    }
+    return const Rect.fromLTWH(0, 0, 1, 1);
   }
 
   Future<void> _loadSavedPdfs() async {
@@ -1824,6 +1823,7 @@ class _GalleryScreenState extends State<GalleryScreen>
       builder: (sheetCtx) {
         final isPro = ProService.instance.isPro;
         Widget sheetItem({
+          Key? key,
           required IconData icon,
           required String title,
           Color? iconColor,
@@ -1832,6 +1832,7 @@ class _GalleryScreenState extends State<GalleryScreen>
           required VoidCallback onTap,
         }) {
           return ListTile(
+            key: key,
             enabled: enabled,
             leading: Icon(
               icon,
@@ -1925,18 +1926,14 @@ class _GalleryScreenState extends State<GalleryScreen>
                     onTap: () => unawaited(_exportTodayPdfReport()),
                   ),
                   sheetItem(
+                    key: const ValueKey('gallery_open_integrity_verify_btn'),
                     icon: Icons.verified_user_outlined,
-                    title: AppStrings.t('Kiểm tra toàn vẹn SHA-256', 'SHA-256 Integrity Audit'),
+                    title: AppStrings.t(
+                      'Kiểm tra tính toàn vẹn',
+                      'Integrity Verification',
+                    ),
                     iconColor: c.skyText,
-                    enabled: _photos.isNotEmpty,
-                    showProBadge: !isPro,
-                    onTap: () => unawaited(_showBatchIntegrityAuditSheet()),
-                  ),
-                  sheetItem(
-                    icon: Icons.document_scanner_outlined,
-                    title: AppStrings.t('Kiểm tra ảnh Fulook từ máy', 'Scan Fulook photos on device'),
-                    showProBadge: !isPro,
-                    onTap: () => unawaited(_inspectExternalFulookPhoto()),
+                    onTap: () => unawaited(_openIntegrityVerifyScreen()),
                   ),
                   sheetItem(
                     icon: Icons.cleaning_services_outlined,
@@ -1997,199 +1994,12 @@ class _GalleryScreenState extends State<GalleryScreen>
     }
   }
 
-  Future<void> _inspectExternalFulookPhoto() async {
+  Future<void> _openIntegrityVerifyScreen() async {
     HapticFeedback.selectionClick();
-    if (!await ProService.requirePro(
-      context,
-      featureTitle: AppStrings.t(
-        'Kiểm tra ảnh Fulook từ ngoài thiết bị',
-        'Inspect external Fulook photo',
-      ),
-    )) {
-      return;
-    }
     if (!mounted) return;
-    final picked = await pickImageBytesDetailed(
-      preserveMetadata: true,
-      maxBytes: defaultMaxInspectPickerBytes,
-    );
-    if (!mounted) return;
-    if (picked.tooLarge) {
-      FulookFeedback.showError(
-        context,
-        AppStrings.t(
-          'Ảnh vượt quá giới hạn 32 MB nên không thể kiểm tra metadata.',
-          'Photo exceeds the 32 MB inspection limit.',
-        ),
-        duration: const Duration(seconds: 3),
-      );
-      return;
-    }
-    final bytes = picked.bytes;
-    if (bytes == null || bytes.isEmpty) return;
-    final meta = StorageService.extractFulookMetadataFromImageBytes(bytes);
-    bool? hashMatches;
-    String? liveHash;
-    final storedHash = meta?.sha256Hash?.trim() ?? '';
-    if (meta != null && storedHash.isNotEmpty) {
-      try {
-        final computedHash = await compute(
-          _computeExternalStrippedSha256Isolate,
-          bytes,
-        );
-        liveHash = computedHash;
-        hashMatches = computedHash.toLowerCase() == storedHash.toLowerCase();
-      } catch (_) {
-        hashMatches = null;
-      }
-    }
-    if (!mounted) return;
-    final c = context.fulook;
-    await showDialog<void>(
-      context: context,
-      builder: (dialogCtx) => AlertDialog(
-        backgroundColor: c.bgCard,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Text(
-          meta != null
-              ? AppStrings.t('Đã đọc thông số Fulook', 'Fulook metadata found')
-              : AppStrings.t('Không thấy thông số Fulook', 'No Fulook metadata found'),
-          style: TextStyle(color: c.ink, fontSize: 16, fontWeight: FontWeight.w700),
-        ),
-        content: meta == null
-            ? Text(
-                AppStrings.t('Ảnh này chưa có dữ liệu gốc nhúng của Fulook (có thể đã bị nén lại qua mạng xã hội hoặc chụp bằng app khác).', 'This photo has no embedded Fulook metadata (it may have been compressed by social apps or taken with another camera).'),
-                style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.4),
-              )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    AppStrings.t('Thời gian: ${DateFormat('HH:mm · dd/MM/yyyy').format(meta.timestamp)}', 'Time: ${DateFormat('HH:mm · dd/MM/yyyy').format(meta.timestamp)}'),
-                    style: TextStyle(color: c.ink, fontSize: 13),
-                  ),
-                  if ((meta.address ?? '').trim().isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      AppStrings.t('Địa chỉ: ${meta.address!.trim()}', 'Address: ${meta.address!.trim()}'),
-                      style: TextStyle(color: c.ink, fontSize: 13),
-                    ),
-                  ],
-                  if (meta.latitude != null && meta.longitude != null) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      AppStrings.t('Tọa độ: ${meta.latitude!.toStringAsFixed(6)}, ${meta.longitude!.toStringAsFixed(6)}', 'Coordinates: ${meta.latitude!.toStringAsFixed(6)}, ${meta.longitude!.toStringAsFixed(6)}'),
-                      style: TextStyle(
-                        color: c.skyText,
-                        fontSize: 12.5,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                  if (meta.projectName.trim().isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      AppStrings.t('Dự án: ${meta.projectName.trim()}', 'Project: ${meta.projectName.trim()}'),
-                      style: TextStyle(color: c.ink2, fontSize: 12.5),
-                    ),
-                  ],
-                  if (storedHash.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: hashMatches == true
-                            ? c.emeraldTint
-                            : (hashMatches == false ? c.dangerTint : c.bgControl),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                hashMatches == true
-                                    ? Icons.verified_rounded
-                                    : (hashMatches == false
-                                        ? Icons.gpp_bad_rounded
-                                        : Icons.info_outline_rounded),
-                                size: 16,
-                                color: hashMatches == true
-                                    ? c.emerald
-                                    : (hashMatches == false ? c.danger : c.ink2),
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  hashMatches == true
-                                      ? AppStrings.t(
-                                          'SHA-256 hợp lệ · Ảnh nguyên bản',
-                                          'SHA-256 verified · Unaltered pixels',
-                                        )
-                                      : (hashMatches == false
-                                          ? AppStrings.t(
-                                              'CẢNH BÁO: SHA-256 không khớp — Ảnh đã bị chỉnh sửa hoặc nén lại!',
-                                              'WARNING: SHA-256 mismatch — Photo pixels were altered or re-encoded!',
-                                            )
-                                          : AppStrings.t(
-                                              'SHA-256 chưa thể xác thực trực tiếp',
-                                              'SHA-256 could not be verified',
-                                            )),
-                                  style: TextStyle(
-                                    color: hashMatches == true
-                                        ? c.emerald
-                                        : (hashMatches == false
-                                            ? c.danger
-                                            : c.ink),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'SHA-256: ${storedHash.substring(0, math.min(16, storedHash.length))}...',
-                            style: TextStyle(
-                              color: hashMatches == true
-                                  ? c.emerald
-                                  : (hashMatches == false ? c.danger : c.ink2),
-                              fontSize: 11.5,
-                              fontFamily: 'monospace',
-                            ),
-                          ),
-                          if (hashMatches == false &&
-                              liveHash != null &&
-                              liveHash.isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              '${AppStrings.t('Thực tế', 'Actual')}: ${liveHash.substring(0, math.min(16, liveHash.length))}...',
-                              style: TextStyle(
-                                color: c.danger,
-                                fontSize: 11,
-                                fontFamily: 'monospace',
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(),
-            child: Text(AppStrings.t('Đóng', 'Close'), style: TextStyle(color: c.skyText)),
-          ),
-        ],
+    await Navigator.of(context).push<void>(
+      FulookTransitions.slideFadeRoute<void>(
+        page: IntegrityVerifyScreen(initialFiles: _photos),
       ),
     );
   }
@@ -2296,26 +2106,6 @@ class _GalleryScreenState extends State<GalleryScreen>
     );
   }
 
-  Future<void> _showBatchIntegrityAuditSheet() async {
-    HapticFeedback.selectionClick();
-    if (!await ProService.requirePro(
-      context,
-      featureTitle: AppStrings.t(
-        'Kiểm định toàn vẹn SHA-256 hàng loạt',
-        'Batch SHA-256 Integrity Audit',
-      ),
-    )) {
-      return;
-    }
-    if (!mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => BatchIntegrityAuditSheet(files: _photos),
-    );
-  }
-
   Widget _buildSearchDrawer(FulookColors c, EdgeInsets padding) {
     return AnimatedSize(
       duration: const Duration(milliseconds: 160),
@@ -2341,6 +2131,7 @@ class _GalleryScreenState extends State<GalleryScreen>
                         _searchQuery = val;
                       });
                     },
+                    onTapOutside: (_) => _searchFocusNode.unfocus(),
                     textInputAction: TextInputAction.search,
                     style: TextStyle(
                       color: c.ink,
@@ -2667,6 +2458,7 @@ class _GalleryScreenState extends State<GalleryScreen>
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680),
           child: ListView.separated(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: EdgeInsets.fromLTRB(
               padding.left + 16,
               8,
@@ -2873,7 +2665,6 @@ class _GalleryScreenState extends State<GalleryScreen>
       (GalleryFilter.today, AppStrings.t('Hôm nay', 'Today')),
       (GalleryFilter.project, projectChip),
       (GalleryFilter.noted, AppStrings.t('Có ghi chú', 'Noted')),
-      (GalleryFilter.verified, 'SHA-256'),
     ];
     final activeSecondary = _activeCustomAlbum == null
         ? secondaryChips.where((e) => e.$1 == _activeFilter).firstOrNull
@@ -3266,6 +3057,7 @@ class _GalleryScreenState extends State<GalleryScreen>
           backgroundColor: c.bgCard,
           onRefresh: () => _loadPhotos(showSpinner: false),
           child: CustomScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: _buildGroupedDateSlivers(
               c: c,
@@ -4166,7 +3958,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       _isStamping ||
       _isCropping ||
       _isEnhancing;
-  bool _showExifDrawer = false;
   bool _showNoteDrawer = false;
   bool _isEditFooterOpen = false;
   bool _isSavingNote = false;
@@ -4182,9 +3973,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   final Map<String, int> _fileSizeMap = {};
   final Map<String, ({Duration duration, Size size, MediaMetadata? metadata})>
   _videoInfoMap = {};
-  final Map<String, MediaIntegrityReport> _integrityMap = {};
-  final Set<String> _verifyingPaths = {};
-  final Set<String> _sealingPaths = {};
 
   @override
   void initState() {
@@ -4268,125 +4056,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     } else if (_photos.isNotEmpty && _photos[_currentIndex].path == path) {
       _syncNoteTextForCurrent();
     }
-
-    if (mounted) {
-      unawaited(_verifyMediaFile(file));
-    }
-  }
-
-  Future<void> _verifyMediaFile(File file, {bool showToast = false}) async {
-    final path = file.path;
-    if (_verifyingPaths.contains(path)) return;
-    if (mounted) {
-      setState(() => _verifyingPaths.add(path));
-    }
-    try {
-      final report = await StorageService.instance.verifyMediaIntegrity(file);
-      if (!mounted) return;
-      setState(() {
-        _verifyingPaths.remove(path);
-        _integrityMap[path] = report;
-      });
-      if (showToast) {
-        final uiMeta = galleryIntegrityUiMeta(context.fulook, report.status);
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(uiMeta.label),
-              duration: const Duration(seconds: 2),
-            ),
-          );
-      }
-    } catch (_) {
-      if (mounted) setState(() => _verifyingPaths.remove(path));
-    }
-  }
-
-  Future<void> _sealCurrentMedia(File file) async {
-    final path = file.path;
-    if (_sealingPaths.contains(path)) return;
-    HapticFeedback.mediumImpact();
-    setState(() => _sealingPaths.add(path));
-    try {
-      final updated = await StorageService.instance.sealExistingMedia(file);
-      if (!mounted) return;
-      if (updated != null) {
-        _metadataMap[path] = updated;
-      }
-      _integrityMap.remove(path);
-      setState(() => _sealingPaths.remove(path));
-      await _verifyMediaFile(file, showToast: true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _sealingPaths.remove(path));
-      FulookFeedback.showError(
-        context,
-        e,
-        fallback: AppStrings.t('Không thể niêm phong tệp lúc này.', 'Unable to seal file right now.'),
-      );
-    }
-  }
-
-  Future<void> _copySha256Sum(
-    File file,
-    MediaIntegrityReport? report,
-    MediaMetadata? meta,
-  ) async {
-    final hash = report?.liveSha256 ?? report?.storedSha256 ?? meta?.sha256Hash;
-    if (hash == null || hash.trim().isEmpty) return;
-    HapticFeedback.selectionClick();
-    final line = StorageService.formatSha256SumLine(hash, file.path);
-    await Clipboard.setData(ClipboardData(text: line));
-    if (!mounted) return;
-    FulookFeedback.showSuccess(
-      context,
-      AppStrings.t('Đã sao chép chuỗi sha256sum', 'Copied sha256sum string'),
-      duration: const Duration(seconds: 2),
-    );
-  }
-
-  Future<void> _exportProofCertificate(
-    File file,
-    MediaMetadata? meta,
-    MediaIntegrityReport? report,
-  ) async {
-    HapticFeedback.selectionClick();
-    final effectiveReport =
-        report ?? await StorageService.instance.verifyMediaIntegrity(file);
-    if (!mounted) return;
-    final jsonText = StorageService.instance.buildProofCertificateJson(
-      file,
-      meta,
-      effectiveReport,
-    );
-    try {
-      final fileName = '${_extractFileName(file.path)}.proof.json';
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [
-            XFile.fromData(
-              Uint8List.fromList(utf8.encode(jsonText)),
-              mimeType: 'application/json',
-              name: fileName,
-            ),
-          ],
-          text: AppStrings.t('Chứng thư SHA-256 FULOOK: ${_extractFileName(file.path)}', 'FULOOK SHA-256 Certificate: ${_extractFileName(file.path)}'),
-          sharePositionOrigin: _viewerShareOriginRect(),
-        ),
-      );
-    } catch (_) {
-      await Clipboard.setData(ClipboardData(text: jsonText));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(AppStrings.t('Đã sao chép chứng thư SHA-256 JSON vào bộ nhớ tạm', 'Copied SHA-256 JSON certificate to clipboard')),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-    }
   }
 
   void _syncNoteTextForCurrent() {
@@ -4400,13 +4069,42 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     }
   }
 
-  void _toggleExifDrawer() {
+  Future<void> _openCurrentMediaDetails() async {
+    if (_photos.isEmpty) return;
     HapticFeedback.selectionClick();
     _noteFocusNode.unfocus();
-    setState(() {
-      _showExifDrawer = !_showExifDrawer;
-      if (_showExifDrawer) _showNoteDrawer = false;
-    });
+    if (_showNoteDrawer) {
+      setState(() => _showNoteDrawer = false);
+    }
+    final file = _photos[_currentIndex];
+    final isVideo = StorageService.isVideoFile(file);
+    final videoInfo = _videoInfoMap[file.path];
+    final cachedVideoInfo = isVideo ? _VideoGridInfoCache.get(file.path) : null;
+    final meta =
+        _metadataMap[file.path] ??
+        videoInfo?.metadata ??
+        cachedVideoInfo?.metadata;
+    final timestamp = meta?.timestamp ?? _fileDateMap[file.path];
+    final settings = SettingsController.instance.settings;
+
+    await showMediaDetailsSheet(
+      context,
+      file: file,
+      isVideo: isVideo,
+      metadata: meta,
+      timestamp: timestamp,
+      fileSizeBytes: _fileSizeMap[file.path],
+      videoDuration: videoInfo?.duration ?? cachedVideoInfo?.duration,
+      videoResolution: videoInfo?.size ?? cachedVideoInfo?.resolution,
+      videoThumbnailBytes: cachedVideoInfo?.thumbnailBytes,
+      coordinateFormat: settings.coordinateFormat,
+      onShare: _shareCurrentMedia,
+      onEditNote: () {
+        if (!mounted) return;
+        _syncNoteTextForCurrent();
+        setState(() => _showNoteDrawer = true);
+      },
+    );
   }
 
   void _toggleNoteDrawer() {
@@ -4419,7 +4117,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     }
     setState(() {
       _showNoteDrawer = nextOpen;
-      if (_showNoteDrawer) _showExifDrawer = false;
     });
   }
 
@@ -4448,13 +4145,11 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
             );
           }
         }
-        _integrityMap.remove(currentFile.path);
         _hasMutated = true;
         widget.onMutated?.call();
         _isSavingNote = false;
         _showNoteDrawer = false;
       });
-      unawaited(_verifyMediaFile(currentFile));
       FulookFeedback.showSuccess(
         context,
         AppStrings.t('Đã lưu ghi chú', 'Note saved'),
@@ -4496,8 +4191,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       _photoRevisionMap[targetFile.path] =
           (_photoRevisionMap[targetFile.path] ?? 0) + 1;
       _fileSizeMap.remove(targetFile.path);
-      _integrityMap.remove(originalFile.path);
-      _integrityMap.remove(targetFile.path);
       _hasMutated = true;
       widget.onMutated?.call();
     });
@@ -4771,17 +4464,23 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     }
   }
 
-  Rect? _viewerShareOriginRect() {
+  Rect _viewerShareOriginRect() {
     final box = context.findRenderObject() as RenderBox?;
     if (box != null && box.hasSize && box.attached) {
       final origin = box.localToGlobal(Offset.zero);
       if (box.size.width > 0 && box.size.height > 0) {
-        return origin & box.size;
+        return Rect.fromCenter(
+          center: origin + Offset(box.size.width * 0.5, box.size.height * 0.5),
+          width: 2,
+          height: 2,
+        );
       }
     }
     final size = MediaQuery.maybeSizeOf(context);
-    if (size == null || size.width <= 0 || size.height <= 0) return null;
-    return Rect.fromLTWH(size.width * 0.5 - 1, size.height * 0.5 - 1, 2, 2);
+    if (size != null && size.width > 0 && size.height > 0) {
+      return Rect.fromLTWH(size.width * 0.5 - 1, size.height * 0.5 - 1, 2, 2);
+    }
+    return const Rect.fromLTWH(0, 0, 1, 1);
   }
 
   Future<void> _shareCurrentMedia() async {
@@ -4947,7 +4646,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       );
     }
 
-    final settings = SettingsController.instance.settings;
     final mediaQuery = MediaQuery.of(context);
     final size = mediaQuery.size;
     final padding = mediaQuery.padding;
@@ -5087,6 +4785,12 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                           showControls: _videoControlsVisible,
                           pauseSignal: _pauseSignal,
                           bottomInset: 14.0,
+                          onTap: () {
+                            if (_showNoteDrawer) {
+                              _noteFocusNode.unfocus();
+                              setState(() => _showNoteDrawer = false);
+                            }
+                          },
                           onControlsVisibilityChanged: (visible) {
                             if (mounted && _videoControlsVisible != visible) {
                               setState(() => _videoControlsVisible = visible);
@@ -5180,19 +4884,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
               ),
             ),
 
-            if (_showExifDrawer)
-              _buildExifDrawer(
-                c: c,
-                file: currentFile,
-                isVideo: currentIsVideo,
-                meta: currentMeta,
-                timestamp: effectiveTimestamp,
-                settings: settings,
-                isLandscape: isLandscape,
-                screenHeight: size.height,
-                padding: padding,
-              ),
-
             if (_showNoteDrawer) _buildNoteDrawer(c: c, padding: padding),
 
             if (mediaQuery.viewInsets.bottom <= 80)
@@ -5204,651 +4895,6 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
               ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildExifDrawer({
-    required FulookColors c,
-    required File file,
-    required bool isVideo,
-    required MediaMetadata? meta,
-    required DateTime? timestamp,
-    required SettingsModel settings,
-    required bool isLandscape,
-    required double screenHeight,
-    required EdgeInsets padding,
-  }) {
-    final hasCoords = meta?.latitude != null && meta?.longitude != null;
-    final formattedCoords = hasCoords
-        ? LocationService.formatCoordinatesFromLatLngWithFormat(
-            meta!.latitude!,
-            meta.longitude!,
-            settings.coordinateFormat,
-          )
-        : AppStrings.t('Chưa có tọa độ', 'No coordinates');
-
-    final zoom = meta?.zoomLevel ?? 1.0;
-    final focalMm = (24.0 * zoom).round();
-    final ratio = (meta?.aspectRatio.trim().isNotEmpty ?? false)
-        ? meta!.aspectRatio.trim()
-        : '4:3';
-    final lensSummary = '${zoom.toStringAsFixed(1)}× (${focalMm}mm) • $ratio';
-
-    final locationText =
-        (meta?.address != null && meta!.address!.trim().isNotEmpty)
-        ? meta.address!.trim()
-        : _extractFileName(file.path);
-    final timestampText = timestamp != null
-        ? DateFormat('HH:mm · dd/MM/yyyy').format(timestamp)
-        : null;
-
-    final fileSizeBytes = _fileSizeMap[file.path] ?? 0;
-    final videoInfo = _videoInfoMap[file.path];
-
-    final extraChips = <String>[
-      if (meta?.altitude != null)
-        AppStrings.t('Cao độ ${LocationService.formatAltitudeFromNum(meta!.altitude!)}', 'Alt ${LocationService.formatAltitudeFromNum(meta.altitude!)}'),
-      if (meta?.accuracy != null && meta!.accuracy! > 0)
-        AppStrings.t('Sai số ${LocationService.formatAccuracy(meta.accuracy)}', 'Acc ${LocationService.formatAccuracy(meta.accuracy)}'),
-      if (meta?.heading != null && meta!.heading! >= 0)
-        AppStrings.t('La bàn ${LocationService.formatHeading(meta.heading)}', 'Compass ${LocationService.formatHeading(meta.heading)}'),
-      if (meta != null && meta.projectName.trim().isNotEmpty)
-        AppStrings.t(AppStrings.t('Dự án: ${meta.projectName.trim()}', 'Project: ${meta.projectName.trim()}'), 'Project: ${meta.projectName.trim()}'),
-      if (meta != null && meta.inspectorName.trim().isNotEmpty)
-        AppStrings.t('Người chụp: ${meta.inspectorName.trim()}', 'By: ${meta.inspectorName.trim()}'),
-      if (videoInfo != null && videoInfo.duration.inMilliseconds > 0)
-        AppStrings.t('Thời lượng ${_formatVideoDuration(videoInfo.duration)}', 'Duration ${_formatVideoDuration(videoInfo.duration)}'),
-      if (videoInfo != null &&
-          videoInfo.size.width > 0 &&
-          videoInfo.size.height > 0)
-        '${videoInfo.size.width.round()}×${videoInfo.size.height.round()}',
-      if (fileSizeBytes > 0) _formatFileSize(fileSizeBytes),
-    ];
-
-    final availHeight = math.max(
-      80.0,
-      screenHeight - padding.top - padding.bottom - 140.0,
-    );
-
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: math.min(
-          availHeight,
-          math.max(120.0, screenHeight * (isLandscape ? 0.42 : 0.40)),
-        ),
-      ),
-      color: c.bgChrome,
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              padding.left + 16,
-              10,
-              padding.right + 16,
-              10,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    GestureDetector(
-                      onTap: _toggleExifDrawer,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: SizedBox(
-                          width: 58,
-                          height: 58,
-                          child: isVideo
-                              ? (() {
-                                  final vThumb = _VideoGridInfoCache.get(
-                                    file.path,
-                                  )?.thumbnailBytes;
-                                  if (vThumb != null && vThumb.isNotEmpty) {
-                                    return Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        Image.memory(
-                                          vThumb,
-                                          fit: BoxFit.cover,
-                                          cacheWidth: 160,
-                                        ),
-                                        Center(
-                                          child: Container(
-                                            width: 24,
-                                            height: 24,
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              color: Colors.black
-                                                  .withValues(alpha: 0.55),
-                                            ),
-                                            child: const Icon(
-                                              Icons.play_arrow_rounded,
-                                              color: Colors.white,
-                                              size: 16,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    );
-                                  }
-                                  return Container(
-                                    color: c.bgControl,
-                                    alignment: Alignment.center,
-                                    child: Icon(
-                                      Icons.videocam_rounded,
-                                      color: c.skyText,
-                                      size: 26,
-                                    ),
-                                  );
-                                })()
-                              : _buildGalleryPhotoImage(
-                                  file,
-                                  fit: BoxFit.cover,
-                                  width: 58,
-                                  height: 58,
-                                  cacheWidth: 160,
-                                  errorBuilder: (_, _, _) => Container(
-                                    color: c.bgControl,
-                                    alignment: Alignment.center,
-                                    child: Icon(
-                                      Icons.broken_image_outlined,
-                                      color: c.muted,
-                                      size: 22,
-                                    ),
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            locationText,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.ink,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              height: 1.25,
-                            ),
-                          ),
-                          if (timestampText != null) ...[
-                            const SizedBox(height: 3),
-                            Text(
-                              timestampText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: c.ink2,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Divider(height: 1, thickness: 0.7, color: c.hairline),
-                const SizedBox(height: 10),
-                GestureDetector(
-                  onTap: !hasCoords
-                      ? null
-                      : () {
-                          HapticFeedback.selectionClick();
-                          Clipboard.setData(
-                            ClipboardData(text: formattedCoords),
-                          );
-                          ScaffoldMessenger.of(context)
-                            ..clearSnackBars()
-                            ..showSnackBar(
-                              SnackBar(
-                                content: Text(AppStrings.t('Đã sao chép: $formattedCoords', 'Copied: $formattedCoords')),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                        },
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 96,
-                        child: Text(
-                          AppStrings.t('Tọa độ', 'Coordinates'),
-                          style: TextStyle(
-                            color: c.ink2,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: Text(
-                          formattedCoords,
-                          style: TextStyle(
-                            color: hasCoords ? c.skyText : c.ink2,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                      ),
-                      if (hasCoords)
-                        Icon(
-                          Icons.copy_rounded,
-                          size: 14,
-                          color: c.skyText,
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 96,
-                      child: Text(
-                        AppStrings.t('Thông số', 'Info'),
-                        style: TextStyle(
-                          color: c.ink2,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        [
-                          lensSummary,
-                          if (fileSizeBytes > 0) _formatFileSize(fileSizeBytes),
-                        ].join(' • '),
-                        style: TextStyle(
-                          color: c.ink,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (extraChips.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: 96,
-                        child: Text(
-                          AppStrings.t('Chi tiết', 'Details'),
-                          style: TextStyle(
-                            color: c.ink2,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: Text(
-                          extraChips.join(' · '),
-                          style: TextStyle(
-                            color: c.ink2,
-                            fontSize: 12,
-                            height: 1.35,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                if (meta != null && meta.customNote.trim().isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: 96,
-                        child: Text(
-                          AppStrings.t('Ghi chú', 'Note'),
-                          style: TextStyle(
-                            color: c.ink2,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: Text(
-                          meta.customNote.trim(),
-                          style: TextStyle(
-                            color: c.ink,
-                            fontSize: 12.5,
-                            fontStyle: FontStyle.italic,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 10),
-                _buildViewerIntegrityCard(c, file, meta),
-                if (StorageService.instance.isRecoveredFromEmbeddedMetadata(
-                      file.path,
-                    ) &&
-                    !ProService.instance.isPro) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: c.skyTint,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: c.skyText.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.auto_awesome_rounded,
-                          size: 18,
-                          color: c.skyText,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                AppStrings.t('Đã khôi phục thông số gốc từ ảnh', 'Restored original photo metadata'),
-                                style: TextStyle(
-                                  color: c.ink,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                AppStrings.t('Đồng bộ & quản lý ảnh hiện trường chuyên nghiệp với Pro', 'Sync & manage field photos professionally with Pro'),
-                                style: TextStyle(
-                                  color: c.ink2,
-                                  fontSize: 11,
-                                  height: 1.25,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: () async {
-                            HapticFeedback.selectionClick();
-                            await ProService.requirePro(
-                              context,
-                              featureTitle:
-                                  AppStrings.t('Đồng bộ & quản lý ảnh hiện trường chuyên nghiệp', 'Sync & manage field photos professionally'),
-                            );
-                            if (mounted) setState(() {});
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: c.skyDeep,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Text(
-                              AppStrings.t('Mở Pro', 'Unlock Pro'),
-                              style: TextStyle(
-                                color: c.onAccent,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildViewerIntegrityCard(
-    FulookColors c,
-    File file,
-    MediaMetadata? meta,
-  ) {
-    final report = _integrityMap[file.path];
-    final isVerifying = _verifyingPaths.contains(file.path);
-    final isSealing = _sealingPaths.contains(file.path);
-    final uiMeta = galleryIntegrityUiMeta(c, report?.status);
-    final displayHash =
-        report?.liveSha256 ?? report?.storedSha256 ?? meta?.sha256Hash;
-    final hasAnyHash = displayHash != null && displayHash.trim().isNotEmpty;
-
-    Widget subPill(String label, bool? ok) {
-      final fg = ok == true ? c.emerald : (ok == false ? c.danger : c.ink2);
-      final bg = ok == true
-          ? c.emeraldTint
-          : (ok == false ? c.dangerTint : c.bgChrome);
-      final stateText = ok == true ? '✓' : (ok == false ? '✕' : '•');
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Text(
-          '$stateText $label',
-          style: TextStyle(
-            color: fg,
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      );
-    }
-
-    Widget actionPill({
-      required Key key,
-      required IconData icon,
-      required String label,
-      required VoidCallback? onTap,
-      Color? fg,
-      Color? bg,
-    }) {
-      return GestureDetector(
-        key: key,
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(
-            color: bg ?? c.bgChrome,
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: fg ?? c.skyText),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  color: fg ?? c.skyText,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      key: const ValueKey('viewer_integrity_card'),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: c.bgControl,
-        borderRadius: BorderRadius.circular(11),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Flexible(
-                child: Container(
-                  key: const ValueKey('viewer_integrity_badge'),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: uiMeta.bg,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (isVerifying)
-                        SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: uiMeta.fg,
-                          ),
-                        )
-                      else
-                        Icon(uiMeta.icon, size: 13.5, color: uiMeta.fg),
-                      const SizedBox(width: 5),
-                      Flexible(
-                        child: Text(
-                          isVerifying ? AppStrings.t('Đang kiểm tra SHA-256...', 'Checking SHA-256...') : uiMeta.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: uiMeta.fg,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (hasAnyHash) ...[
-            const SizedBox(height: 6),
-            Text(
-              'SHA-256: $displayHash',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.ink,
-                fontSize: 10,
-                fontFamily: 'monospace',
-                height: 1.3,
-              ),
-            ),
-          ],
-          if (report != null &&
-              report.storedSha256 != null &&
-              report.liveSha256 != null &&
-              report.storedSha256!.toUpperCase() !=
-                  report.liveSha256!.toUpperCase()) ...[
-            const SizedBox(height: 3),
-            Text(
-              AppStrings.t('Đã lưu: ${report.storedSha256}', 'Saved: ${report.storedSha256}'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.danger,
-                fontSize: 10,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ],
-          if (report != null &&
-              (report.captureSealValid != null ||
-                  report.metadataSealValid != null ||
-                  report.hmacValid != null ||
-                  report.originalValid != null)) ...[
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 5,
-              runSpacing: 5,
-              children: [
-                if (report.captureSealValid != null)
-                  subPill(AppStrings.t('Niêm phong chụp', 'Capture seal'), report.captureSealValid),
-                if (report.metadataSealValid != null)
-                  subPill('Metadata', report.metadataSealValid),
-                if (report.hmacValid != null)
-                  subPill(AppStrings.t('HMAC thiết bị', 'Device HMAC'), report.hmacValid),
-                if (report.originalValid != null)
-                  subPill(AppStrings.t('Ảnh gốc', 'Original'), report.originalValid),
-              ],
-            ),
-          ],
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              actionPill(
-                key: const ValueKey('viewer_verify_sha256_btn'),
-                icon: Icons.verified_user_outlined,
-                label: AppStrings.t('Xác minh SHA-256', 'Verify SHA-256'),
-                onTap: isVerifying
-                    ? null
-                    : () => _verifyMediaFile(file, showToast: true),
-              ),
-              if (hasAnyHash)
-                actionPill(
-                  key: const ValueKey('viewer_copy_sha256_btn'),
-                  icon: Icons.copy_rounded,
-                  label: AppStrings.t('Sao chép SHA-256', 'Copy SHA-256'),
-                  onTap: () => _copySha256Sum(file, report, meta),
-                ),
-              actionPill(
-                key: const ValueKey('viewer_export_proof_btn'),
-                icon: Icons.article_outlined,
-                label: AppStrings.t('Xuất chứng thư JSON', 'Export JSON Certificate'),
-                onTap: () => _exportProofCertificate(file, meta, report),
-              ),
-              if (report?.status == IntegrityStatus.unsealed)
-                actionPill(
-                  key: const ValueKey('viewer_seal_now_btn'),
-                  icon: Icons.lock_outline_rounded,
-                  label: isSealing ? AppStrings.t('Đang niêm phong...', 'Sealing...') : AppStrings.t('Niêm phong ngay', 'Seal Now'),
-                  fg: c.onAccent,
-                  bg: c.skyDeep,
-                  onTap: isSealing ? null : () => _sealCurrentMedia(file),
-                ),
-            ],
-          ),
-        ],
       ),
     );
   }
@@ -5879,6 +4925,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                   maxLines: 2,
                   textInputAction: TextInputAction.done,
                   onChanged: (_) => setState(() {}),
+                  onTapOutside: (_) => _noteFocusNode.unfocus(),
                   onSubmitted: (_) => _saveFieldNote(),
                   style: TextStyle(color: c.ink, fontSize: 13),
                   decoration: InputDecoration(
@@ -5968,12 +5015,14 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
       ),
       builder: (sheetCtx) {
         Widget item({
+          Key? key,
           required IconData icon,
           required String title,
           Color? iconColor,
           required VoidCallback onTap,
         }) {
           return ListTile(
+            key: key,
             leading: Icon(icon, size: 22, color: iconColor ?? c.ink),
             title: Text(
               title,
@@ -6006,22 +5055,18 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                   ),
                 ),
                 item(
+                  key: const ValueKey('viewer_menu_details_btn'),
                   icon: Icons.info_outline_rounded,
-                  title: AppStrings.t('Chi tiết & Thông số ảnh', 'Photo Details & Info'),
-                  onTap: _toggleExifDrawer,
+                  title: currentIsVideo
+                      ? AppStrings.t('Chi tiết video', 'Video Details')
+                      : AppStrings.t('Chi tiết ảnh', 'Photo Details'),
+                  onTap: () => unawaited(_openCurrentMediaDetails()),
                 ),
                 item(
-                  icon: Icons.verified_user_outlined,
-                  title: AppStrings.t('Kiểm tra tính toàn vẹn', 'Integrity Verification'),
-                  iconColor: c.emerald,
-                  onTap: () {
-                    if (!_showExifDrawer && mounted) {
-                      setState(() => _showExifDrawer = true);
-                    }
-                    unawaited(
-                      _verifyMediaFile(currentFile, showToast: true),
-                    );
-                  },
+                  key: const ValueKey('viewer_menu_note_btn'),
+                  icon: Icons.note_alt_outlined,
+                  title: AppStrings.t('Ghi chú', 'Note'),
+                  onTap: _toggleNoteDrawer,
                 ),
                 if (!currentIsVideo)
                   item(
@@ -6050,14 +5095,13 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     final barHeight = isLandscape ? 48.0 : 60.0;
     final actions = <Widget>[
       _buildBottomAction(
+        key: const ValueKey('viewer_info_btn'),
         icon: Icons.info_outline_rounded,
-        label: AppStrings.t('Thông số', 'Info'),
-        tooltip: AppStrings.t('Thông số', 'Info'),
-        color: _showExifDrawer ? c.skyDeep : c.ink,
-        isActive: _showExifDrawer,
-        activeTint: c.skyTint,
+        label: AppStrings.t('Chi tiết', 'Details'),
+        tooltip: AppStrings.t('Chi tiết', 'Details'),
+        color: c.ink,
         compact: isLandscape,
-        onTap: _toggleExifDrawer,
+        onTap: () => unawaited(_openCurrentMediaDetails()),
       ),
       _buildBottomAction(
         icon: Icons.edit_outlined,
@@ -6274,6 +5318,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
   }
 
   Widget _buildBottomAction({
+    Key? key,
     required IconData icon,
     required String label,
     required String tooltip,
@@ -6284,6 +5329,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     bool compact = false,
   }) {
     return Tooltip(
+      key: key,
       message: tooltip,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

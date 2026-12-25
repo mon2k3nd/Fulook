@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
+import 'package:fulook/screens/integrity_verify_screen.dart';
 import 'package:fulook/screens/offline_hub_screen.dart';
 import 'package:fulook/screens/stamp_studio_screen.dart';
 import 'package:fulook/services/ad_service.dart';
@@ -363,6 +364,15 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         )
         .then((_) => _loadStorageStats());
+  }
+
+  void _openIntegrityVerifyScreen() {
+    HapticFeedback.lightImpact();
+    Navigator.of(context).push<void>(
+      FulookTransitions.slideFadeRoute<void>(
+        page: const IntegrityVerifyScreen(),
+      ),
+    );
   }
 
   void _openStampStudio() {
@@ -1428,11 +1438,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                       key: const ValueKey('settings_loc_security_row'),
                       icon: Icons.verified_user_outlined,
                       title: AppStrings.t(
-                        'Bảo mật & Toàn vẹn SHA-256',
-                        'Security & SHA-256 Integrity',
+                        'Kiểm tra tính toàn vẹn',
+                        'Integrity Verification',
                       ),
-                      onTap: () =>
-                          _openOfflineHub(section: OfflineHubSection.integrity),
+                      subtitle: AppStrings.t(
+                        'Xác thực ảnh/video & kiểm định thư viện',
+                        'Verify photos/videos & audit library',
+                      ),
+                      onTap: _openIntegrityVerifyScreen,
                     ),
                   ],
                 ),
@@ -3944,6 +3957,9 @@ class _FeedbackSheetContentState extends State<_FeedbackSheetContent> {
               key: const ValueKey('feedback_note_field'),
               controller: _noteController,
               maxLines: 3,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => FocusScope.of(context).unfocus(),
+              onTapOutside: (_) => FocusScope.of(context).unfocus(),
               style: TextStyle(color: c.ink, fontSize: 13.5),
               decoration: InputDecoration(
                 hintText: AppStrings.t(
@@ -4265,6 +4281,7 @@ class _CacheManagementScreenState extends State<_CacheManagementScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.fulook;
+    final safePad = MediaQuery.paddingOf(context);
     return Scaffold(
       key: const ValueKey('cache_management_screen'),
       backgroundColor: c.bgChrome,
@@ -4292,7 +4309,12 @@ class _CacheManagementScreenState extends State<_CacheManagementScreen> {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        padding: EdgeInsets.fromLTRB(
+          math.max(safePad.left, 16.0),
+          16,
+          math.max(safePad.right, 16.0),
+          math.max(safePad.bottom, 16.0) + 16,
+        ),
         children: [
           Container(
             padding: const EdgeInsets.all(18),
@@ -4560,6 +4582,7 @@ class _MediaQualityScreenState extends State<_MediaQualityScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.fulook;
+    final safePad = MediaQuery.paddingOf(context);
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
@@ -4598,7 +4621,12 @@ class _MediaQualityScreenState extends State<_MediaQualityScreen> {
             ),
           ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+            padding: EdgeInsets.fromLTRB(
+              math.max(safePad.left, 16.0),
+              12,
+              math.max(safePad.right, 16.0),
+              math.max(safePad.bottom, 16.0) + 20,
+            ),
             children: [
               _sectionTitle(
                 c,

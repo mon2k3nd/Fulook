@@ -35,6 +35,7 @@ class FulookInAppVideoPlayer extends StatefulWidget {
   final ValueChanged<bool>? onControlsVisibilityChanged;
   final ValueListenable<int>? pauseSignal;
   final double bottomInset;
+  final VoidCallback? onTap;
   final void Function(Duration duration, Size size, MediaMetadata? metadata)?
   onVideoInfoReady;
 
@@ -46,6 +47,7 @@ class FulookInAppVideoPlayer extends StatefulWidget {
     this.onControlsVisibilityChanged,
     this.pauseSignal,
     this.bottomInset = 14.0,
+    this.onTap,
     this.onVideoInfoReady,
   });
 
@@ -311,6 +313,7 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
   }
 
   void _toggleControls() {
+    widget.onTap?.call();
     final nextVisible = !_controlsVisible;
     _setControlsVisible(nextVisible);
     if (nextVisible && (_controller?.value.isPlaying ?? false)) {

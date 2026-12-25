@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
+import 'package:fulook/screens/integrity_verify_screen.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/map_tile_cache_service.dart';
 import 'package:fulook/services/pro_service.dart';
@@ -2350,6 +2351,15 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
     }
   }
 
+  void _openIntegrityVerifyScreen() {
+    HapticFeedback.selectionClick();
+    Navigator.of(context).push<void>(
+      FulookTransitions.slideFadeRoute<void>(
+        page: const IntegrityVerifyScreen(),
+      ),
+    );
+  }
+
   Future<void> _runHubIntegrityAudit() async {
     if (_isAuditingIntegrity || _isSealingIntegrity || !mounted) return;
     HapticFeedback.selectionClick();
@@ -2532,6 +2542,48 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                     ),
                   );
                 },
+              ),
+              GestureDetector(
+                key: const ValueKey('hub_open_integrity_screen_btn'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _openIntegrityVerifyScreen,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 42),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.bgCard,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: c.hairline),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.manage_search_rounded,
+                        size: 16,
+                        color: c.skyText,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          AppStrings.t(
+                            'Kiểm tra tệp riêng lẻ',
+                            'Verify Single File',
+                          ),
+                          softWrap: true,
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
               if (summary != null && summary.unsealedCount > 0)
                 GestureDetector(
