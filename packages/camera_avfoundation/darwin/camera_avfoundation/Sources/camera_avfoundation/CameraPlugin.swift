@@ -21,6 +21,11 @@ public final class CameraPlugin: NSObject, FlutterPlugin {
   /// An internal camera object that manages camera's state and performs camera operations.
   var camera: Camera?
 
+  /// Coalesces main-queue `textureFrameAvailable` dispatches so a momentarily busy
+  /// UI thread never accumulates a backlog of stale frame notifications.
+  private let frameNotificationLock = NSLock()
+  private var isFrameNotificationPending = false
+
   /// The zero-shutter-lag state last requested via `setZeroShutterLagEnabled`,
   /// if any. Kept here so it survives camera recreation (e.g. switching
   /// cameras) and is applied to newly created cameras.
@@ -35,12 +40,13 @@ public final class CameraPlugin: NSObject, FlutterPlugin {
       permissionManager: CameraPermissionManager(
         permissionService: DefaultPermissionService()),
       deviceFactory: { name in
-        // TODO(RobertOdrowaz) Implement better error handling and remove non-null assertion
-        AVCaptureDevice(uniqueID: name)!
+        AVCaptureDevice(uniqueID: name)
       },
       captureSessionFactory: { AVCaptureSession() },
       captureDeviceInputFactory: DefaultCaptureDeviceInputFactory(),
-      captureSessionQueue: DispatchQueue(label: "io.flutter.camera.captureSessionQueue")
+      captureSessionQueue: DispatchQueue(
+        label: "io.flutter.camera.captureSessionQueue",
+        qos: .userInteractive)
     )
 
     CameraApiSetup.setUp(binaryMessenger: registrar.messenger(), api: instance)
@@ -254,7 +260,7 @@ extension CameraPlugin: CameraApi {
       mediaSettings: settings,
       mediaSettingsWrapper: mediaSettingsAVWrapper,
       captureDeviceFactory: captureDeviceFactory,
-      audioCaptureDeviceFactory: { AVCaptureDevice.default(for: .audio)! },
+      audioCaptureDeviceFactory: { AVCaptureDevice.default(for: .audio) },
       captureSessionFactory: captureSessionFactory,
       captureSessionQueue: captureSessionQueue,
       captureDeviceInputFactory: captureDeviceInputFactory,
@@ -266,6 +272,9 @@ extension CameraPlugin: CameraApi {
 
       camera?.close()
       camera = newCamera
+      frameNotificationLock.lock()
+      isFrameNotificationPending = false
+      frameNotificationLock.unlock()
 
       // Apply the zero-shutter-lag state requested before this camera existed.
       if let zeroShutterLagRequested = zeroShutterLagRequested {
@@ -305,10 +314,21 @@ extension CameraPlugin: CameraApi {
     camera.videoFormat = getPixelFormat(for: imageFormat)
 
     camera.onFrameAvailable = { [weak self] in
-      guard let camera = self?.camera else { return }
-      if !camera.isPreviewPaused {
-        ensureToRunOnMainQueue {
-          self?.registry.textureFrameAvailable(Int64(cameraId))
+      guard let self = self, let camera = self.camera, !camera.isPreviewPaused else { return }
+      self.frameNotificationLock.lock()
+      let shouldDispatch = !self.isFrameNotificationPending
+      if shouldDispatch {
+        self.isFrameNotificationPending = true
+      }
+      self.frameNotificationLock.unlock()
+      guard shouldDispatch else { return }
+      ensureToRunOnMainQueue { [weak self] in
+        guard let self = self else { return }
+        self.frameNotificationLock.lock()
+        self.isFrameNotificationPending = false
+        self.frameNotificationLock.unlock()
+        if let activeCamera = self.camera, !activeCamera.isPreviewPaused {
+          self.registry.textureFrameAvailable(Int64(cameraId))
         }
       }
     }
@@ -350,6 +370,9 @@ extension CameraPlugin: CameraApi {
 
   func dispose(cameraId: Int64, completion: @escaping (Result<Void, any Error>) -> Void) {
     registry.unregisterTexture(Int64(cameraId))
+    frameNotificationLock.lock()
+    isFrameNotificationPending = false
+    frameNotificationLock.unlock()
     captureSessionQueue.async { [weak self] in
       if let strongSelf = self {
         strongSelf.camera?.close()

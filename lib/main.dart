@@ -264,6 +264,21 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
     fulookRouteObserver,
   ];
 
+  static const MethodChannel _iosKeepScreenOnCh = MethodChannel(
+    'com.fulook.fulook/camera_lens',
+  );
+  static const MethodChannel _androidKeepScreenOnCh = MethodChannel(
+    'com.fulook.fulook/volume_shutter_ctrl',
+  );
+
+  Future<void> _setAppKeepScreenOn(bool enabled) async {
+    if (kIsWeb || (!Platform.isIOS && !Platform.isAndroid)) return;
+    try {
+      final ch = Platform.isIOS ? _iosKeepScreenOnCh : _androidKeepScreenOnCh;
+      await ch.invokeMethod<void>('setKeepScreenOn', {'enabled': enabled});
+    } catch (_) {}
+  }
+
   late FulookThemeMode _themeMode;
   late ThemeData _themeData;
   late AppLanguage _language;
@@ -279,10 +294,16 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
     SystemChrome.setSystemUIOverlayStyle(fulookSystemUiOverlay(_themeMode));
     SettingsController.instance.addListener(_onSettingsChanged);
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(_setAppKeepScreenOn(true));
+      }
+    });
   }
 
   @override
   void dispose() {
+    unawaited(_setAppKeepScreenOn(false));
     WidgetsBinding.instance.removeObserver(this);
     SettingsController.instance.removeListener(_onSettingsChanged);
     super.dispose();
@@ -298,13 +319,19 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) {
+      unawaited(_setAppKeepScreenOn(false));
+      return;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      unawaited(_setAppKeepScreenOn(false));
       LocationService.instance.pauseForBackground();
       return;
     }
     if (state == AppLifecycleState.resumed) {
+      unawaited(_setAppKeepScreenOn(true));
       LocationService.instance.resumeFromBackground();
       unawaited(
         DailyReminderService.instance.refreshAndReschedule().catchError((

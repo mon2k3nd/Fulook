@@ -746,20 +746,25 @@ class _CameraScreenState extends State<CameraScreen>
     } catch (_) {}
   }
 
-  Future<void> _syncVolumeShutter({bool? forceEnabled}) async {
+  Future<void> _syncVolumeShutter({
+    bool? forceEnabled,
+    bool? keepScreenOn,
+  }) async {
     if (!_isMobile) return;
     final enabled = forceEnabled ?? (mounted && _shouldEnableVolumeShutter);
-    final keepScreenOn = forceEnabled == false
-        ? false
-        : (mounted && !_isAppPaused && !_isRoutePaused);
+    // Keep the screen awake whenever the app is active in the foreground
+    // (including when Gallery, Settings, Studio, or Hub are pushed above
+    // CameraScreen). Only release the idle timer when explicitly requested
+    // (app paused/inactive/backgrounded or screen disposed).
+    final screenAwake = keepScreenOn ?? (mounted && !_isAppPaused);
     if (_isAndroid) {
       await _quietly(() => _volumeShutterCtrlCh
           .invokeMethod<void>('setEnabled', {'enabled': enabled}));
       await _quietly(() => _volumeShutterCtrlCh
-          .invokeMethod<void>('setKeepScreenOn', {'enabled': keepScreenOn}));
+          .invokeMethod<void>('setKeepScreenOn', {'enabled': screenAwake}));
     } else {
       await _quietly(() => _cameraLensCh
-          .invokeMethod<void>('setKeepScreenOn', {'enabled': keepScreenOn}));
+          .invokeMethod<void>('setKeepScreenOn', {'enabled': screenAwake}));
     }
   }
 
@@ -1037,7 +1042,16 @@ class _CameraScreenState extends State<CameraScreen>
         setState(() => _currentAddress = a);
       }),
       loc.headingStream.listen((h) {
-        if (mounted) _compassHeadingNotifier.value = h;
+        if (!mounted) return;
+        final prev = _compassHeadingNotifier.value;
+        if (prev != null && h != null) {
+          var diff = (h - prev).abs() % 360.0;
+          if (diff > 180.0) diff = 360.0 - diff;
+          if (diff < 0.5) return;
+        } else if (prev == h) {
+          return;
+        }
+        _compassHeadingNotifier.value = h;
       }),
       loc.gnssStream.listen((g) {
         if (!mounted) return;
@@ -1217,7 +1231,7 @@ class _CameraScreenState extends State<CameraScreen>
         _quietly(
           () => _controller!.setVideoStabilizationMode(
             curSettings.videoStabilization
-                ? VideoStabilizationMode.level2
+                ? VideoStabilizationMode.level1
                 : VideoStabilizationMode.off,
             allowFallback: true,
           ),
@@ -2119,7 +2133,7 @@ class _CameraScreenState extends State<CameraScreen>
           _quietly(
             () => initialized!.setVideoStabilizationMode(
               SettingsController.instance.settings.videoStabilization
-                  ? VideoStabilizationMode.level2
+                  ? VideoStabilizationMode.level1
                   : VideoStabilizationMode.off,
               allowFallback: true,
             ),
@@ -2187,6 +2201,9 @@ class _CameraScreenState extends State<CameraScreen>
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         AdService.instance.markCameraReadyForAds();
+        if (mounted && !_isAppPaused) {
+          unawaited(_syncVolumeShutter(keepScreenOn: true));
+        }
       });
     } catch (e) {
       if (e is PlatformException && e.code == 'SUPERSEDED') {
@@ -2406,8 +2423,16 @@ class _CameraScreenState extends State<CameraScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      _handleAppPaused();
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      if (!_isAppPaused) {
+        _handleAppPaused();
+      } else {
+        unawaited(_syncVolumeShutter(forceEnabled: false, keepScreenOn: false));
+      }
+    } else if (state == AppLifecycleState.inactive) {
+      unawaited(_syncVolumeShutter(forceEnabled: false, keepScreenOn: false));
     } else if (state == AppLifecycleState.resumed) {
       _handleAppResumed();
     }
@@ -2442,7 +2467,7 @@ class _CameraScreenState extends State<CameraScreen>
     _isHoldBurstActive = false;
     _zoomCollapseTimer?.cancel();
     _quickToolsDrawerAnim.value = 0.0;
-    unawaited(_syncVolumeShutter(forceEnabled: false));
+    unawaited(_syncVolumeShutter(forceEnabled: false, keepScreenOn: false));
     unawaited(_setCameraScreenSecure(false));
     if (_countdownRemaining > 0) _cancelCountdown();
     if (_isRecordingVideo) await _quietly(_stopVideoRecording);
@@ -2545,7 +2570,7 @@ class _CameraScreenState extends State<CameraScreen>
     );
     if (_subscribedRoute?.isCurrent ?? true) _lockPortrait();
     _syncHardwareSensors();
-    unawaited(_syncVolumeShutter());
+    unawaited(_syncVolumeShutter(keepScreenOn: true));
     if (_currentAddress == null || _currentPosition == null) {
       final loc = LocationService.instance;
       _currentPosition ??= loc.currentPosition;
@@ -2615,7 +2640,7 @@ class _CameraScreenState extends State<CameraScreen>
     fulookRouteObserver.unsubscribe(this);
     _subscribedRoute = null;
     _previewWatchdog?.cancel();
-    unawaited(_syncVolumeShutter(forceEnabled: false));
+    unawaited(_syncVolumeShutter(forceEnabled: false, keepScreenOn: false));
     unawaited(_setCameraScreenSecure(false));
     WidgetsBinding.instance.removeObserver(this);
     _unlockOrientations();
@@ -4496,12 +4521,10 @@ class _CameraScreenState extends State<CameraScreen>
         !_isRequestingMicPermission) {
       _isRequestingMicPermission = true;
       try {
-        bool hasAudio = _controller?.enableAudio ?? false;
-        if (!hasAudio) {
-          final mic = await Permission.microphone.request();
-          hasAudio = mic.isGranted;
-          _cachedMicGranted = hasAudio;
-        }
+        // Keep microphone permission strictly just-in-time on Record (never
+        // slam an OS prompt when merely swiping past Video toward Compare/Scan).
+        final bool hasAudio =
+            (_cachedMicGranted ?? false) || (_controller?.enableAudio ?? false);
         final wantsAudio = hasAudio && !_isVideoAudioMuted;
         if (_cameraMode == CameraMode.video &&
             !_isRecordingVideo &&
@@ -4514,16 +4537,17 @@ class _CameraScreenState extends State<CameraScreen>
           final needsAudioReinit =
               wantsAudio && _controller != null && !_controller!.enableAudio;
           final needsVideoQualityReinit = _controller != null &&
-              desiredQuality == VideoQualityPreset.hd720 &&
-              _activeAppliedPreset != ResolutionPreset.high &&
-              _activeAppliedPreset != ResolutionPreset.medium;
+              ((!_isAndroid && _activeAppliedPreset != targetPreset) ||
+                  (desiredQuality == VideoQualityPreset.hd720 &&
+                      _activeAppliedPreset != ResolutionPreset.high &&
+                      _activeAppliedPreset != ResolutionPreset.medium));
           if (_isInitializingCamera) {
             if (needsAudioReinit) _pendingAudioEnableAfterInit = true;
           } else if ((needsAudioReinit || needsVideoQualityReinit) &&
               _cameras.isNotEmpty) {
             await _setupCameraController(
               _cameras[_selectedCameraIndex],
-              forceEnableAudio: hasAudio ? true : null,
+              forceEnableAudio: wantsAudio ? true : null,
               softReinit: true,
             );
           } else {
@@ -4535,7 +4559,7 @@ class _CameraScreenState extends State<CameraScreen>
                 _cameras.isNotEmpty) {
               await _setupCameraController(
                 _cameras[_selectedCameraIndex],
-                forceEnableAudio: hasAudio ? true : null,
+                forceEnableAudio: wantsAudio ? true : null,
                 softReinit: true,
               );
             }
@@ -4549,12 +4573,26 @@ class _CameraScreenState extends State<CameraScreen>
         !_isDemoMode &&
         !_isInitializingCamera &&
         _cameras.isNotEmpty &&
-        (_activeAppliedPreset == ResolutionPreset.high ||
+        ((!_isAndroid && _activeAppliedPreset != ResolutionPreset.max) ||
+            _activeAppliedPreset == ResolutionPreset.high ||
             _activeAppliedPreset == ResolutionPreset.medium)) {
-      unawaited(_setupCameraController(
-        _cameras[_selectedCameraIndex],
-        softReinit: true,
-      ));
+      unawaited(
+        _setupCameraController(
+          _cameras[_selectedCameraIndex],
+          softReinit: true,
+        ).whenComplete(() {
+          if (Platform.isIOS && _cameraMode != CameraMode.video) {
+            unawaited(
+              _quietly(() => _audioCh.invokeMethod<void>('resetAudioSession')),
+            );
+          }
+        }),
+      );
+    } else if (prevMode == CameraMode.video &&
+        mode != CameraMode.video &&
+        Platform.isIOS &&
+        !_isDemoMode) {
+      unawaited(_quietly(() => _audioCh.invokeMethod<void>('resetAudioSession')));
     }
   }
 
@@ -6410,6 +6448,9 @@ class _CameraScreenState extends State<CameraScreen>
           _isRecordingVideo = false;
           _isCameraBusy = false;
         });
+        if (!_isAppPaused) {
+          unawaited(_syncVolumeShutter(keepScreenOn: true));
+        }
       } else {
         _isRecordingVideo = false;
         _isCameraBusy = false;
@@ -6441,7 +6482,7 @@ class _CameraScreenState extends State<CameraScreen>
       targetAspectRatio: snap?.targetAspectRatio,
       quarterTurns: snap?.quarterTurns ?? 0,
     ));
-    if (Platform.isIOS) {
+    if (Platform.isIOS && _cameraMode != CameraMode.video) {
       unawaited(_quietly(() => _audioCh.invokeMethod<void>('resetAudioSession')));
     }
   }
@@ -11306,34 +11347,43 @@ class _CameraScreenState extends State<CameraScreen>
                     type: MaterialType.transparency,
                     child: ValueListenableBuilder<DateTime>(
                       valueListenable: _timestampNotifier,
-                      builder: (context, now, _) =>
-                          ValueListenableBuilder<double?>(
-                        valueListenable: _compassHeadingNotifier,
-                        builder: (context, heading, _) => FulookWatermarkWidget(
-                          settings: settings,
-                          timestamp: settings.effectiveDateTime(now),
-                          position: _currentPosition,
-                          address: settings.effectiveAddress(
-                            _currentAddress ??
-                                LocationService.instance.currentAddress,
-                          ),
-                          compassHeading: heading ??
-                              LocationService.instance
-                                  .effectiveHeading(_currentPosition),
-                          gnss: _currentGnss,
-                          env: _currentEnv.hasData
-                              ? _currentEnv
-                              : LocationService.instance.currentEnvironment,
-                          shortHash: settings.showHash
-                              ? _computePreviewShortHash(
-                                  settings, _currentPosition, now)
-                              : null,
-                          previewScale: previewScale,
-                          rightAligned: pos == WatermarkPosition.bottomRight ||
-                              pos == WatermarkPosition.topRight,
-                          maxWidth: maxWidth,
-                        ),
-                      ),
+                      builder: (context, now, _) {
+                        Widget buildStamp(double? heading) =>
+                            FulookWatermarkWidget(
+                              settings: settings,
+                              timestamp: settings.effectiveDateTime(now),
+                              position: _currentPosition,
+                              address: settings.effectiveAddress(
+                                _currentAddress ??
+                                    LocationService.instance.currentAddress,
+                              ),
+                              compassHeading: settings.showHeading
+                                  ? (heading ??
+                                      LocationService.instance
+                                          .effectiveHeading(_currentPosition))
+                                  : null,
+                              gnss: _currentGnss,
+                              env: _currentEnv.hasData
+                                  ? _currentEnv
+                                  : LocationService.instance.currentEnvironment,
+                              shortHash: settings.showHash
+                                  ? _computePreviewShortHash(
+                                      settings, _currentPosition, now)
+                                  : null,
+                              previewScale: previewScale,
+                              rightAligned:
+                                  pos == WatermarkPosition.bottomRight ||
+                                      pos == WatermarkPosition.topRight,
+                              maxWidth: maxWidth,
+                            );
+                        if (!settings.showHeading) {
+                          return buildStamp(null);
+                        }
+                        return ValueListenableBuilder<double?>(
+                          valueListenable: _compassHeadingNotifier,
+                          builder: (context, heading, _) => buildStamp(heading),
+                        );
+                      },
                     ),
                   ),
                 ),

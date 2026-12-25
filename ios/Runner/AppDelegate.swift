@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, PHPickerViewControllerDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
   private let dailyReminderChannelName = "com.fulook.fulook/daily_reminder"
   private let videoWatermarkChannelName = "com.fulook.fulook/video_watermark"
   private let appUpdateChannelName = "com.fulook.fulook/app_update"
@@ -31,6 +31,36 @@ import UserNotifications
   private let imageEncodeChannelName = "com.fulook.fulook/image_encode"
   private let compassChannelName = "com.fulook.fulook/compass"
   static var pendingLaunchMode: String?
+  /// Whether the app wants the screen kept awake while active in the foreground.
+  /// Managed across both Dart (`setKeepScreenOn`) and native `SceneDelegate`
+  /// lifecycle transitions so iOS never dims/auto-locks during active app usage
+  /// and never leaves `isIdleTimerDisabled` stuck enabled in background.
+  static var desiredKeepScreenOn: Bool = true
+  private static var isSceneForegroundActive: Bool = true
+
+  static func syncIdleTimer(active: Bool? = nil) {
+    if let active = active {
+      isSceneForegroundActive = active
+    }
+    let shouldDisableIdleTimer = desiredKeepScreenOn && isSceneForegroundActive
+    let apply = {
+      if shouldDisableIdleTimer {
+        // Re-asserting false->true on foreground activation ensures iOS resets
+        // any pending auto-lock countdown after permission alerts or resume.
+        if active == true && UIApplication.shared.isIdleTimerDisabled {
+          UIApplication.shared.isIdleTimerDisabled = false
+        }
+        UIApplication.shared.isIdleTimerDisabled = true
+      } else {
+        UIApplication.shared.isIdleTimerDisabled = false
+      }
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
+    }
+  }
   private let levelChannelName = "com.fulook.fulook/level"
   private let envChannelName = "com.fulook.fulook/env"
   private let envCtrlChannelName = "com.fulook.fulook/env_ctrl"
@@ -47,6 +77,9 @@ import UserNotifications
   private var pendingLogoPickerMaxBytes: Int = 12 * 1024 * 1024
   private var lastTickSoundTime: TimeInterval = 0
   private var savedScreenBrightness: CGFloat?
+  private var hasPendingSeasonalIcon: Bool = false
+  private var pendingSeasonalIconTarget: String?
+  private var seasonalIconActiveObserver: NSObjectProtocol?
   private let geocoder = CLGeocoder()
   private let integrityLocationManager = CLLocationManager()
   private lazy var srgbCiContext: CIContext = {
@@ -71,7 +104,48 @@ import UserNotifications
     startNetworkMonitor()
     registerBackgroundTasks()
     scheduleDailyReminderBackgroundRefresh()
+    registerIdleTimerNotifications()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  private func registerIdleTimerNotifications() {
+    let nc = NotificationCenter.default
+    nc.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      AppDelegate.syncIdleTimer(active: true)
+    }
+    nc.addObserver(
+      forName: UIApplication.willResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      AppDelegate.syncIdleTimer(active: false)
+      self?.restoreSavedBrightnessIfNeeded()
+    }
+    nc.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      AppDelegate.syncIdleTimer(active: false)
+      self?.restoreSavedBrightnessIfNeeded()
+    }
+  }
+
+  func restoreSavedBrightnessIfNeeded() {
+    let restore = { [weak self] in
+      guard let self = self, let prev = self.savedScreenBrightness else { return }
+      UIScreen.main.brightness = prev
+      self.savedScreenBrightness = nil
+    }
+    if Thread.isMainThread {
+      restore()
+    } else {
+      DispatchQueue.main.async(execute: restore)
+    }
   }
 
   private func startNetworkMonitor() {
@@ -127,6 +201,104 @@ import UserNotifications
     }
   }
 
+  private func isAppForegroundActive() -> Bool {
+    guard UIApplication.shared.applicationState == .active else { return false }
+    return UIApplication.shared.connectedScenes.contains {
+      $0.activationState == .foregroundActive
+    }
+  }
+
+  private func clearPendingSeasonalIcon() {
+    hasPendingSeasonalIcon = false
+    pendingSeasonalIconTarget = nil
+    if let observer = seasonalIconActiveObserver {
+      NotificationCenter.default.removeObserver(observer)
+      seasonalIconActiveObserver = nil
+    }
+  }
+
+  private func schedulePendingSeasonalIcon(_ targetName: String?) {
+    hasPendingSeasonalIcon = true
+    pendingSeasonalIconTarget = targetName
+    guard seasonalIconActiveObserver == nil else { return }
+    seasonalIconActiveObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        self?.applyPendingSeasonalIconIfReady()
+      }
+    }
+  }
+
+  private func applyPendingSeasonalIconIfReady() {
+    guard hasPendingSeasonalIcon else { return }
+    guard isAppForegroundActive() else { return }
+    let target = pendingSeasonalIconTarget
+    clearPendingSeasonalIcon()
+    applyAlternateIcon(target, retriesRemaining: 1, completion: nil)
+  }
+
+  private func applyAlternateIcon(
+    _ targetName: String?,
+    retriesRemaining: Int,
+    completion: FlutterResult?
+  ) {
+    guard UIApplication.shared.supportsAlternateIcons else {
+      completion?(false)
+      return
+    }
+    if UIApplication.shared.alternateIconName == targetName {
+      completion?(true)
+      return
+    }
+    guard isAppForegroundActive() else {
+      schedulePendingSeasonalIcon(targetName)
+      completion?(false)
+      return
+    }
+    UIApplication.shared.setAlternateIconName(targetName) { [weak self] error in
+      DispatchQueue.main.async {
+        guard let self = self else {
+          completion?(error == nil)
+          return
+        }
+        guard let error = error else {
+          completion?(true)
+          return
+        }
+        let nsError = error as NSError
+        NSLog(
+          "[Fulook] setAlternateIconName(%@) failed (%@:%ld): %@",
+          targetName ?? "default",
+          nsError.domain,
+          nsError.code,
+          nsError.localizedDescription
+        )
+        if !self.isAppForegroundActive() {
+          self.schedulePendingSeasonalIcon(targetName)
+          completion?(false)
+          return
+        }
+        let isTransient =
+          (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EAGAIN)) ||
+          (nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError)
+        if retriesRemaining > 0 && isTransient {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.applyAlternateIcon(
+              targetName,
+              retriesRemaining: retriesRemaining - 1,
+              completion: completion
+            )
+          }
+          return
+        }
+        completion?(false)
+      }
+    }
+  }
+
   private func registerSeasonalIconChannel(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(
       name: seasonalIconChannelName,
@@ -145,7 +317,7 @@ import UserNotifications
       "AppIconVietnam": "vietnam",
       "AppIconChristmas": "christmas",
     ]
-    channel.setMethodCallHandler { call, result in
+    channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
       case "getCurrentIcon":
         DispatchQueue.main.async {
@@ -159,19 +331,14 @@ import UserNotifications
         let rawKey = ((call.arguments as? [String: Any])?["iconKey"] as? String)?
           .trimmingCharacters(in: .whitespacesAndNewlines)
           .lowercased() ?? "default"
-        let targetName = iconNameByKey[rawKey] ?? nil
+        let targetName: String? = iconNameByKey[rawKey] ?? nil
         DispatchQueue.main.async {
-          guard UIApplication.shared.supportsAlternateIcons else {
+          guard let self = self else {
             result(false)
             return
           }
-          if UIApplication.shared.alternateIconName == targetName {
-            result(true)
-            return
-          }
-          UIApplication.shared.setAlternateIconName(targetName) { error in
-            result(error == nil)
-          }
+          self.clearPendingSeasonalIcon()
+          self.applyAlternateIcon(targetName, retriesRemaining: 1, completion: result)
         }
       default:
         result(FlutterMethodNotImplemented)
@@ -1080,7 +1247,12 @@ import UserNotifications
       case "setKeepScreenOn":
         let enabled = ((call.arguments as? [String: Any])?["enabled"] as? Bool) ?? false
         DispatchQueue.main.async {
-          UIApplication.shared.isIdleTimerDisabled = enabled
+          AppDelegate.desiredKeepScreenOn = enabled
+          let hasActiveScene = UIApplication.shared.connectedScenes.contains {
+            $0.activationState == .foregroundActive
+          }
+          let isForeground = hasActiveScene || UIApplication.shared.applicationState == .active
+          AppDelegate.syncIdleTimer(active: isForeground)
           result(nil)
         }
       case "setWindowBrightness":
@@ -1547,11 +1719,23 @@ import UserNotifications
         var config = PHPickerConfiguration()
         config.filter = .images
         config.selectionLimit = 1
+        if preserveMetadata {
+          config.preferredAssetRepresentationMode = .current
+        }
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = self
+        picker.presentationController?.delegate = self
         presenter.present(picker, animated: true)
       }
     }
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard let callback = pendingLogoPickerResult else { return }
+    pendingLogoPickerResult = nil
+    pendingLogoPickerPreserveMetadata = false
+    pendingLogoPickerMaxBytes = maxLogoPickerBytes
+    callback(nil)
   }
 
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
@@ -1916,11 +2100,14 @@ import UserNotifications
           result(false)
           return
         }
-        let label = ((args["label"] as? String) ?? "\(lat),\(lng)")
-          .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        let urlStr = "https://maps.apple.com/?ll=\(lat),\(lng)&q=\(label)"
+        let label = (args["label"] as? String) ?? "\(lat),\(lng)"
+        var comps = URLComponents(string: "https://maps.apple.com/")
+        comps?.queryItems = [
+          URLQueryItem(name: "ll", value: "\(lat),\(lng)"),
+          URLQueryItem(name: "q", value: label),
+        ]
         DispatchQueue.main.async {
-          if let url = URL(string: urlStr), UIApplication.shared.canOpenURL(url) {
+          if let url = comps?.url, UIApplication.shared.canOpenURL(url) {
             UIApplication.shared.open(url, options: [:]) { ok in result(ok) }
           } else {
             result(false)

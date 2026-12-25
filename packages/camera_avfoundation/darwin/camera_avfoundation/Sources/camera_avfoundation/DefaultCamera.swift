@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 import AVFoundation
-import CoreMotion
 import Flutter
 
 final class DefaultCamera: NSObject, Camera {
@@ -28,7 +27,22 @@ final class DefaultCamera: NSObject, Camera {
   /// The queue on which `latestPixelBuffer` property is accessed.
   /// To avoid unnecessary contention, do not access `latestPixelBuffer` on the `captureSessionQueue`.
   private let pixelBufferSynchronizationQueue = DispatchQueue(
-    label: "io.flutter.camera.pixelBufferSynchronizationQueue")
+    label: "io.flutter.camera.pixelBufferSynchronizationQueue",
+    qos: .userInteractive)
+
+  /// Dedicated high-priority queue for `AVCaptureVideoDataOutput` callbacks so
+  /// live preview frames are never stalled behind zoom, focus, exposure, or
+  /// photo-capture operations on `captureSessionQueue`.
+  private let videoDataOutputQueue = DispatchQueue(
+    label: "io.flutter.camera.videoDataOutputQueue",
+    qos: .userInteractive)
+
+  /// Synchronizes cross-queue visibility of recording/streaming state and bounds
+  /// async recording sample handoffs from `videoDataOutputQueue` -> `captureSessionQueue`.
+  private let sampleProcessingLock = NSLock()
+  private var needsSessionQueueSampleProcessing = false
+  private var pendingAsyncVideoSamples = 0
+  private let maxPendingAsyncVideoSamples = 2
 
   /// The queue on which captured photos (not videos) are written to disk.
   /// Videos are written to disk by `videoAdaptor` on an internal queue managed by AVFoundation.
@@ -56,7 +70,6 @@ final class DefaultCamera: NSObject, Camera {
   private let videoDimensionsConverter: VideoDimensionsConverter
 
   private let deviceOrientationProvider: DeviceOrientationProvider
-  private let motionManager = CMMotionManager()
 
   private(set) var captureDevice: CaptureDevice
   // Setter exposed for tests.
@@ -84,7 +97,9 @@ final class DefaultCamera: NSObject, Camera {
   var deviceOrientation: UIDeviceOrientation {
     didSet {
       guard deviceOrientation != oldValue else { return }
-      updateOrientation()
+      if lockedCaptureOrientation == .unknown {
+        updateOrientation()
+      }
     }
   }
 
@@ -181,7 +196,15 @@ final class DefaultCamera: NSObject, Camera {
     videoDimensionsConverter = configuration.videoDimensionsConverter
     deviceOrientationProvider = configuration.deviceOrientationProvider
 
-    captureDevice = videoCaptureDeviceFactory(configuration.initialCameraName)
+    guard let resolvedDevice = videoCaptureDeviceFactory(configuration.initialCameraName) else {
+      throw NSError(
+        domain: NSCocoaErrorDomain,
+        code: URLError.resourceUnavailable.rawValue,
+        userInfo: [
+          NSLocalizedDescriptionKey: "Camera device not available: \(configuration.initialCameraName)"
+        ])
+    }
+    captureDevice = resolvedDevice
     flashMode = captureDevice.hasFlash ? .auto : .off
 
     capturePhotoOutput = AVCapturePhotoOutput()
@@ -199,17 +222,16 @@ final class DefaultCamera: NSObject, Camera {
 
     super.init()
 
-    captureVideoOutput.setSampleBufferDelegate(self, queue: captureSessionQueue)
-
-    videoCaptureSession.addInputWithNoConnections(captureVideoInput)
-    videoCaptureSession.addOutputWithNoConnections(captureVideoOutput.avOutput)
-    videoCaptureSession.addConnection(connection)
-
-    videoCaptureSession.addOutput(capturePhotoOutput.avOutput)
-
-    motionManager.startAccelerometerUpdates()
+    captureVideoOutput.setSampleBufferDelegate(self, queue: videoDataOutputQueue)
 
     if configuration.mediaSettings.framesPerSecond != nil {
+      videoCaptureSession.beginConfiguration()
+      videoCaptureSession.addInputWithNoConnections(captureVideoInput)
+      videoCaptureSession.addOutputWithNoConnections(captureVideoOutput.avOutput)
+      videoCaptureSession.addConnection(connection)
+      videoCaptureSession.addOutput(capturePhotoOutput.avOutput)
+      videoCaptureSession.commitConfiguration()
+
       // The frame rate can be changed only on a locked for configuration device.
       try mediaSettingsAVWrapper.lockDevice(captureDevice)
       defer { mediaSettingsAVWrapper.unlockDevice(captureDevice) }
@@ -233,8 +255,13 @@ final class DefaultCamera: NSObject, Camera {
         mediaSettingsAVWrapper.setMaxFrameDuration(duration, on: captureDevice)
       }
     } else {
-      // If the frame rate is not important fall to a less restrictive
-      // behavior (no configuration locking).
+      // Batch session graph mutations into a single atomic configuration commit.
+      videoCaptureSession.beginConfiguration()
+      defer { videoCaptureSession.commitConfiguration() }
+      videoCaptureSession.addInputWithNoConnections(captureVideoInput)
+      videoCaptureSession.addOutputWithNoConnections(captureVideoOutput.avOutput)
+      videoCaptureSession.addConnection(connection)
+      videoCaptureSession.addOutput(capturePhotoOutput.avOutput)
       try setCaptureSessionPreset(mediaSettings.resolutionPreset)
     }
 
@@ -253,14 +280,39 @@ final class DefaultCamera: NSObject, Camera {
 
       NotificationCenter.default.addObserver(
         self,
+        selector: #selector(captureSessionInterruptionEnded),
+        name: AVCaptureSession.interruptionEndedNotification,
+        object: session)
+
+      NotificationCenter.default.addObserver(
+        self,
         selector: #selector(captureSessionRuntimeError),
         name: AVCaptureSession.runtimeErrorNotification,
         object: session)
     }
   }
 
+  private func updateSampleProcessingFlag() {
+    let active = isRecording || isStreamingImages
+    sampleProcessingLock.lock()
+    needsSessionQueueSampleProcessing = active
+    sampleProcessingLock.unlock()
+  }
+
   @objc private func captureSessionWasInterrupted(notification: NSNotification) {
     isRecordingDisconnected = true
+  }
+
+  @objc private func captureSessionInterruptionEnded(notification: NSNotification) {
+    captureSessionQueue.async { [weak self] in
+      guard let self = self else { return }
+      if !self.videoCaptureSession.isRunning {
+        self.videoCaptureSession.startRunning()
+      }
+      if self.mediaSettings.enableAudio && self.isAudioSetup && !self.audioCaptureSession.isRunning {
+        self.audioCaptureSession.startRunning()
+      }
+    }
   }
 
   @objc private func captureSessionRuntimeError(notification: NSNotification) {
@@ -278,11 +330,12 @@ final class DefaultCamera: NSObject, Camera {
   ) throws {
     switch resolutionPreset {
     case .max:
-      if let bestFormat = highestResolutionFormat(forCaptureDevice: captureDevice) {
+      if let bestFormat = optimalPhotoPreviewFormat(forCaptureDevice: captureDevice) {
         videoCaptureSession.sessionPreset = .inputPriority
         do {
           try captureDevice.lockForConfiguration()
-          // Set the best device format found and finish the device configuration.
+          // Set the low-latency 4:3 preview format (still supporting full-res
+          // still photos via AVCapturePhotoOutput.maxPhotoDimensions).
           captureDevice.flutterActiveFormat = bestFormat
           captureDevice.unlockForConfiguration()
           break
@@ -341,6 +394,140 @@ final class DefaultCamera: NSObject, Camera {
     audioCaptureSession.sessionPreset = videoCaptureSession.sessionPreset
   }
 
+  /// Returns the highest practical still-photo dimensions supported by `format`,
+  /// preferring full 12MP-class dimensions (long edge <= 4200px, e.g. 4032x3024)
+  /// so capture remains instant and avoids unbinned 48MP sensor bottlenecks.
+  @available(iOS 16.0, *)
+  private static func preferredMaxPhotoDimensions(for format: CaptureDeviceFormat)
+    -> CMVideoDimensions?
+  {
+    let supported = format.supportedMaxPhotoDimensions
+    guard !supported.isEmpty else { return nil }
+    let practical = supported.filter { max($0.width, $0.height) <= 4200 }
+    let pool = practical.isEmpty ? supported : practical
+    return pool.max(by: { Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height) })
+  }
+
+  private func maxStillPhotoPixelCount(for format: CaptureDeviceFormat) -> Int64 {
+    let videoDims = videoDimensionsConverter(format)
+    let videoPixels = Int64(max(0, videoDims.width)) * Int64(max(0, videoDims.height))
+    if #available(iOS 16.0, *) {
+      if let photoDims = DefaultCamera.preferredMaxPhotoDimensions(for: format) {
+        return max(videoPixels, Int64(photoDims.width) * Int64(photoDims.height))
+      }
+      return videoPixels
+    } else {
+      let hr = format.avFormat.highResolutionStillImageDimensions
+      return max(videoPixels, Int64(max(0, hr.width)) * Int64(max(0, hr.height)))
+    }
+  }
+
+  /// Selects a low-latency, full-FOV 4:3 live-preview format (targeting 1440x1080 /
+  /// 1280x960 / 1920x1440 at >=30fps, 8-bit SDR, hardware-binned) that preserves
+  /// full high-resolution still photo capture via `AVCapturePhotoOutput`.
+  ///
+  /// Streaming 4032x3024 (12MP) 32BGRA video frames (~48.8 MB/frame) through
+  /// `AVCaptureVideoDataOutput` just to render a ~390pt viewfinder saturates
+  /// ISP/GPU conversion and causes noticeable live panning lag on iPhone.
+  private func optimalPhotoPreviewFormat(forCaptureDevice captureDevice: CaptureDevice)
+    -> CaptureDeviceFormat?
+  {
+    let preferredSubType = CMFormatDescriptionGetMediaSubType(
+      captureDevice.flutterActiveFormat.formatDescription)
+    let unsupportedSubTypes: [FourCharCode] = [
+      1_651_798_066  // Hex for 'btp2', or kCVPixelFormatType_96VersatileBayerPacked12
+    ]
+    let sdr8BitSubTypes: [FourCharCode] = [
+      kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+      kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    ]
+
+    struct FormatCandidate {
+      let format: CaptureDeviceFormat
+      let longEdge: Int
+      let shortEdge: Int
+      let photoPixels: Int64
+      let maxFps: Double
+      let isFourByThree: Bool
+      let isSdr8Bit: Bool
+      let isBinned: Bool
+      let isSubTypePreferred: Bool
+    }
+
+    var candidates: [FormatCandidate] = []
+    for format in captureDevice.flutterFormats {
+      let subType = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+      if unsupportedSubTypes.contains(subType) {
+        continue
+      }
+
+      let res = videoDimensionsConverter(format)
+      let w = Int(res.width)
+      let h = Int(res.height)
+      // Skip invalid or 1:1 square resolutions (e.g. iPhone 17 centre stage sensor).
+      if w <= 0 || h <= 0 || w == h {
+        continue
+      }
+
+      let longEdge = max(w, h)
+      let shortEdge = min(w, h)
+      let aspect = Double(longEdge) / Double(shortEdge)
+      let isFourByThree = abs(aspect - (4.0 / 3.0)) < 0.08
+      let maxFps = format.flutterVideoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0.0
+      let photoPixels = maxStillPhotoPixelCount(for: format)
+
+      candidates.append(
+        FormatCandidate(
+          format: format,
+          longEdge: longEdge,
+          shortEdge: shortEdge,
+          photoPixels: photoPixels,
+          maxFps: maxFps,
+          isFourByThree: isFourByThree,
+          isSdr8Bit: sdr8BitSubTypes.contains(subType),
+          isBinned: format.avFormat.isVideoBinned,
+          isSubTypePreferred: subType == preferredSubType
+        ))
+    }
+
+    guard !candidates.isEmpty else { return nil }
+
+    let smoothPool = candidates.filter { $0.maxFps >= 29.0 }
+    let referencePool = smoothPool.isEmpty ? candidates : smoothPool
+    let targetPhotoPixels = referencePool.map { $0.photoPixels }.max() ?? 0
+    let minRequiredPhotoPixels = (targetPhotoPixels * 9) / 10
+
+    let fastHighResPool = referencePool.filter {
+      $0.maxFps >= 29.0
+        && $0.longEdge <= 1920
+        && $0.shortEdge <= 1440
+        && $0.longEdge >= 960
+        && $0.photoPixels >= minRequiredPhotoPixels
+    }
+
+    if !fastHighResPool.isEmpty {
+      let fourByThreePool = fastHighResPool.filter { $0.isFourByThree }
+      let aspectPool = fourByThreePool.isEmpty ? fastHighResPool : fourByThreePool
+      let sdrPool = aspectPool.filter { $0.isSdr8Bit }
+      let finalPool = sdrPool.isEmpty ? aspectPool : sdrPool
+
+      if let chosen = finalPool.min(by: { a, b in
+        if a.isBinned != b.isBinned { return a.isBinned }
+        let aDist = abs(a.shortEdge - 1080)
+        let bDist = abs(b.shortEdge - 1080)
+        if aDist != bDist { return aDist < bDist }
+        if a.longEdge != b.longEdge { return a.longEdge < b.longEdge }
+        if a.photoPixels != b.photoPixels { return a.photoPixels > b.photoPixels }
+        if a.isSubTypePreferred != b.isSubTypePreferred { return a.isSubTypePreferred }
+        return a.maxFps > b.maxFps
+      }) {
+        return chosen.format
+      }
+    }
+
+    return highestResolutionFormat(forCaptureDevice: captureDevice)
+  }
+
   /// Finds the highest available non-square resolution in terms of pixel count for the given device.
   /// Preferred are formats with the same subtype as current activeFormat.
   private func highestResolutionFormat(forCaptureDevice captureDevice: CaptureDevice)
@@ -388,11 +575,41 @@ final class DefaultCamera: NSObject, Camera {
     return bestFormat
   }
 
-  func setUpCaptureSessionForAudioIfNeeded() {
-    // Don't setup audio twice or we will lose the audio.
-    guard mediaSettings.enableAudio && !isAudioSetup else { return }
+  private func ensureAudioSessionActiveForRecording() {
+    guard mediaSettings.enableAudio else { return }
+    let block = {
+      DefaultCamera.upgradeAudioSessionCategory(
+        requestedCategory: .playAndRecord,
+        options: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
+      )
+      try? AVAudioSession.sharedInstance().setActive(true)
+    }
+    if !Thread.isMainThread {
+      DispatchQueue.main.sync(execute: block)
+    } else {
+      block()
+    }
+  }
 
-    let audioDevice = audioCaptureDeviceFactory()
+  func setUpCaptureSessionForAudioIfNeeded() {
+    guard mediaSettings.enableAudio else { return }
+    // Always re-assert `.playAndRecord` + active audio session (even when
+    // `isAudioSetup` is already true) so consecutive recordings keep audio
+    // working after interruptions or audio-session resets.
+    ensureAudioSessionActiveForRecording()
+    // Don't setup audio inputs/outputs twice or we will lose the audio.
+    guard !isAudioSetup else {
+      if !audioCaptureSession.isRunning {
+        audioCaptureSession.startRunning()
+      }
+      return
+    }
+
+    guard let audioDevice = audioCaptureDeviceFactory() else {
+      reportErrorMessage("Audio capture device is unavailable")
+      isAudioSetup = false
+      return
+    }
     do {
       // Create a device input with the device and add it to the session.
       // Setup the audio input.
@@ -400,21 +617,6 @@ final class DefaultCamera: NSObject, Camera {
 
       // Setup the audio output.
       let audioOutput = AVCaptureAudioDataOutput()
-
-      let block = {
-        // Set up options implicit to AVAudioSessionCategoryPlayback to avoid conflicts with other
-        // plugins like video_player.
-        DefaultCamera.upgradeAudioSessionCategory(
-          requestedCategory: .playAndRecord,
-          options: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
-        )
-      }
-
-      if !Thread.isMainThread {
-        DispatchQueue.main.sync(execute: block)
-      } else {
-        block()
-      }
 
       if audioCaptureSession.canAddInput(audioInput) {
         audioCaptureSession.addInput(audioInput)
@@ -503,7 +705,9 @@ final class DefaultCamera: NSObject, Camera {
     configureMaxPhotoDimensions()
 
     videoCaptureSession.startRunning()
-    audioCaptureSession.startRunning()
+    if mediaSettings.enableAudio {
+      audioCaptureSession.startRunning()
+    }
   }
 
   /// Configures `capturePhotoOutput` to allow capturing at the active format's highest supported
@@ -513,8 +717,8 @@ final class DefaultCamera: NSObject, Camera {
     if #available(iOS 16.0, *) {
       // If the active format reports no supported dimensions, `capturePhotoOutput` keeps
       // AVFoundation's own default rather than being left unconfigured.
-      if let maxSupportedDimensions = captureDevice.flutterActiveFormat.supportedMaxPhotoDimensions
-        .max(by: { Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height) })
+      if let maxSupportedDimensions = DefaultCamera.preferredMaxPhotoDimensions(
+        for: captureDevice.flutterActiveFormat)
       {
         capturePhotoOutput.maxPhotoDimensions = maxSupportedDimensions
       }
@@ -606,6 +810,7 @@ final class DefaultCamera: NSObject, Camera {
     }
     isFirstVideoSample = true
     isRecording = true
+    updateSampleProcessingFlag()
     isRecordingPaused = false
     isRecordingDisconnected = false
     recordingTimeOffset = CMTime.zero
@@ -721,7 +926,11 @@ final class DefaultCamera: NSObject, Camera {
 
     mediaSettingsAVWrapper.addInput(videoWriterInput, to: videoWriter)
 
-    captureVideoOutput.setSampleBufferDelegate(self, queue: captureSessionQueue)
+    if mediaSettings.enableAudio && isAudioSetup && !audioCaptureSession.isRunning {
+      audioCaptureSession.startRunning()
+    }
+
+    captureVideoOutput.setSampleBufferDelegate(self, queue: videoDataOutputQueue)
 
     return true
   }
@@ -747,6 +956,7 @@ final class DefaultCamera: NSObject, Camera {
     }
 
     isRecording = false
+    updateSampleProcessingFlag()
 
     // When `isRecording` is true `startWriting` was already called so `videoWriter.status`
     // is always either `.writing` or `.failed` and `finishWriting` does not throw exceptions so
@@ -895,11 +1105,16 @@ final class DefaultCamera: NSObject, Camera {
 
     if #available(iOS 17.0, *) {
       let angle = videoRotationAngle(forDeviceOrientation: orientation)
-      if connection.isVideoRotationAngleSupported(angle) {
+      if connection.isVideoRotationAngleSupported(angle),
+        connection.videoRotationAngle != angle
+      {
         connection.videoRotationAngle = angle
       }
     } else if connection.isVideoOrientationSupported {
-      connection.videoOrientation = videoOrientation(forDeviceOrientation: orientation)
+      let targetOrientation = videoOrientation(forDeviceOrientation: orientation)
+      if connection.videoOrientation != targetOrientation {
+        connection.videoOrientation = targetOrientation
+      }
     }
   }
 
@@ -1277,7 +1492,16 @@ final class DefaultCamera: NSObject, Camera {
       return
     }
 
-    captureDevice = videoCaptureDeviceFactory(cameraName)
+    guard let resolvedDevice = videoCaptureDeviceFactory(cameraName) else {
+      completion(
+        .failure(
+          PigeonError(
+            code: "VideoError",
+            message: "Unable to resolve camera device: \(cameraName)",
+            details: nil)))
+      return
+    }
+    captureDevice = resolvedDevice
 
     let oldConnection = captureVideoOutput.connection(with: .video)
 
@@ -1297,7 +1521,7 @@ final class DefaultCamera: NSObject, Camera {
         videoFormat: videoFormat,
         captureDeviceInputFactory: captureDeviceInputFactory)
 
-      captureVideoOutput.setSampleBufferDelegate(self, queue: captureSessionQueue)
+      captureVideoOutput.setSampleBufferDelegate(self, queue: videoDataOutputQueue)
     } catch {
       completion(
         .failure(
@@ -1398,6 +1622,7 @@ final class DefaultCamera: NSObject, Camera {
       self.captureSessionQueue.async { [weak self] in
         if let self {
           self.isStreamingImages = true
+          self.updateSampleProcessingFlag()
           self.streamingPendingFramesCount = 0
         }
         completion(.success(()))
@@ -1408,6 +1633,7 @@ final class DefaultCamera: NSObject, Camera {
   func stopImageStream() {
     if isStreamingImages {
       isStreamingImages = false
+      updateSampleProcessingFlag()
       imageStreamHandler = nil
     } else {
       reportErrorMessage("Images from camera are not streaming!")
@@ -1419,15 +1645,48 @@ final class DefaultCamera: NSObject, Camera {
     didOutput sampleBuffer: CMSampleBuffer,
     from connection: AVCaptureConnection
   ) {
-    if output == captureVideoOutput.avOutput {
+    if output is AVCaptureVideoDataOutput {
       if let newBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
-
         pixelBufferSynchronizationQueue.sync {
           latestPixelBuffer = newBuffer
         }
 
         onFrameAvailable?()
       }
+
+      sampleProcessingLock.lock()
+      let shouldProcess =
+        needsSessionQueueSampleProcessing && pendingAsyncVideoSamples < maxPendingAsyncVideoSamples
+      if shouldProcess {
+        pendingAsyncVideoSamples += 1
+      }
+      sampleProcessingLock.unlock()
+
+      guard shouldProcess else { return }
+
+      captureSessionQueue.async { [weak self] in
+        guard let self = self else { return }
+        defer {
+          self.sampleProcessingLock.lock()
+          self.pendingAsyncVideoSamples = max(0, self.pendingAsyncVideoSamples - 1)
+          self.sampleProcessingLock.unlock()
+        }
+        self.processSampleBufferOnSessionQueue(output, sampleBuffer: sampleBuffer)
+      }
+      return
+    }
+
+    processSampleBufferOnSessionQueue(output, sampleBuffer: sampleBuffer)
+  }
+
+  private func processSampleBufferOnSessionQueue(
+    _ output: AVCaptureOutput,
+    sampleBuffer: CMSampleBuffer
+  ) {
+    // Discard stale video buffers delivered from a previous captureVideoOutput
+    // after a mid-recording lens switch so they can never be misrouted as audio.
+    if output is AVCaptureVideoDataOutput && output != captureVideoOutput.avOutput {
+      return
     }
 
     guard CMSampleBufferDataIsReady(sampleBuffer) else {
@@ -1437,9 +1696,8 @@ final class DefaultCamera: NSObject, Camera {
 
     handleSampleBufferStreaming(sampleBuffer)
 
-    if isRecording && !isRecordingPaused && videoCaptureSession.isRunning
-      && audioCaptureSession.isRunning
-    {
+    let audioReady = !mediaSettings.enableAudio || !isAudioSetup || audioCaptureSession.isRunning
+    if isRecording && !isRecordingPaused && videoCaptureSession.isRunning && audioReady {
       if videoWriter?.status == .failed, let error = videoWriter?.error {
         reportErrorMessage("\(error)")
         return
@@ -1634,7 +1892,14 @@ final class DefaultCamera: NSObject, Camera {
   }
 
   func close() {
+    isRecording = false
+    isStreamingImages = false
+    updateSampleProcessingFlag()
+    captureVideoOutput.setSampleBufferDelegate(nil, queue: nil)
     stop()
+    pixelBufferSynchronizationQueue.sync {
+      latestPixelBuffer = nil
+    }
     for input in videoCaptureSession.inputs {
       videoCaptureSession.removeInput(input)
     }
@@ -1675,6 +1940,6 @@ final class DefaultCamera: NSObject, Camera {
   }
 
   deinit {
-    motionManager.stopAccelerometerUpdates()
+    NotificationCenter.default.removeObserver(self)
   }
 }

@@ -25,4 +25,26 @@ class SceneDelegate: FlutterSceneDelegate {
       completionHandler: completionHandler
     )
   }
+
+  override func sceneWillEnterForeground(_ scene: UIScene) {
+    super.sceneWillEnterForeground(scene)
+    AppDelegate.syncIdleTimer(active: true)
+  }
+
+  override func sceneDidBecomeActive(_ scene: UIScene) {
+    super.sceneDidBecomeActive(scene)
+    AppDelegate.syncIdleTimer(active: true)
+  }
+
+  override func sceneWillResignActive(_ scene: UIScene) {
+    super.sceneWillResignActive(scene)
+    AppDelegate.syncIdleTimer(active: false)
+    (UIApplication.shared.delegate as? AppDelegate)?.restoreSavedBrightnessIfNeeded()
+  }
+
+  override func sceneDidEnterBackground(_ scene: UIScene) {
+    super.sceneDidEnterBackground(scene)
+    AppDelegate.syncIdleTimer(active: false)
+    (UIApplication.shared.delegate as? AppDelegate)?.restoreSavedBrightnessIfNeeded()
+  }
 }
