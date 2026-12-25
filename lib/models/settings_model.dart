@@ -2004,7 +2004,8 @@ class SettingsController extends ChangeNotifier {
   static bool get isVolumeShutterSupportedPlatform =>
       defaultTargetPlatform == TargetPlatform.android;
   static bool get isShutterSoundSupportedPlatform =>
-      defaultTargetPlatform == TargetPlatform.android;
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   Future<Map<String, bool>> getHardwareFlashCapabilities() async {
     if (defaultTargetPlatform != TargetPlatform.android) {

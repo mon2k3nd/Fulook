@@ -234,7 +234,7 @@ void main() {
         );
         expect(tester.takeException(), isNull);
 
-        // Also verify non-Android platform shows honest 'Chỉ hỗ trợ' notices
+        // Also verify iOS enables shutter sound natively and never mentions Android
         debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
         await tester.pumpWidget(
           MaterialApp(
@@ -258,7 +258,8 @@ void main() {
         await tester.tap(iosNotifBtn);
         await tester.pumpAndSettle();
         expect(find.text('Tiếng chụp ảnh'), findsOneWidget);
-        expect(find.textContaining('Chỉ hỗ trợ'), findsWidgets);
+        expect(find.textContaining('Phát tiếng màn trập'), findsOneWidget);
+        expect(find.textContaining('Android'), findsNothing);
         debugDefaultTargetPlatformOverride = null;
         SettingsController.instance.debugResetForTest();
       },

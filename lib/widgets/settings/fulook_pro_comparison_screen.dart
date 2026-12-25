@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -209,10 +211,15 @@ class FulookProComparisonScreen extends StatefulWidget {
               freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
-              title: AppStrings.t(
-                'Biểu đồ vệ tinh trực tiếp & cường độ tín hiệu GPS',
-                'Live satellite sky view & GPS signal radar',
-              ),
+              title: Platform.isIOS
+                  ? AppStrings.t(
+                      'Cảm biến áp suất khí quyển & thời tiết hiện trường',
+                      'Barometer pressure sensor & live field weather',
+                    )
+                  : AppStrings.t(
+                      'Biểu đồ vệ tinh trực tiếp & cường độ tín hiệu GPS',
+                      'Live satellite sky view & GPS signal radar',
+                    ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
           ],
@@ -274,14 +281,24 @@ class FulookProComparisonScreen extends StatefulWidget {
         ),
         (
           icon: Icons.verified_user_outlined,
-          title: AppStrings.t(
-            'Kiểm tra hàng loạt & Biểu đồ vệ tinh',
-            'Batch Audit & Satellite Sky View',
-          ),
-          subtitle: AppStrings.t(
-            'Đối soát xác thực cả thư viện nhanh và xem tín hiệu vệ tinh trực tiếp.',
-            'Verify your whole library at once and view live GPS satellites.',
-          ),
+          title: Platform.isIOS
+              ? AppStrings.t(
+                  'Kiểm tra hàng loạt & Cảm biến hiện trường',
+                  'Batch Audit & Field Sensors',
+                )
+              : AppStrings.t(
+                  'Kiểm tra hàng loạt & Biểu đồ vệ tinh',
+                  'Batch Audit & Satellite Sky View',
+                ),
+          subtitle: Platform.isIOS
+              ? AppStrings.t(
+                  'Đối soát xác thực cả thư viện nhanh và ghi áp suất, thời tiết trực tiếp.',
+                  'Verify your whole library at once and stamp live barometer & weather.',
+                )
+              : AppStrings.t(
+                  'Đối soát xác thực cả thư viện nhanh và xem tín hiệu vệ tinh trực tiếp.',
+                  'Verify your whole library at once and view live GPS satellites.',
+                ),
         ),
       ];
 
@@ -1099,10 +1116,15 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
-              AppStrings.t(
-                'Gói tháng/năm tự động gia hạn qua Google Play hoặc App Store và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
-                'Monthly/yearly plans auto-renew via Google Play or the App Store and can be canceled anytime in your subscription settings.',
-              ),
+              Platform.isIOS
+                  ? AppStrings.t(
+                      'Gói tháng/năm tự động gia hạn qua App Store và có thể hủy bất cứ lúc nào trong Cài đặt tài khoản Apple.',
+                      'Monthly/yearly plans auto-renew via the App Store and can be canceled anytime in your Apple Account settings.',
+                    )
+                  : AppStrings.t(
+                      'Gói tháng/năm tự động gia hạn qua Google Play và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
+                      'Monthly/yearly plans auto-renew via Google Play and can be canceled anytime in your subscription settings.',
+                    ),
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: c.muted,

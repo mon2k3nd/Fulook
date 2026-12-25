@@ -588,12 +588,14 @@ class SeasonalIconService {
     await _applyResolvedIcon(
       now: DateTime.now(),
       applyImmediatelyOnAndroid: false,
+      userInitiatedOnIos: true,
     );
   }
 
   Future<void> _applyResolvedIcon({
     required DateTime now,
     bool applyImmediatelyOnAndroid = false,
+    bool userInitiatedOnIos = false,
   }) async {
     final resolved = _userAutoEnabled
         ? _config.resolveForDate(now)
@@ -605,12 +607,14 @@ class SeasonalIconService {
     await _syncNativeLauncherIcon(
       resolved.icon,
       applyImmediately: applyImmediatelyOnAndroid,
+      userInitiatedOnIos: userInitiatedOnIos,
     );
   }
 
   Future<void> _syncNativeLauncherIcon(
     SeasonalIconId target, {
     bool applyImmediately = false,
+    bool userInitiatedOnIos = false,
   }) async {
     if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
     try {
@@ -621,14 +625,12 @@ class SeasonalIconService {
       if (current == target) return;
 
       if (Platform.isIOS) {
-        // Wait until the launch intro overlay finishes so iOS's system
-        // "You have changed the icon" dialog never collides with the intro
-        // video or fires before the window scene is active.
+        // Apple HIG 4.6: only invoke setAlternateIconName in response to an
+        // explicit user interaction (Settings toggle), never as an unprompted
+        // alert on cold launch. The in-app seasonal logo still updates freely.
+        if (!userInitiatedOnIos) return;
         await _waitForIosForegroundReady();
-        // Avoid repeating iOS's system alert if we already requested this exact season.
         final prefs = await SharedPreferences.getInstance();
-        final lastApplied = prefs.getString(_prefLastIosAppliedKey);
-        if (lastApplied == target.key) return;
         final ok = await _channel.invokeMethod<bool>('setSeasonalIcon', {
           'iconKey': target.key,
           'applyImmediately': true,

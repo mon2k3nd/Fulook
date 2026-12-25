@@ -154,6 +154,10 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity-alias>
+        <!-- Strip unused geolocator foreground service to avoid Play Console FGS Location prompts -->
+        <service
+            android:name="com.baseflow.geolocator.GeolocatorLocationService"
+            tools:node="remove" />
         <service
             android:name=".FulookQuickTileService"
             android:exported="true"

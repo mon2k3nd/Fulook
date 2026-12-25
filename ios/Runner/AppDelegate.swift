@@ -1,10 +1,12 @@
 import AVFoundation
 import AudioToolbox
 import BackgroundTasks
+import CoreImage
 import CoreLocation
 import CoreMotion
 import CryptoKit
 import Flutter
+import ImageIO
 import Network
 import PhotosUI
 import Security
@@ -26,7 +28,9 @@ import UserNotifications
   private let integrityChannelName = "com.fulook.fulook/integrity"
   private let iapEntitlementChannelName = "com.fulook.fulook/iap_entitlement"
   private let cameraLensChannelName = "com.fulook.fulook/camera_lens"
+  private let imageEncodeChannelName = "com.fulook.fulook/image_encode"
   private let compassChannelName = "com.fulook.fulook/compass"
+  static var pendingLaunchMode: String?
   private let levelChannelName = "com.fulook.fulook/level"
   private let envChannelName = "com.fulook.fulook/env"
   private let envCtrlChannelName = "com.fulook.fulook/env_ctrl"
@@ -106,6 +110,9 @@ import UserNotifications
     }
     if let lensMessenger = engineBridge.pluginRegistry.registrar(forPlugin: "CameraLensChannel")?.messenger() {
       registerCameraLensChannel(messenger: lensMessenger)
+    }
+    if let imgEncMessenger = engineBridge.pluginRegistry.registrar(forPlugin: "ImageEncodeChannel")?.messenger() {
+      registerImageEncodeChannel(messenger: imgEncMessenger)
     }
     if let sensorMessenger = engineBridge.pluginRegistry.registrar(forPlugin: "SensorStreamsChannel")?.messenger() {
       registerSensorChannels(messenger: sensorMessenger)
@@ -1018,13 +1025,21 @@ import UserNotifications
 
   private func registerCameraLensChannel(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: cameraLensChannelName, binaryMessenger: messenger)
-    channel.setMethodCallHandler { call, result in
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
       switch call.method {
       case "getAppVersion":
         let info = Bundle.main.infoDictionary
         let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
         let buildStr = (info?["CFBundleVersion"] as? String) ?? "14"
         result("\(versionName)+\(buildStr)")
+      case "consumeLaunchMode":
+        let mode = AppDelegate.pendingLaunchMode
+        AppDelegate.pendingLaunchMode = nil
+        result(mode)
       case "setKeepScreenOn":
         let enabled = ((call.arguments as? [String: Any])?["enabled"] as? Bool) ?? false
         DispatchQueue.main.async {
@@ -1057,16 +1072,401 @@ import UserNotifications
         let fallbackUrl = ((call.arguments as? [String: Any])?["fallbackUrl"] as? String)?
           .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         DispatchQueue.main.async {
-          if let url = URL(string: rawUrl), UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url, options: [:]) { ok in result(ok) }
-          } else if !fallbackUrl.isEmpty, let fb = URL(string: fallbackUrl), UIApplication.shared.canOpenURL(fb) {
-            UIApplication.shared.open(fb, options: [:]) { ok in result(ok) }
+          let openFallback: () -> Void = {
+            if !fallbackUrl.isEmpty, let fb = URL(string: fallbackUrl) {
+              UIApplication.shared.open(fb, options: [:]) { ok in result(ok) }
+            } else {
+              result(false)
+            }
+          }
+          if !rawUrl.isEmpty, let url = URL(string: rawUrl) {
+            UIApplication.shared.open(url, options: [:]) { ok in
+              if ok {
+                result(true)
+              } else {
+                openFallback()
+              }
+            }
           } else {
-            result(false)
+            openFallback()
           }
         }
+      case "extractVideoFrame":
+        self.handleExtractVideoFrame(call: call, result: result)
       default:
         result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func handleExtractVideoFrame(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+          let videoPath = (args["videoPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !videoPath.isEmpty else {
+      result(nil)
+      return
+    }
+    let positionMs = max(0, (args["positionMs"] as? NSNumber)?.intValue ?? 0)
+    let maxWidth = (args["maxWidth"] as? NSNumber)?.intValue
+
+    DispatchQueue.global(qos: .userInitiated).async {
+      let url = URL(fileURLWithPath: videoPath)
+      guard FileManager.default.fileExists(atPath: videoPath) else {
+        DispatchQueue.main.async { result(nil) }
+        return
+      }
+      let asset = AVURLAsset(url: url)
+      let generator = AVAssetImageGenerator(asset: asset)
+      generator.appliesPreferredTrackTransform = true
+      if let mw = maxWidth, mw > 0 {
+        let clamped = CGFloat(min(max(mw, 64), 4096))
+        generator.maximumSize = CGSize(width: clamped, height: clamped)
+      }
+      let tolerance = positionMs > 0
+        ? CMTime(value: 150, timescale: 1000)
+        : CMTime(value: 500, timescale: 1000)
+      generator.requestedTimeToleranceBefore = tolerance
+      generator.requestedTimeToleranceAfter = tolerance
+      let requestedTime = CMTime(value: CMTimeValue(positionMs), timescale: 1000)
+      do {
+        let cgImage = try generator.copyCGImage(at: requestedTime, actualTime: nil)
+        let uiImage = UIImage(cgImage: cgImage)
+        if let jpegData = uiImage.jpegData(compressionQuality: 0.88), !jpegData.isEmpty {
+          DispatchQueue.main.async {
+            result(FlutterStandardTypedData(bytes: jpegData))
+          }
+        } else {
+          DispatchQueue.main.async { result(nil) }
+        }
+      } catch {
+        DispatchQueue.main.async { result(nil) }
+      }
+    }
+  }
+
+  private func registerImageEncodeChannel(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: imageEncodeChannelName, binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      switch call.method {
+      case "encodeRgbaToJpeg":
+        self.handleEncodeRgbaToJpeg(call: call, result: result)
+      case "compositePhotoWithOverlay":
+        self.handleCompositePhotoWithOverlay(call: call, result: result)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func makeCgImageFromRgba(data: Data, width: Int, height: Int) -> CGImage? {
+    guard width > 0, height > 0, data.count >= width * height * 4 else { return nil }
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGBitmapInfo(
+      rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    )
+    guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+    return CGImage(
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: width * 4,
+      space: colorSpace,
+      bitmapInfo: bitmapInfo,
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    )
+  }
+
+  private func encodeCgImageToJpeg(
+    _ cgImage: CGImage,
+    quality: Int,
+    metadata: [CFString: Any]? = nil
+  ) -> Data? {
+    let outData = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(
+      outData as CFMutableData,
+      UTType.jpeg.identifier as CFString,
+      1,
+      nil
+    ) else {
+      return nil
+    }
+    var props: [CFString: Any] = metadata ?? [:]
+    props[kCGImageDestinationLossyCompressionQuality] = Double(min(max(quality, 50), 100)) / 100.0
+    CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else { return nil }
+    return outData as Data
+  }
+
+  private func handleEncodeRgbaToJpeg(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+          let rgbaTyped = args["rgbaBytes"] as? FlutterStandardTypedData,
+          let width = (args["width"] as? NSNumber)?.intValue,
+          let height = (args["height"] as? NSNumber)?.intValue,
+          width > 0, height > 0 else {
+      result(nil)
+      return
+    }
+    let quality = min(max((args["quality"] as? NSNumber)?.intValue ?? 92, 50), 100)
+    let outputPath = (args["outputPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rgbaData = rgbaTyped.data
+
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let self = self,
+            let cgImg = self.makeCgImageFromRgba(data: rgbaData, width: width, height: height),
+            let jpegData = self.encodeCgImageToJpeg(cgImg, quality: quality) else {
+        DispatchQueue.main.async { result(nil) }
+        return
+      }
+      if let outPath = outputPath, !outPath.isEmpty {
+        do {
+          let outUrl = URL(fileURLWithPath: outPath)
+          try FileManager.default.createDirectory(
+            at: outUrl.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+          )
+          try jpegData.write(to: outUrl, options: .atomic)
+          DispatchQueue.main.async { result(outPath) }
+        } catch {
+          DispatchQueue.main.async { result(nil) }
+        }
+      } else {
+        DispatchQueue.main.async { result(FlutterStandardTypedData(bytes: jpegData)) }
+      }
+    }
+  }
+
+  private func handleCompositePhotoWithOverlay(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+          let photoTyped = args["photoBytes"] as? FlutterStandardTypedData,
+          !photoTyped.data.isEmpty else {
+      result(nil)
+      return
+    }
+    let photoData = photoTyped.data
+    let overlayLayers = args["overlayLayers"] as? [[String: Any]]
+    let quarterTurns = (args["quarterTurns"] as? NSNumber)?.intValue ?? 0
+    let mirror = (args["mirror"] as? Bool) ?? false
+    let targetRatioRaw = (args["targetRatio"] as? NSNumber)?.doubleValue
+    let colorMatrixList = (args["colorMatrix"] as? [NSNumber])?.map { $0.doubleValue }
+    let quality = min(max((args["quality"] as? NSNumber)?.intValue ?? 92, 50), 100)
+    let gpsLat = (args["gpsLatitude"] as? NSNumber)?.doubleValue
+    let gpsLng = (args["gpsLongitude"] as? NSNumber)?.doubleValue
+    let gpsAlt = (args["gpsAltitude"] as? NSNumber)?.doubleValue
+    let gpsDir = (args["gpsDirection"] as? NSNumber)?.doubleValue
+
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let self = self else {
+        DispatchQueue.main.async { result(nil) }
+        return
+      }
+      autoreleasepool {
+        guard let imgSource = CGImageSourceCreateWithData(photoData as CFData, nil) else {
+          DispatchQueue.main.async { result(nil) }
+          return
+        }
+
+        // Preserve original EXIF/TIFF/Maker metadata and bake upright orientation.
+        var metadata = (CGImageSourceCopyPropertiesAtIndex(imgSource, 0, nil) as? [CFString: Any]) ?? [:]
+        metadata[kCGImagePropertyOrientation] = 1
+        if var tiff = metadata[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+          tiff[kCGImagePropertyTIFFOrientation] = 1
+          metadata[kCGImagePropertyTIFFDictionary] = tiff
+        }
+
+        let thumbOpts: [CFString: Any] = [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceThumbnailMaxPixelSize: 4096,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard var baseCg = CGImageSourceCreateThumbnailAtIndex(imgSource, 0, thumbOpts as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(imgSource, 0, nil) else {
+          DispatchQueue.main.async { result(nil) }
+          return
+        }
+
+        // Apply optional extra quarterTurns (matching Android: extraRotDeg = ((-quarterTurns % 4) * 90))
+        // and horizontal mirror.
+        let normTurns = ((quarterTurns % 4) + 4) % 4
+        if normTurns != 0 || mirror {
+          let srcW = CGFloat(baseCg.width)
+          let srcH = CGFloat(baseCg.height)
+          let swap = (normTurns == 1 || normTurns == 3)
+          let rotW = Int(swap ? srcH : srcW)
+          let rotH = Int(swap ? srcW : srcH)
+          let cs = CGColorSpaceCreateDeviceRGB()
+          let bi = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+          )
+          if let rotCtx = CGContext(
+            data: nil,
+            width: rotW,
+            height: rotH,
+            bitsPerComponent: 8,
+            bytesPerRow: rotW * 4,
+            space: cs,
+            bitmapInfo: bi.rawValue
+          ) {
+            rotCtx.interpolationQuality = .high
+            rotCtx.translateBy(x: CGFloat(rotW) / 2.0, y: CGFloat(rotH) / 2.0)
+            if mirror {
+              rotCtx.scaleBy(x: -1.0, y: 1.0)
+            }
+            if normTurns != 0 {
+              // CoreGraphics rotates counter-clockwise for positive radians,
+              // matching Flutter's -appliedTurns * pi/2 in screen coords -> +normTurns * pi/2 in CG.
+              rotCtx.rotate(by: CGFloat(normTurns) * (.pi / 2.0))
+            }
+            rotCtx.draw(baseCg, in: CGRect(x: -srcW / 2.0, y: -srcH / 2.0, width: srcW, height: srcH))
+            if let rotated = rotCtx.makeImage() {
+              baseCg = rotated
+            }
+          }
+        }
+
+        // Center crop to targetRatio when requested.
+        let bw = baseCg.width
+        let bh = baseCg.height
+        var cropRect = CGRect(x: 0, y: 0, width: bw, height: bh)
+        if let tr = targetRatioRaw, tr.isFinite, tr > 0.0 {
+          let isLandscape = bw > bh
+          let effectiveRatio = isLandscape ? (1.0 / tr) : tr
+          let curRatio = Double(bw) / Double(max(1, bh))
+          if abs(curRatio - effectiveRatio) > 0.01 {
+            if curRatio > effectiveRatio {
+              let cw = max(1, min(bw, Int((Double(bh) * effectiveRatio).rounded())))
+              let cx = max(0, (bw - cw) / 2)
+              cropRect = CGRect(x: cx, y: 0, width: cw, height: bh)
+            } else {
+              let ch = max(1, min(bh, Int((Double(bw) / effectiveRatio).rounded())))
+              let cy = max(0, (bh - ch) / 2)
+              cropRect = CGRect(x: 0, y: cy, width: bw, height: ch)
+            }
+            if let cropped = baseCg.cropping(to: cropRect) {
+              baseCg = cropped
+            }
+          }
+        }
+
+        // Apply optional 4x5 colorMatrix via CoreImage CIColorMatrix.
+        if let m = colorMatrixList, m.count == 20 {
+          let ciInput = CIImage(cgImage: baseCg)
+          if let filter = CIFilter(name: "CIColorMatrix") {
+            filter.setValue(ciInput, forKey: kCIInputImageKey)
+            filter.setValue(CIVector(x: CGFloat(m[0]), y: CGFloat(m[1]), z: CGFloat(m[2]), w: CGFloat(m[3])), forKey: "inputRVector")
+            filter.setValue(CIVector(x: CGFloat(m[5]), y: CGFloat(m[6]), z: CGFloat(m[7]), w: CGFloat(m[8])), forKey: "inputGVector")
+            filter.setValue(CIVector(x: CGFloat(m[10]), y: CGFloat(m[11]), z: CGFloat(m[12]), w: CGFloat(m[13])), forKey: "inputBVector")
+            filter.setValue(CIVector(x: CGFloat(m[15]), y: CGFloat(m[16]), z: CGFloat(m[17]), w: CGFloat(m[18])), forKey: "inputAVector")
+            filter.setValue(
+              CIVector(
+                x: CGFloat(m[4] / 255.0),
+                y: CGFloat(m[9] / 255.0),
+                z: CGFloat(m[14] / 255.0),
+                w: CGFloat(m[19] / 255.0)
+              ),
+              forKey: "inputBiasVector"
+            )
+            if let ciOut = filter.outputImage {
+              let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
+              if let filteredCg = ciCtx.createCGImage(ciOut, from: ciInput.extent) {
+                baseCg = filteredCg
+              }
+            }
+          }
+        }
+
+        let outW = baseCg.width
+        let outH = baseCg.height
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bi = CGBitmapInfo(
+          rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        )
+        guard let ctx = CGContext(
+          data: nil,
+          width: outW,
+          height: outH,
+          bitsPerComponent: 8,
+          bytesPerRow: outW * 4,
+          space: cs,
+          bitmapInfo: bi.rawValue
+        ) else {
+          DispatchQueue.main.async { result(nil) }
+          return
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(baseCg, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+
+        // Composite normalized top-left RGBA overlay layers onto upright bottom-left CGContext.
+        if let layers = overlayLayers {
+          let wF = CGFloat(outW)
+          let hF = CGFloat(outH)
+          for layer in layers {
+            guard let rgbaTyped = layer["rgba"] as? FlutterStandardTypedData,
+                  let lw = (layer["width"] as? NSNumber)?.intValue,
+                  let lh = (layer["height"] as? NSNumber)?.intValue,
+                  lw > 0, lh > 0,
+                  let layerCg = self.makeCgImageFromRgba(data: rgbaTyped.data, width: lw, height: lh) else {
+              continue
+            }
+            let lFrac = CGFloat((layer["left"] as? NSNumber)?.doubleValue ?? 0.0)
+            let tFrac = CGFloat((layer["top"] as? NSNumber)?.doubleValue ?? 0.0)
+            let rFrac = CGFloat((layer["right"] as? NSNumber)?.doubleValue ?? 1.0)
+            let bFrac = CGFloat((layer["bottom"] as? NSNumber)?.doubleValue ?? 1.0)
+            let dstRect = CGRect(
+              x: lFrac * wF,
+              y: (1.0 - bFrac) * hF,
+              width: max(1.0, (rFrac - lFrac) * wF),
+              height: max(1.0, (bFrac - tFrac) * hF)
+            )
+            ctx.draw(layerCg, in: dstRect)
+          }
+        }
+
+        guard let finalCg = ctx.makeImage() else {
+          DispatchQueue.main.async { result(nil) }
+          return
+        }
+
+        // Write GPS EXIF tags when valid coordinates are provided.
+        metadata[kCGImagePropertyPixelWidth] = outW
+        metadata[kCGImagePropertyPixelHeight] = outH
+        if let lat = gpsLat, let lng = gpsLng,
+           lat.isFinite, lng.isFinite,
+           lat >= -90.0, lat <= 90.0,
+           lng >= -180.0, lng <= 180.0,
+           !(lat == 0.0 && lng == 0.0) {
+          var gpsDict = (metadata[kCGImagePropertyGPSDictionary] as? [CFString: Any]) ?? [:]
+          gpsDict[kCGImagePropertyGPSLatitude] = abs(lat)
+          gpsDict[kCGImagePropertyGPSLatitudeRef] = lat >= 0 ? "N" : "S"
+          gpsDict[kCGImagePropertyGPSLongitude] = abs(lng)
+          gpsDict[kCGImagePropertyGPSLongitudeRef] = lng >= 0 ? "E" : "W"
+          if let alt = gpsAlt, alt.isFinite {
+            gpsDict[kCGImagePropertyGPSAltitude] = abs(alt)
+            gpsDict[kCGImagePropertyGPSAltitudeRef] = alt >= 0 ? 0 : 1
+          }
+          if let dir = gpsDir, dir.isFinite {
+            let normDir = (dir.truncatingRemainder(dividingBy: 360.0) + 360.0).truncatingRemainder(dividingBy: 360.0)
+            gpsDict[kCGImagePropertyGPSImgDirection] = normDir
+            gpsDict[kCGImagePropertyGPSImgDirectionRef] = "T"
+          }
+          metadata[kCGImagePropertyGPSDictionary] = gpsDict
+        }
+
+        if let jpegData = self.encodeCgImageToJpeg(finalCg, quality: quality, metadata: metadata) {
+          DispatchQueue.main.async {
+            result(FlutterStandardTypedData(bytes: jpegData))
+          }
+        } else {
+          DispatchQueue.main.async { result(nil) }
+        }
       }
     }
   }
@@ -1108,7 +1508,7 @@ import UserNotifications
         self.pendingLogoPickerResult = result
         self.pendingLogoPickerPreserveMetadata = preserveMetadata
         self.pendingLogoPickerMaxBytes = clampedMax
-        var config = PHPickerConfiguration(photoLibrary: .shared())
+        var config = PHPickerConfiguration()
         config.filter = .images
         config.selectionLimit = 1
         let picker = PHPickerViewController(configuration: config)
@@ -1212,7 +1612,18 @@ import UserNotifications
         if self.geocoder.isGeocoding {
           self.geocoder.cancelGeocode()
         }
-        self.geocoder.reverseGeocodeLocation(loc, preferredLocale: Locale(identifier: "vi_VN")) { placemarks, _ in
+        let resolvedLang = UserDefaults.standard.string(forKey: "flutter.fulook_resolved_lang_v1") ?? ""
+        let localeIdByLang: [String: String] = [
+          "vi": "vi_VN",
+          "en": "en_US",
+          "zh": "zh_CN",
+          "ja": "ja_JP",
+          "ko": "ko_KR",
+          "fr": "fr_FR",
+          "es": "es_ES",
+        ]
+        let preferredLocale: Locale = localeIdByLang[resolvedLang].map { Locale(identifier: $0) } ?? Locale.current
+        self.geocoder.reverseGeocodeLocation(loc, preferredLocale: preferredLocale) { placemarks, _ in
           guard let pm = placemarks?.first else {
             DispatchQueue.main.async { result(nil) }
             return
@@ -1541,11 +1952,25 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
   private let manager = CLLocationManager()
   private var sink: FlutterEventSink?
   private var lastEmitTime: TimeInterval = 0
+  private var orientationObserver: NSObjectProtocol?
 
   override init() {
     super.init()
     manager.delegate = self
     manager.headingFilter = 1.0
+  }
+
+  private func syncHeadingOrientation() {
+    switch UIDevice.current.orientation {
+    case .landscapeLeft:
+      manager.headingOrientation = .landscapeLeft
+    case .landscapeRight:
+      manager.headingOrientation = .landscapeRight
+    case .portraitUpsideDown:
+      manager.headingOrientation = .portraitUpsideDown
+    default:
+      manager.headingOrientation = .portrait
+    }
   }
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
@@ -1554,12 +1979,24 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
       events(["hasHardware": false, "accuracy": -1])
       return nil
     }
+    syncHeadingOrientation()
+    orientationObserver = NotificationCenter.default.addObserver(
+      forName: UIDevice.orientationDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.syncHeadingOrientation()
+    }
     manager.startUpdatingHeading()
     return nil
   }
 
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
     manager.stopUpdatingHeading()
+    if let obs = orientationObserver {
+      NotificationCenter.default.removeObserver(obs)
+      orientationObserver = nil
+    }
     sink = nil
     return nil
   }

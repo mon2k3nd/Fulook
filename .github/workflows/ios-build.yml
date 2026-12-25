@@ -1,0 +1,134 @@
+name: Fulook iOS Build & IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'lib/**'
+      - 'pubspec.yaml'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build mode (verify_no_codesign = free Xcode compile check; signed_ipa = signed App Store/TestFlight IPA)'
+        required: true
+        default: 'verify_no_codesign'
+        type: choice
+        options:
+          - verify_no_codesign
+          - signed_ipa
+
+jobs:
+  build_ios:
+    name: Build iOS (${{ inputs.build_mode || 'verify_no_codesign' }})
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Show Flutter & Xcode versions
+        run: |
+          flutter --version
+          xcodebuild -version
+
+      - name: Fetch Dart dependencies
+        run: flutter pub get
+
+      - name: Static analysis & unit/widget tests
+        run: |
+          flutter analyze --no-pub
+          flutter test --no-pub -j 4
+
+      - name: Build unsigned iOS Release (Xcode & Swift verification)
+        if: ${{ (inputs.build_mode || 'verify_no_codesign') == 'verify_no_codesign' }}
+        run: |
+          flutter build ios --release --no-codesign --no-pub
+          echo "Verifying PrivacyInfo.xcprivacy & localized InfoPlist.strings inside Runner.app..."
+          test -f build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
+          test -f build/ios/iphoneos/Runner.app/en.lproj/InfoPlist.strings
+          test -f build/ios/iphoneos/Runner.app/vi.lproj/InfoPlist.strings
+          cd build/ios/iphoneos
+          zip -qry ../../../Fulook-iOS-unsigned-Runner.app.zip Runner.app
+
+      - name: Upload unsigned Runner.app archive
+        if: ${{ (inputs.build_mode || 'verify_no_codesign') == 'verify_no_codesign' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fulook-ios-unsigned-app
+          path: Fulook-iOS-unsigned-Runner.app.zip
+          retention-days: 14
+
+      - name: Install Apple signing certificate & provisioning profile
+        if: ${{ inputs.build_mode == 'signed_ipa' }}
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+          EXPORT_OPTIONS_BASE64: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
+        run: |
+          if [ -z "$BUILD_CERTIFICATE_BASE64" ] || [ -z "$PROVISION_PROFILE_BASE64" ] || [ -z "$EXPORT_OPTIONS_BASE64" ]; then
+            echo "::error::Missing required signing secrets: IOS_BUILD_CERTIFICATE_BASE64, IOS_P12_PASSWORD, IOS_PROVISION_PROFILE_BASE64, IOS_KEYCHAIN_PASSWORD, IOS_EXPORT_OPTIONS_PLIST_BASE64"
+            exit 1
+          fi
+          CERT_PATH=$RUNNER_TEMP/build_certificate.p12
+          PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+          EXPORT_PLIST=$RUNNER_TEMP/ExportOptions.plist
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
+          echo -n "$PROVISION_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
+          echo -n "$EXPORT_OPTIONS_BASE64" | base64 --decode -o "$EXPORT_PLIST"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
+
+      - name: Build signed Release IPA
+        if: ${{ inputs.build_mode == 'signed_ipa' }}
+        env:
+          IOS_BANNER_ID: ${{ secrets.FULOOK_IOS_BANNER_AD_UNIT_ID }}
+          IOS_INTERSTITIAL_ID: ${{ secrets.FULOOK_IOS_INTERSTITIAL_AD_UNIT_ID }}
+          IOS_APP_STORE_ID: ${{ secrets.FULOOK_IOS_APP_STORE_ID }}
+        run: |
+          DART_DEFINES=""
+          if [ -n "$IOS_BANNER_ID" ]; then
+            DART_DEFINES="$DART_DEFINES --dart-define=FULOOK_IOS_BANNER_AD_UNIT_ID=$IOS_BANNER_ID"
+          fi
+          if [ -n "$IOS_INTERSTITIAL_ID" ]; then
+            DART_DEFINES="$DART_DEFINES --dart-define=FULOOK_IOS_INTERSTITIAL_AD_UNIT_ID=$IOS_INTERSTITIAL_ID"
+          fi
+          if [ -n "$IOS_APP_STORE_ID" ]; then
+            DART_DEFINES="$DART_DEFINES --dart-define=FULOOK_IOS_APP_STORE_ID=$IOS_APP_STORE_ID"
+          fi
+          # shellcheck disable=SC2086
+          flutter build ipa --release --no-pub --export-options-plist="$RUNNER_TEMP/ExportOptions.plist" $DART_DEFINES
+
+      - name: Upload signed IPA artifact
+        if: ${{ inputs.build_mode == 'signed_ipa' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fulook-ios-release-ipa
+          path: build/ios/ipa/*.ipa
+          retention-days: 30
+
+      - name: Cleanup temporary keychain
+        if: ${{ always() && inputs.build_mode == 'signed_ipa' }}
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/build_certificate.p12" "$RUNNER_TEMP/build_pp.mobileprovision" "$RUNNER_TEMP/ExportOptions.plist" || true

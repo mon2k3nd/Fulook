@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="shortcut_photo_short">Chụp ảnh</string>
-    <string name="shortcut_photo_long">Chụp ảnh nhanh</string>
-    <string name="shortcut_video_short">Quay Video</string>
-    <string name="shortcut_video_long">Quay Video hiện trường</string>
-    <string name="shortcut_scan_short">Quét tài liệu</string>
-    <string name="shortcut_scan_long">Quét tài liệu PDF</string>
+    <string name="shortcut_photo_short">Take Photo</string>
+    <string name="shortcut_photo_long">Quick GPS Photo</string>
+    <string name="shortcut_video_short">Record Video</string>
+    <string name="shortcut_video_long">Record Field Video</string>
+    <string name="shortcut_scan_short">Scan Document</string>
+    <string name="shortcut_scan_long">Scan PDF Document</string>
 </resources>

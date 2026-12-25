@@ -1414,7 +1414,7 @@ class OfflinePdfService {
   }
 
   Future<Uint8List> _encodeRgbaToJpeg(Uint8List rgbaBytes) async {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         final nativeBytes = await _imageEncodeChannel.invokeMethod<Uint8List>(
           'encodeRgbaToJpeg',

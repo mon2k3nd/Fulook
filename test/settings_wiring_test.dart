@@ -186,15 +186,18 @@ void main() {
   });
 
   group('Platform & hardware capability checks', () {
-    test('reports Android support for volume shutter & shutter sound and queries flash capabilities',
+    test('reports Android/iOS support for volume shutter & shutter sound and queries flash capabilities',
         () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       expect(SettingsController.isVolumeShutterSupportedPlatform, isFalse);
-      expect(SettingsController.isShutterSoundSupportedPlatform, isFalse);
+      expect(SettingsController.isShutterSoundSupportedPlatform, isTrue);
       expect(
         await SettingsController.instance.getHardwareFlashCapabilities(),
         isEmpty,
       );
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      expect(SettingsController.isShutterSoundSupportedPlatform, isFalse);
 
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       expect(SettingsController.isVolumeShutterSupportedPlatform, isTrue);

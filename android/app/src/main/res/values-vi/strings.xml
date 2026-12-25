@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_photo_short">Chụp ảnh</string>
+    <string name="shortcut_photo_long">Chụp ảnh nhanh</string>
+    <string name="shortcut_video_short">Quay Video</string>
+    <string name="shortcut_video_long">Quay Video hiện trường</string>
+    <string name="shortcut_scan_short">Quét tài liệu</string>
+    <string name="shortcut_scan_long">Quét tài liệu PDF</string>
+</resources>

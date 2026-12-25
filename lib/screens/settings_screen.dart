@@ -2709,16 +2709,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                   'Press Volume Up/Down to take photo or record video',
                 )
               : AppStrings.t(
-                  'Chỉ hỗ trợ phím cứng trên thiết bị Android',
-                  'Hardware volume shutter is only supported on Android',
+                  'Thiết bị hiện tại chưa hỗ trợ chụp bằng phím âm lượng',
+                  'Hardware volume shutter is not supported on this device',
                 ),
           value: volumeSupported && settings.volumeKeyShutter,
           onChanged: (v) {
             if (!volumeSupported) {
               _showSnack(
                 AppStrings.t(
-                  'Chụp bằng phím Âm lượng chỉ khả dụng trên Android',
-                  'Volume button shutter is only available on Android',
+                  'Thiết bị hiện tại chưa hỗ trợ chụp bằng phím Âm lượng',
+                  'Volume button shutter is not available on this device',
                 ),
                 duration: const Duration(seconds: 3),
               );
@@ -2979,8 +2979,8 @@ class _SettingsScreenState extends State<SettingsScreen>
               'Play shutter sound on capture (off for silent)',
             )
           : AppStrings.t(
-              'Chỉ hỗ trợ phát tiếng chụp trên thiết bị Android',
-              'Shutter sound is only supported on Android devices',
+              'Thiết bị hiện tại chưa hỗ trợ phát tiếng chụp ảnh',
+              'Shutter sound is not supported on this device',
             ),
       value: settings.shutterSound,
       onChanged: (v) {
@@ -2988,8 +2988,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         if (v && !shutterSupported) {
           _showSnack(
             AppStrings.t(
-              'Tiếng chụp ảnh chỉ hoạt động trên thiết bị Android',
-              'Shutter sound only works on Android devices',
+              'Tiếng chụp ảnh chưa khả dụng trên thiết bị này',
+              'Shutter sound is not available on this device',
             ),
             duration: const Duration(seconds: 3),
           );
@@ -4656,7 +4656,7 @@ class _MediaQualityScreenState extends State<_MediaQualityScreen> {
                   ],
                 ),
               ),
-              if (Platform.isAndroid) ...[
+              if (Platform.isAndroid || Platform.isIOS) ...[
                 const SizedBox(height: 18),
                 _sectionTitle(
                   c,

@@ -421,10 +421,15 @@ class ProService extends ChangeNotifier {
       final online = await _isOnline();
       final msg = (!online || _lastStoreInitTimedOut)
           ? _offlineErrorMessage
-          : AppStrings.t(
-              'Không thể kết nối Google Play. Vui lòng kiểm tra tài khoản CH Play và thử lại.',
-              'Cannot connect to the store. Please check your store account and try again.',
-            );
+          : (Platform.isIOS
+              ? AppStrings.t(
+                  'Không thể kết nối App Store. Vui lòng kiểm tra tài khoản Apple ID và thử lại.',
+                  'Cannot connect to the App Store. Please check your Apple ID and try again.',
+                )
+              : AppStrings.t(
+                  'Không thể kết nối Google Play. Vui lòng kiểm tra tài khoản CH Play và thử lại.',
+                  'Cannot connect to Google Play. Please check your Play Store account and try again.',
+                ));
       _lastError = msg;
       notifyListeners();
       return msg;
@@ -834,10 +839,15 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
         ),
         (
           icon: Icons.sensors_rounded,
-          title: AppStrings.t(
-            'Áp suất, nhiệt độ & Biểu đồ vệ tinh trực tiếp',
-            'Barometer, Temperature & Live Satellite View',
-          ),
+          title: Platform.isIOS
+              ? AppStrings.t(
+                  'Cảm biến áp suất & Thời tiết hiện trường trực tiếp',
+                  'Barometer & Live Field Weather Sensors',
+                )
+              : AppStrings.t(
+                  'Áp suất, nhiệt độ & Biểu đồ vệ tinh trực tiếp',
+                  'Barometer, Temperature & Live Satellite View',
+                ),
           freeLabel: '—',
           proLabel: '✓',
         ),
@@ -1401,10 +1411,15 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          AppStrings.t(
-                            'Gói tháng/năm tự động gia hạn qua Google Play hoặc App Store và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
-                            'Monthly/yearly plans auto-renew via Google Play or the App Store and can be canceled anytime in your subscription settings.',
-                          ),
+                          Platform.isIOS
+                              ? AppStrings.t(
+                                  'Gói tháng/năm tự động gia hạn qua App Store và có thể hủy bất cứ lúc nào trong Cài đặt tài khoản Apple.',
+                                  'Monthly/yearly plans auto-renew via the App Store and can be canceled anytime in your Apple Account settings.',
+                                )
+                              : AppStrings.t(
+                                  'Gói tháng/năm tự động gia hạn qua Google Play và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
+                                  'Monthly/yearly plans auto-renew via Google Play and can be canceled anytime in your subscription settings.',
+                                ),
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: c.muted,

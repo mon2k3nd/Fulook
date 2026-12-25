@@ -822,14 +822,24 @@ class _AppVersionUpdateScreenState extends State<AppVersionUpdateScreen> {
       ),
       (
         icon: Icons.system_update_alt_rounded,
-        title: AppStrings.t(
-          'Cập nhật ngầm mượt mà',
-          'Seamless background updates',
-        ),
-        subtitle: AppStrings.t(
-          'Tự tải bản mới ở chế độ nền từ Google Play để không cản trở lúc chụp ảnh thực địa.',
-          'Downloads Google Play updates quietly in the background without interrupting field capture.',
-        ),
+        title: Platform.isIOS
+            ? AppStrings.t(
+                'Kiểm tra bản mới nhẹ nhàng',
+                'Quiet App Store update checks',
+              )
+            : AppStrings.t(
+                'Cập nhật ngầm mượt mà',
+                'Seamless background updates',
+              ),
+        subtitle: Platform.isIOS
+            ? AppStrings.t(
+                'Tự kiểm tra phiên bản mới trên App Store mà không cản trở lúc chụp ảnh thực địa.',
+                'Checks for new App Store releases quietly without interrupting field capture.',
+              )
+            : AppStrings.t(
+                'Tự tải bản mới ở chế độ nền từ Google Play để không cản trở lúc chụp ảnh thực địa.',
+                'Downloads Google Play updates quietly in the background without interrupting field capture.',
+              ),
       ),
     ];
 

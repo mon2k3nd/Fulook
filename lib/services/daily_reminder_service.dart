@@ -264,6 +264,9 @@ class DailyReminderService {
         await _plugin.cancel(id: notificationId);
         return;
       }
+    } else if (Platform.isIOS) {
+      // Re-arm iOS BGAppRefreshTask whenever the user turns Daily Reminder back on.
+      await _invokeNativeSchedule(enabled: true);
     }
 
     // iOS (and local fallback on Android if native scheduler is unavailable).

@@ -332,7 +332,7 @@ class _VideoGridInfoCache {
         VideoPlayerController? controller;
         try {
           if (await file.exists()) {
-            if (Platform.isAndroid) {
+            if (Platform.isAndroid || Platform.isIOS) {
               thumbBytes = await StorageService.instance
                   .extractVideoFrame(path, 0, maxWidth: 360)
                   .timeout(const Duration(seconds: 2))
@@ -538,6 +538,24 @@ class _GalleryScreenState extends State<GalleryScreen>
     unawaited(_loadPhotos(showSpinner: false));
   }
 
+  int? _cachedAndroidSdkInt;
+
+  Future<int> _getAndroidSdkInt() async {
+    if (_cachedAndroidSdkInt != null) return _cachedAndroidSdkInt!;
+    try {
+      final info = await const MethodChannel('com.fulook.fulook/app_update')
+          .invokeMapMethod<String, dynamic>('getAppBuildInfo');
+      final sdk = (info?['sdkInt'] as num?)?.toInt();
+      if (sdk != null && sdk > 0) {
+        _cachedAndroidSdkInt = sdk;
+        return sdk;
+      }
+    } catch (_) {}
+    // Default to API 33+ when channel is unavailable so modern scoped-storage
+    // devices never show a dead READ_MEDIA_* permission banner.
+    return 33;
+  }
+
   Future<void> _checkAndRequestMediaPermission({
     bool userTapped = false,
     bool fromResume = false,
@@ -545,40 +563,28 @@ class _GalleryScreenState extends State<GalleryScreen>
     if (!Platform.isAndroid || _isRequestingMediaPerm) return;
     _isRequestingMediaPerm = true;
     try {
-      var status = await Permission.photos.status;
-      var videoStatus = await Permission.videos.status;
-      if (!status.isGranted && !status.isLimited) {
-        final storageStatus = await Permission.storage.status;
-        if (storageStatus.isGranted) {
-          status = storageStatus;
-          videoStatus = storageStatus;
-        } else if (!fromResume) {
-          if (userTapped && status.isPermanentlyDenied) {
-            await _openAppSettingsSafely();
-            return;
-          }
-          status = await Permission.photos.request();
-          if (!videoStatus.isGranted && !videoStatus.isLimited) {
-            videoStatus = await Permission.videos.request();
-          }
-          if (!status.isGranted && !status.isLimited) {
-            final reqStorage = await Permission.storage.request();
-            if (reqStorage.isGranted) {
-              status = reqStorage;
-              videoStatus = reqStorage;
-            }
-          }
+      // Android 13+ (API 33+): Fulook intentionally omits broad READ_MEDIA_*
+      // permissions for Google Play compliance and reads its own captures from
+      // app-private storage + writes DCIM/Fulook via permissionless MediaStore.
+      final sdkInt = await _getAndroidSdkInt();
+      if (sdkInt >= 33) {
+        _lastMediaPermStatus = PermissionStatus.granted;
+        if (mounted && !_mediaPermissionGranted) {
+          setState(() => _mediaPermissionGranted = true);
         }
-      } else if (!fromResume &&
-          !videoStatus.isGranted &&
-          !videoStatus.isLimited &&
-          !videoStatus.isPermanentlyDenied) {
-        videoStatus = await Permission.videos.request();
+        return;
       }
-      final granted = status.isGranted ||
-          status.isLimited ||
-          videoStatus.isGranted ||
-          videoStatus.isLimited;
+
+      // Legacy Android <= 12 (API <= 32): READ_EXTERNAL_STORAGE is declared.
+      var status = await Permission.storage.status;
+      if (!status.isGranted && !fromResume) {
+        if (userTapped && status.isPermanentlyDenied) {
+          await _openAppSettingsSafely();
+          return;
+        }
+        status = await Permission.storage.request();
+      }
+      final granted = status.isGranted || status.isLimited;
       final statusChanged = _lastMediaPermStatus != status;
       _lastMediaPermStatus = status;
       if (mounted) {
@@ -4196,7 +4202,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
     if (_photos.isNotEmpty) {
       _loadPageDetails(_photos[_currentIndex]);
     }
-    if (Platform.isAndroid &&
+    if ((Platform.isAndroid || Platform.isIOS) &&
         SettingsController.instance.settings.fieldGloveMode) {
       unawaited(
         const MethodChannel('com.fulook.fulook/camera_lens')
@@ -4208,7 +4214,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
 
   @override
   void dispose() {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       unawaited(
         const MethodChannel('com.fulook.fulook/camera_lens')
             .invokeMethod('setWindowBrightness', {'brightness': -1.0})

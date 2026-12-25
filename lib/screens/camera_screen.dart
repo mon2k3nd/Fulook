@@ -831,7 +831,7 @@ class _CameraScreenState extends State<CameraScreen>
     }
     unawaited(_bootstrapPermissionsAndInit());
     _loadMediaSummary();
-    if (_isAndroid) {
+    if (_isMobile) {
       _cameraLensCh.setMethodCallHandler((call) async {
         if (call.method == 'onLaunchModeChanged' && mounted) {
           final mode = call.arguments as String?;
@@ -1935,23 +1935,36 @@ class _CameraScreenState extends State<CameraScreen>
       CameraController? initialized;
       ResolutionPreset? appliedPreset;
       Object? lastErr;
+      final desiredFps = isVideoMode
+          ? SettingsController.instance.settings.videoFps
+          : null;
       final presets = isVideoMode
-          ? (_isUltrawideLensActive
+          ? ((_isUltrawideLensActive && !Platform.isIOS)
               ? const [ResolutionPreset.high, ResolutionPreset.medium]
               : _resolutionFallbacks(targetQuality))
           : _photoResolutionFallbacks();
       for (final preset in presets) {
-        final candidate =
-            CameraController(desc, preset, enableAudio: enableAudio);
-        try {
-          await candidate.initialize().timeout(const Duration(seconds: 4));
-          initialized = candidate;
-          appliedPreset = preset;
-          break;
-        } catch (e) {
-          lastErr = e;
-          await _quietly(() => candidate.dispose());
+        final fpsAttempts = (isVideoMode && desiredFps == 60)
+            ? const <int?>[60, null]
+            : <int?>[desiredFps];
+        for (final fpsArg in fpsAttempts) {
+          final candidate = CameraController(
+            desc,
+            preset,
+            enableAudio: enableAudio,
+            fps: fpsArg,
+          );
+          try {
+            await candidate.initialize().timeout(const Duration(seconds: 4));
+            initialized = candidate;
+            appliedPreset = preset;
+            break;
+          } catch (e) {
+            lastErr = e;
+            await _quietly(() => candidate.dispose());
+          }
         }
+        if (initialized != null) break;
       }
 
       if (initialized == null && enableAudio) {
@@ -2038,6 +2051,15 @@ class _CameraScreenState extends State<CameraScreen>
         initialized.getMaxZoomLevel().then((v) {
           maxZ = v;
         }).catchError((_) {}),
+        if (isVideoMode)
+          _quietly(
+            () => initialized!.setVideoStabilizationMode(
+              SettingsController.instance.settings.videoStabilization
+                  ? VideoStabilizationMode.level2
+                  : VideoStabilizationMode.off,
+              allowFallback: true,
+            ),
+          ),
       ]);
 
       _minExposureOffset = minExp.isFinite ? minExp : 0.0;

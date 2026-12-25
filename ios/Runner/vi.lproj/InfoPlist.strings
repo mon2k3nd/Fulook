@@ -1,0 +1,9 @@
+"NSCameraUsageDescription" = "Fulook cần quyền truy cập máy ảnh để chụp ảnh hiện trường, quay video và quét tài liệu.";
+"NSMicrophoneUsageDescription" = "Fulook cần quyền truy cập micro để thu âm thanh khi quay video hiện trường.";
+"NSLocationWhenInUseUsageDescription" = "Fulook cần vị trí của bạn để đóng dấu tọa độ GPS, độ cao và địa chỉ chính xác vào ảnh và video.";
+"NSPhotoLibraryUsageDescription" = "Fulook cần truy cập thư viện ảnh để kiểm tra ảnh Fulook, chọn logo tem hoặc đóng tem ảnh sẵn có.";
+"NSPhotoLibraryAddUsageDescription" = "Fulook cần quyền lưu ảnh và video khảo sát đã đóng dấu vào Thư viện Ảnh trên máy.";
+"NSMotionUsageDescription" = "Fulook sử dụng cảm biến chuyển động và khí áp kế để hiển thị thước cân bằng và áp suất khí quyển thực tế trên tem.";
+"SHORTCUT_PHOTO_TITLE" = "Chụp ảnh nhanh";
+"SHORTCUT_VIDEO_TITLE" = "Quay Video hiện trường";
+"SHORTCUT_SCAN_TITLE" = "Quét tài liệu PDF";

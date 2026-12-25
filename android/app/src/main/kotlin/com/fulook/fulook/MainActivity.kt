@@ -991,15 +991,17 @@ class MainActivity : FlutterActivity() {
                     "versionCode" to versionCode,
                     "installerPackage" to (installer ?: ""),
                     "packageName" to packageName,
+                    "sdkInt" to Build.VERSION.SDK_INT,
                 ),
             )
         } catch (_: Exception) {
             result.success(
                 mapOf(
                     "versionName" to "1.0.4",
-                    "versionCode" to 13L,
+                    "versionCode" to 14L,
                     "installerPackage" to "",
                     "packageName" to packageName,
+                    "sdkInt" to Build.VERSION.SDK_INT,
                 ),
             )
         }

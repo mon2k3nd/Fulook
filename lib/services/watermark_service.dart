@@ -622,7 +622,7 @@ class WatermarkService {
       outputPath = _withExtension(imagePath, 'jpg');
     }
 
-    if (Platform.isAndroid && _isJpegBytes(bytes)) {
+    if ((Platform.isAndroid || Platform.isIOS) && _isJpegBytes(bytes)) {
       try {
         final nativeResult = await _applyWatermarkViaNativeComposite(
           imageBytes: bytes,
@@ -750,7 +750,7 @@ class WatermarkService {
     // On Android, composite onto native CPU Bitmap (libjpeg-turbo + Skia CPU Canvas)
     // using tight verified RGBA overlay layers. This completely avoids Impeller
     // 12MP picture.toImage() + toByteData() GPU tile corruption on rapid shots.
-    if (Platform.isAndroid && _isJpegBytes(imageBytes)) {
+    if ((Platform.isAndroid || Platform.isIOS) && _isJpegBytes(imageBytes)) {
       try {
         final nativeResult = await _applyWatermarkViaNativeComposite(
           imageBytes: imageBytes,
@@ -1423,7 +1423,7 @@ class WatermarkService {
     required int height,
     String? outputPath,
   }) async {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         final args = <String, dynamic>{
           'rgbaBytes': rgbaBytes,

@@ -77,8 +77,10 @@ class AdService {
     if (Platform.isAndroid) return true;
     if (Platform.isIOS) {
       // Never serve Google test ad units in an iOS Release build when
-      // production iOS AdMob IDs haven't been injected via --dart-define.
-      if (kReleaseMode && _prodIosBannerId == _testIosBannerId) {
+      // production iOS AdMob IDs haven't both been injected via --dart-define.
+      if (kReleaseMode &&
+          (_prodIosBannerId == _testIosBannerId ||
+              _prodIosInterstitialId == _testIosInterstitialId)) {
         return false;
       }
       return true;

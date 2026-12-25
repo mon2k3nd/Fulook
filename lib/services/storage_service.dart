@@ -4104,14 +4104,14 @@ class StorageService {
     }
   }
 
-  /// Extract a JPEG frame from [videoPath] at [positionMs] using Android's
-  /// native MediaMetadataRetriever.
+  /// Extract a JPEG frame from [videoPath] at [positionMs] using Android
+  /// MediaMetadataRetriever or iOS AVAssetImageGenerator.
   Future<Uint8List?> extractVideoFrame(
     String videoPath,
     int positionMs, {
     int? maxWidth,
   }) async {
-    if (!Platform.isAndroid) return null;
+    if (!(Platform.isAndroid || Platform.isIOS)) return null;
     try {
       return await _dcimSyncCh.invokeMethod<Uint8List>('extractVideoFrame', {
         'videoPath': videoPath,

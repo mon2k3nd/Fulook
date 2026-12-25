@@ -1,0 +1,9 @@
+"NSCameraUsageDescription" = "Fulook uses your camera to capture field photos, videos, and scanned documents.";
+"NSMicrophoneUsageDescription" = "Fulook uses your microphone to record audio with field videos.";
+"NSLocationWhenInUseUsageDescription" = "Fulook uses your location to stamp accurate GPS coordinates, altitude, and address onto your photos and videos.";
+"NSPhotoLibraryUsageDescription" = "Fulook accesses your photo library so you can inspect Fulook photos, pick a custom stamp logo, or stamp existing photos.";
+"NSPhotoLibraryAddUsageDescription" = "Fulook saves your watermarked field photos and videos to your Photos library.";
+"NSMotionUsageDescription" = "Fulook uses motion and barometer sensors to display the spirit level and atmospheric pressure on your stamp.";
+"SHORTCUT_PHOTO_TITLE" = "Quick GPS Photo";
+"SHORTCUT_VIDEO_TITLE" = "Record Field Video";
+"SHORTCUT_SCAN_TITLE" = "Scan PDF Document";
