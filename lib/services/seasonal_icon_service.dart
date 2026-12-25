@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/app_links.dart';
@@ -506,6 +507,13 @@ class SeasonalIconService {
   bool _userAutoEnabled = true;
   String? _activeOccasionName;
   bool _syncInFlight = false;
+  int _iosSyncGeneration = 0;
+
+  @visibleForTesting
+  bool? debugForcePlatformIsIos;
+
+  @visibleForTesting
+  Duration? debugIosReadyDelay;
 
   /// Reactive notifier for the active seasonal icon (drives in-app logo UI).
   final ValueNotifier<SeasonalIconId> activeIconNotifier =
@@ -616,30 +624,41 @@ class SeasonalIconService {
     bool applyImmediately = false,
     bool userInitiatedOnIos = false,
   }) async {
-    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    final isIos = debugForcePlatformIsIos ?? (!kIsWeb && Platform.isIOS);
+    final isAndroid = !isIos && !kIsWeb && Platform.isAndroid;
+    if (!isAndroid && !isIos) return;
     try {
+      if (isIos) {
+        final gen = ++_iosSyncGeneration;
+        if (!userInitiatedOnIos) {
+          await _waitForIosForegroundReady();
+          if (gen != _iosSyncGeneration) return;
+        }
+        final currentRaw = await _channel
+            .invokeMethod<String>('getCurrentIcon')
+            .timeout(const Duration(seconds: 2));
+        if (gen != _iosSyncGeneration) return;
+        final current = SeasonalIconId.fromKey(currentRaw);
+        if (current == target) return;
+
+        final ok = await _channel
+            .invokeMethod<bool>('setSeasonalIcon', {
+              'iconKey': target.key,
+              'applyImmediately': true,
+            })
+            .timeout(const Duration(seconds: 5), onTimeout: () => false);
+        if (ok == true) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(_prefLastIosAppliedKey, target.key);
+        }
+        return;
+      }
+
       final currentRaw = await _channel
           .invokeMethod<String>('getCurrentIcon')
           .timeout(const Duration(seconds: 2));
       final current = SeasonalIconId.fromKey(currentRaw);
       if (current == target) return;
-
-      if (Platform.isIOS) {
-        // Apple HIG 4.6: only invoke setAlternateIconName in response to an
-        // explicit user interaction (Settings toggle), never as an unprompted
-        // alert on cold launch. The in-app seasonal logo still updates freely.
-        if (!userInitiatedOnIos) return;
-        await _waitForIosForegroundReady();
-        final prefs = await SharedPreferences.getInstance();
-        final ok = await _channel.invokeMethod<bool>('setSeasonalIcon', {
-          'iconKey': target.key,
-          'applyImmediately': true,
-        });
-        if (ok == true) {
-          await prefs.setString(_prefLastIosAppliedKey, target.key);
-        }
-        return;
-      }
 
       // Android: queue safely so MainActivity.onStop() switches aliases without killing active camera.
       await _channel.invokeMethod<bool>('setSeasonalIcon', {
@@ -652,13 +671,25 @@ class SeasonalIconService {
   }
 
   Future<void> _waitForIosForegroundReady() async {
+    if (debugIosReadyDelay != null) {
+      if (debugIosReadyDelay! > Duration.zero) {
+        await Future<void>.delayed(debugIosReadyDelay!);
+      }
+      return;
+    }
+    // Give runApp() time to mount FulookIntroOverlay before checking whether
+    // the launch intro is actively playing.
+    await Future<void>.delayed(const Duration(milliseconds: 450));
     const step = Duration(milliseconds: 250);
-    const maxWaitSteps = 24; // up to 6 seconds while launch intro plays
+    const maxWaitSteps = 28; // up to 7 seconds while launch intro / scene settles
     for (int i = 0; i < maxWaitSteps; i++) {
-      if (!FulookIntroOverlay.isCurrentlyShowing) break;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final isForeground =
+          lifecycle == null || lifecycle == AppLifecycleState.resumed;
+      if (!FulookIntroOverlay.isCurrentlyShowing && isForeground) break;
       await Future<void>.delayed(step);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
   }
 
   Future<SeasonalIconConfig?> _fetchRemoteConfig(String urlStr) async {
@@ -707,6 +738,9 @@ class SeasonalIconService {
     _userAutoEnabled = true;
     _activeOccasionName = null;
     _syncInFlight = false;
+    _iosSyncGeneration = 0;
+    debugForcePlatformIsIos = null;
+    debugIosReadyDelay = null;
     activeIconNotifier.value = SeasonalIconId.defaultIcon;
   }
 }
