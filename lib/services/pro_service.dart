@@ -808,8 +808,8 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
         (
           icon: Icons.verified_user_rounded,
           title: AppStrings.t(
-            'Kiểm định hàng loạt SHA-256 & ảnh ngoài',
-            'Batch SHA-256 & External Audit',
+            'Kiểm tra toàn vẹn hàng loạt & ảnh nhập ngoài',
+            'Batch Library Audit & External Photo Check',
           ),
           freeLabel: '—',
           proLabel: '✓',
@@ -817,8 +817,8 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
         (
           icon: Icons.style_rounded,
           title: AppStrings.t(
-            'Full Stamp Studio, logo riêng & chỉnh ngày/địa chỉ/ghim bản đồ',
-            'Full Stamp Studio, Custom Logo & Custom Date/Address/Map Pin',
+            'Bản đồ mini, Logo riêng & Chỉnh ngày/địa chỉ/ghim',
+            'Mini-Map, Custom Logo & Date/Address/Pin',
           ),
           freeLabel: AppStrings.t('Cơ bản', 'Basic'),
           proLabel: AppStrings.t('Toàn bộ', 'All'),
@@ -835,8 +835,8 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
         (
           icon: Icons.sensors_rounded,
           title: AppStrings.t(
-            'Cảm biến áp suất, nhiệt độ & GNSS Skyplot',
-            'Barometer, Ambient Temp & GNSS Skyplot',
+            'Áp suất, nhiệt độ & Biểu đồ vệ tinh trực tiếp',
+            'Barometer, Temperature & Live Satellite View',
           ),
           freeLabel: '—',
           proLabel: '✓',
@@ -981,12 +981,12 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
                         ],
                         Text(
                           AppStrings.t(
-                            'Bộ công cụ hiện trường chuyên nghiệp',
-                            'Professional Field Evidence Suite',
+                            'Mở khóa Fulook Pro',
+                            'Unlock Fulook Pro',
                           ),
                           style: TextStyle(
                             color: c.ink,
-                            fontSize: 20,
+                            fontSize: 19,
                             fontWeight: FontWeight.w800,
                             height: 1.22,
                           ),
@@ -994,8 +994,8 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
                         const SizedBox(height: 4),
                         Text(
                           AppStrings.t(
-                            'So sánh nhanh quyền lợi giữa bản Miễn phí và Pro:',
-                            'Compare Free vs Pro capabilities at a glance:',
+                            'Gỡ bỏ quảng cáo và dùng trọn bộ tính năng nâng cao:',
+                            'Go ad-free and unlock every pro capability:',
                           ),
                           style: TextStyle(
                             color: c.muted,
@@ -1248,244 +1248,267 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
                               ),
                             ),
                           ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 2,
+                          runSpacing: 0,
+                          children: [
+                            TextButton(
+                              onPressed: (pro.isPurchasing || pro.isRestoring)
+                                  ? null
+                                  : () async {
+                                      HapticFeedback.selectionClick();
+                                      final msg = await pro.restorePurchases();
+                                      if (!context.mounted) return;
+                                      if (!_didAutoPop) {
+                                        _didAutoPop = true;
+                                        Navigator.of(context).pop();
+                                      }
+                                      if (pro.hasPaidPro) {
+                                        FulookFeedback.showSuccess(context, msg);
+                                      } else {
+                                        FulookFeedback.showInfo(context, msg);
+                                      }
+                                    },
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 4,
+                                ),
+                              ),
+                              child: pro.isRestoring
+                                  ? Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SizedBox(
+                                          width: 13,
+                                          height: 13,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.8,
+                                            valueColor: AlwaysStoppedAnimation(
+                                              c.ink2,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          AppStrings.t(
+                                            'Đang khôi phục...',
+                                            'Restoring...',
+                                          ),
+                                          style: TextStyle(
+                                            color: c.ink2,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Text(
+                                      AppStrings.t(
+                                        'Khôi phục giao dịch',
+                                        'Restore purchases',
+                                      ),
+                                      style: TextStyle(
+                                        color: c.ink2,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                            ),
+                            Text('·', style: TextStyle(color: c.muted)),
+                            TextButton(
+                              onPressed: () async {
+                                HapticFeedback.selectionClick();
+                                final opened = await LocationService.instance
+                                    .openExternalUrl(
+                                      LocationService.privacyPolicyUrl,
+                                    );
+                                if (!opened && context.mounted) {
+                                  await Clipboard.setData(
+                                    const ClipboardData(
+                                      text: LocationService.privacyPolicyUrl,
+                                    ),
+                                  );
+                                  if (context.mounted) {
+                                    FulookFeedback.showInfo(
+                                      context,
+                                      AppStrings.t(
+                                        'Đã sao chép liên kết chính sách quyền riêng tư.',
+                                        'Privacy policy link copied.',
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 4,
+                                ),
+                              ),
+                              child: Text(
+                                AppStrings.t(
+                                  'Chính sách riêng tư',
+                                  'Privacy Policy',
+                                ),
+                                style: TextStyle(color: c.ink2, fontSize: 12),
+                              ),
+                            ),
+                            Text('·', style: TextStyle(color: c.muted)),
+                            TextButton(
+                              onPressed: () async {
+                                HapticFeedback.selectionClick();
+                                final opened = await LocationService.instance
+                                    .openExternalUrl(
+                                      LocationService.termsOfUseUrl,
+                                    );
+                                if (!opened && context.mounted) {
+                                  await Clipboard.setData(
+                                    const ClipboardData(
+                                      text: LocationService.termsOfUseUrl,
+                                    ),
+                                  );
+                                  if (context.mounted) {
+                                    FulookFeedback.showInfo(
+                                      context,
+                                      AppStrings.t(
+                                        'Đã sao chép liên kết điều khoản sử dụng.',
+                                        'Terms of Use link copied.',
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 4,
+                                ),
+                              ),
+                              child: Text(
+                                AppStrings.t(
+                                  'Điều khoản sử dụng',
+                                  'Terms of Use',
+                                ),
+                                style: TextStyle(color: c.ink2, fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          AppStrings.t(
+                            'Gói tháng/năm tự động gia hạn qua Google Play hoặc App Store và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
+                            'Monthly/yearly plans auto-renew via Google Play or the App Store and can be canceled anytime in your subscription settings.',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: c.muted,
+                            fontSize: 10.5,
+                            height: 1.3,
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
                 Container(
-                  padding: EdgeInsets.fromLTRB(20, 10, 20, bottomPad + 14),
+                  padding: EdgeInsets.fromLTRB(20, 10, 20, bottomPad + 10),
                   decoration: BoxDecoration(
                     color: c.bgCard,
-                    border: Border(top: BorderSide(color: c.hairline)),
+                    border: Border(top: BorderSide(color: c.hairline, width: 0.7)),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      FilledButton(
-                        onPressed: (pro.isPurchasing || pro.isRestoring)
-                            ? null
-                            : () async {
-                                HapticFeedback.mediumImpact();
-                                final msg = await pro.purchaseSku(selected.sku);
-                                if (!context.mounted) return;
-                                if (msg != null) {
-                                  if (!_didAutoPop) {
-                                    _didAutoPop = true;
-                                    Navigator.of(context).pop();
-                                  }
-                                  FulookFeedback.showWarning(context, msg);
-                                }
-                              },
-                        style: FilledButton.styleFrom(
-                          backgroundColor: c.skyDeep,
-                          foregroundColor: c.onAccent,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                        child: pro.isPurchasing
-                            ? SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                  valueColor: AlwaysStoppedAnimation(c.onAccent),
-                                ),
-                              )
-                            : Text(
-                                AppStrings.t(
-                                  'Nâng cấp ${selected.title} · $selectedPrice',
-                                  'Continue ${selected.title} · $selectedPrice',
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                      ),
-                      if (widget.onSwitchToFree != null) ...[
-                        const SizedBox(height: 8),
-                        OutlinedButton(
-                          key: const ValueKey('pro_paywall_revert_free_btn'),
+                      SizedBox(
+                        height: 46,
+                        child: FilledButton(
                           onPressed: (pro.isPurchasing || pro.isRestoring)
                               ? null
-                              : () {
-                                  HapticFeedback.selectionClick();
-                                  if (!_didAutoPop) {
-                                    _didAutoPop = true;
-                                    Navigator.of(context).pop();
-                                  }
-                                  widget.onSwitchToFree?.call();
-                                },
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: c.ink,
-                            side: BorderSide(color: c.hairline, width: 1),
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          child: Text(
-                            widget.switchToFreeLabel ??
-                                AppStrings.t(
-                                  'Tắt tính năng Pro để chụp Miễn phí',
-                                  'Turn off Pro features to shoot Free',
-                                ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 4),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 2,
-                        runSpacing: 0,
-                        children: [
-                          TextButton(
-                            onPressed: (pro.isPurchasing || pro.isRestoring)
-                                ? null
-                                : () async {
-                                    HapticFeedback.selectionClick();
-                                    final msg = await pro.restorePurchases();
-                                    if (!context.mounted) return;
+                              : () async {
+                                  HapticFeedback.mediumImpact();
+                                  final msg = await pro.purchaseSku(selected.sku);
+                                  if (!context.mounted) return;
+                                  if (msg != null) {
                                     if (!_didAutoPop) {
                                       _didAutoPop = true;
                                       Navigator.of(context).pop();
                                     }
-                                    if (pro.hasPaidPro) {
-                                      FulookFeedback.showSuccess(context, msg);
-                                    } else {
-                                      FulookFeedback.showInfo(context, msg);
+                                    FulookFeedback.showWarning(context, msg);
+                                  }
+                                },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: c.skyDeep,
+                            foregroundColor: c.onAccent,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: pro.isPurchasing
+                              ? SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                    valueColor: AlwaysStoppedAnimation(c.onAccent),
+                                  ),
+                                )
+                              : Text(
+                                  AppStrings.t(
+                                    'Tiếp tục · ${selected.title} ($selectedPrice)',
+                                    'Continue · ${selected.title} ($selectedPrice)',
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                        ),
+                      ),
+                      if (widget.onSwitchToFree != null) ...[
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          height: 36,
+                          child: TextButton(
+                            key: const ValueKey('pro_paywall_revert_free_btn'),
+                            onPressed: (pro.isPurchasing || pro.isRestoring)
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    if (!_didAutoPop) {
+                                      _didAutoPop = true;
+                                      Navigator.of(context).pop();
                                     }
+                                    widget.onSwitchToFree?.call();
                                   },
-                            child: pro.isRestoring
-                                ? Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      SizedBox(
-                                        width: 13,
-                                        height: 13,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 1.8,
-                                          valueColor: AlwaysStoppedAnimation(
-                                            c.ink2,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        AppStrings.t(
-                                          'Đang khôi phục...',
-                                          'Restoring...',
-                                        ),
-                                        style: TextStyle(
-                                          color: c.ink2,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
-                                  )
-                                : Text(
-                                    AppStrings.t(
-                                      'Khôi phục giao dịch',
-                                      'Restore purchases',
-                                    ),
-                                    style: TextStyle(
-                                      color: c.ink2,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                          ),
-                          Text('·', style: TextStyle(color: c.muted)),
-                          TextButton(
-                            onPressed: () async {
-                              HapticFeedback.selectionClick();
-                              final opened = await LocationService.instance
-                                  .openExternalUrl(
-                                    LocationService.privacyPolicyUrl,
-                                  );
-                              if (!opened && context.mounted) {
-                                await Clipboard.setData(
-                                  const ClipboardData(
-                                    text: LocationService.privacyPolicyUrl,
-                                  ),
-                                );
-                                if (context.mounted) {
-                                  FulookFeedback.showInfo(
-                                    context,
-                                    AppStrings.t(
-                                      'Đã sao chép liên kết chính sách quyền riêng tư.',
-                                      'Privacy policy link copied.',
-                                    ),
-                                  );
-                                }
-                              }
-                            },
+                            style: TextButton.styleFrom(
+                              foregroundColor: c.ink2,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
                             child: Text(
-                              AppStrings.t(
-                                'Chính sách riêng tư',
-                                'Privacy Policy',
+                              widget.switchToFreeLabel ??
+                                  AppStrings.t(
+                                    'Tắt tính năng Pro để chụp Miễn phí',
+                                    'Turn off Pro features to shoot Free',
+                                  ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
                               ),
-                              style: TextStyle(color: c.ink2, fontSize: 12),
                             ),
                           ),
-                          Text('·', style: TextStyle(color: c.muted)),
-                          TextButton(
-                            onPressed: () async {
-                              HapticFeedback.selectionClick();
-                              final opened = await LocationService.instance
-                                  .openExternalUrl(
-                                    LocationService.termsOfUseUrl,
-                                  );
-                              if (!opened && context.mounted) {
-                                await Clipboard.setData(
-                                  const ClipboardData(
-                                    text: LocationService.termsOfUseUrl,
-                                  ),
-                                );
-                                if (context.mounted) {
-                                  FulookFeedback.showInfo(
-                                    context,
-                                    AppStrings.t(
-                                      'Đã sao chép liên kết điều khoản sử dụng.',
-                                      'Terms of Use link copied.',
-                                    ),
-                                  );
-                                }
-                              }
-                            },
-                            child: Text(
-                              AppStrings.t(
-                                'Điều khoản sử dụng',
-                                'Terms of Use',
-                              ),
-                              style: TextStyle(color: c.ink2, fontSize: 12),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        AppStrings.t(
-                          'Gói tháng/năm tự động gia hạn qua Google Play hoặc App Store và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
-                          'Monthly/yearly plans auto-renew via Google Play or the App Store and can be canceled anytime in your subscription settings.',
                         ),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: c.muted,
-                          fontSize: 10.5,
-                          height: 1.3,
-                        ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

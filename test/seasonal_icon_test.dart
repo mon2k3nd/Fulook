@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fulook/config/app_links.dart';
+import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/seasonal_icon_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -204,6 +206,40 @@ void main() {
       await svc.setUserAutoEnabled(false);
       expect(svc.activeIcon, SeasonalIconId.defaultIcon);
       expect(svc.activeInAppAssetPath, SeasonalIconId.defaultIcon.assetPath);
+    });
+
+    test('official Fulook URLs point exclusively to fulook.phd.ap.vn and phd.ap.vn',
+        () {
+      expect(AppLinks.website, 'https://fulook.phd.ap.vn/');
+      expect(AppLinks.supportFaq, 'https://fulook.phd.ap.vn/#ho-tro');
+      expect(AppLinks.privacyPolicy, 'https://fulook.phd.ap.vn/privacy-policy');
+      expect(AppLinks.termsOfUse, 'https://fulook.phd.ap.vn/terms');
+      expect(
+        AppLinks.seasonalIconApi,
+        'https://fulook.phd.ap.vn/api/fulook/seasonal-icon',
+      );
+      expect(AppLinks.developerWebsite, 'https://phd.ap.vn/');
+      expect(LocationService.privacyPolicyUrl, AppLinks.privacyPolicy);
+      expect(LocationService.termsOfUseUrl, AppLinks.termsOfUse);
+      expect(
+        SeasonalIconService.defaultRemoteConfigUrl,
+        AppLinks.seasonalIconApi,
+      );
+
+      for (final url in const [
+        AppLinks.website,
+        AppLinks.supportFaq,
+        AppLinks.privacyPolicy,
+        AppLinks.termsOfUse,
+        AppLinks.seasonalIconApi,
+        AppLinks.developerWebsite,
+      ]) {
+        expect(url, startsWith('https://'));
+        expect(url, isNot(contains('phd-ga8r.vercel.app')));
+        expect(url, isNot(contains('phddeveloper.vn')));
+        expect(url, isNot(contains('localhost:3000')));
+        expect(url, isNot(contains('/studio')));
+      }
     });
   });
 }

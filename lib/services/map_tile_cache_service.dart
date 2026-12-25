@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:fulook/config/app_links.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -66,8 +67,7 @@ class MapTileCacheService {
   static const Duration _onlineCheckCacheWindow = Duration(seconds: 5);
   static const MethodChannel _networkChannel =
       MethodChannel('com.fulook.fulook/network');
-  static const String _userAgent =
-      'Fulook/1.0 (https://fulook.app; mon2k3nd@gmail.com)';
+  static const String _userAgent = AppLinks.osmUserAgent;
 
   final LinkedHashMap<String, Uint8List> _memoryCache =
       LinkedHashMap<String, Uint8List>();

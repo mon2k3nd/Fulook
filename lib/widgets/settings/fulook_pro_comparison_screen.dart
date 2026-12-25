@@ -44,215 +44,81 @@ class ProFeatureCategoryData {
   });
 }
 
-/// Full-screen exhaustive Free vs Pro comparison screen opened exclusively from
-/// the Fulook Pro banner card on the root Settings screen.
+typedef _ProHighlightItem = ({
+  IconData icon,
+  String title,
+  String subtitle,
+});
+
+/// Clean, high-clarity Fulook Pro details & plan screen opened from Settings.
+///
+/// Leads with the 6 core Pro benefits and plan cards, keeps the full Free-vs-Pro
+/// matrix cleanly collapsible on demand, places legal links inside the scroll
+/// body, and keeps the bottom CTA dock ultra-slim (~68px + safe area).
 class FulookProComparisonScreen extends StatefulWidget {
   const FulookProComparisonScreen({super.key});
 
-  /// Complete inventory of every capability in Fulook (from major workflows
-  /// down to individual utility controls), 100% aligned with runtime Pro gates.
+  /// Concise, user-friendly comparison inventory aligned 100% with runtime
+  /// Pro gates.
   static List<ProFeatureCategoryData> buildCatalog() => [
         ProFeatureCategoryData(
-          id: 'camera',
-          icon: Icons.camera_alt_outlined,
-          title: AppStrings.t(
-            'Máy ảnh, Chụp ảnh & Quay video',
-            'Camera, Photo & Video',
-          ),
+          id: 'experience',
+          icon: Icons.block_rounded,
+          title: AppStrings.t('Trải nghiệm & Quảng cáo', 'Experience & Ads'),
           items: [
             ProFeatureRowData(
               title: AppStrings.t(
-                'Chụp ảnh đóng tem GPS sắc nét, chống mờ nhòe',
-                'Crisp, blur-free GPS stamped photo capture',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Quay video đóng tem GPS thời gian thực (720p / 1080p / 4K)',
-                'Real-time GPS stamped video recording (720p / 1080p / 4K)',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Tạm dừng & tiếp tục quay video',
-                'Pause & resume video recording',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Giữ nút chụp để chụp liên tiếp (tối đa 30 ảnh) & Chụp nhanh 3×',
-                'Hold-to-burst shooting (up to 30 shots) & 3× quick burst',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Tỉ lệ khung hình 1:1, 4:3, 16:9 & Toàn màn hình (Full)',
-                'Aspect ratios 1:1, 4:3, 16:9 & Full screen',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Chất lượng ảnh linh hoạt (Nhanh / Cân bằng / Tối đa)',
-                'Photo quality presets (Fast / Balanced / Max)',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Chế độ chụp Trước – Sau (ảnh mờ đối chiếu & khớp cấu hình tem)',
-                'Before – After Compare mode (overlay & stamp preset sync)',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Zoom mượt, Chạm lấy nét, Chỉnh sáng EV, Đèn Flash & Bù sáng Selfie',
-                'Smooth zoom, Tap focus, EV exposure, Flash & Selfie fill light',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Hẹn giờ chụp (3s / 5s / 10s), Lưới bố cục (3×3 / Tâm điểm) & Thước cân bằng',
-                'Self-timer (3s / 5s / 10s), Grid overlays (3×3 / Crosshair) & Spirit level',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Chụp bằng nút Âm lượng, Lật gương camera trước & Chế độ Tay găng / Ngoài nắng',
-                'Volume key shutter, Front mirror & Glove / Outdoor mode',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Lưu song song ảnh gốc không tem (Originals Backup)',
-                'Save parallel unstamped original photo (Originals Backup)',
-              ),
-              detail: AppStrings.t(
-                'Giữ thêm 1 bản ảnh gốc sạch không chữ song song bản đã đóng tem',
-                'Keeps a clean unstamped original alongside every stamped photo',
+                'Không quảng cáo 100% (không banner, không xen ngang)',
+                '100% ad-free (no banners or interruptions)',
               ),
               freeAvailability: ProTierAvailability.unavailable,
+            ),
+            ProFeatureRowData(
+              title: AppStrings.t(
+                '3 giao diện sáng/tối & Nhắc nhở thời tiết 21:00',
+                '3 themes & Daily 21:00 weather summary',
+              ),
+              freeAvailability: ProTierAvailability.included,
             ),
           ],
         ),
         ProFeatureCategoryData(
           id: 'stamp',
           icon: Icons.style_outlined,
-          title: AppStrings.t(
-            'Tem GPS & Stamp Studio',
-            'GPS Stamp & Stamp Studio',
-          ),
+          title: AppStrings.t('Tem GPS & Bản đồ mini', 'GPS Stamp & Mini-Map'),
           items: [
             ProFeatureRowData(
               title: AppStrings.t(
-                '4 kiểu bố cục tem (Hiện đại, Tối giản, Kỹ thuật, Nghiệm thu)',
-                '4 stamp layouts (Modern, Minimal, Technical, Inspection)',
+                '4 kiểu tem, tọa độ, địa chỉ, la bàn, cao độ & ghi chú',
+                '4 stamp layouts, coordinates, address, compass & notes',
               ),
               freeAvailability: ProTierAvailability.included,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Đặt vị trí tem linh hoạt tại 4 góc khung hình',
-                'Place stamp in any of the 4 frame corners',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Tùy chỉnh tỉ lệ chữ (60–180%), độ mờ nền kính, màu thanh nhấn & đổ bóng',
-                'Adjust text scale (60–180%), frosted backdrop, accent color & shadow',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Định dạng giờ 24h/12h, hiện giây (:ss) & hiện Thứ',
-                '24h/12h clock, seconds (:ss) & weekday display',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Nhiều kiểu tọa độ GPS (Thập phân, Độ-Phút-Giây, UTM) & Tự động lấy địa chỉ',
-                'Multiple GPS coordinate formats (Decimal, DMS, UTM) & Auto GPS address',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Thông số trên tem: Cao độ, Sai số GPS, Hướng la bàn & Khoảng cách mốc 0m',
-                'Stamp telemetry: Altitude, GPS accuracy, Compass heading & 0m anchor distance',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Ghi chú hiện trường: Tên dự án (gắn vào tên tệp), Người chụp & Ghi chú nhanh',
-                'Field notes: Project name (in filename), Photographer & Quick note',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Lưu & áp dụng Mẫu tem riêng (Custom Presets)',
-                'Save & apply Custom Stamp Presets',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Bản đồ mini trên tem (4 hình dạng, 3 góc linh hoạt, cỡ & độ rõ)',
-                'Mini map on stamp (4 shapes, 3 flexible corners, size & opacity)',
+                'Bản đồ mini trên ảnh & Ghim vị trí tùy chỉnh',
+                'Mini-map on photos & Custom map pin',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Chỉnh ghim bản đồ tùy ý (kéo thả bản đồ, nhập tọa độ, chọn điểm đã lưu)',
-                'Custom map pin (interactive map drag, coordinates, saved places)',
+                'Chỉnh ngày giờ, địa chỉ & Tải Logo riêng',
+                'Custom date/time, custom address & own brand logo',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Chỉnh ngày giờ tùy ý trên tem',
-                'Custom stamp date & time',
+                'Ẩn tem GPS hoặc ẩn từng dòng thông tin bắt buộc',
+                'Hide GPS stamp or individual mandatory fields',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Chỉnh địa chỉ tùy ý trên tem',
-                'Custom stamp address',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Tải ảnh Logo thương hiệu / công ty riêng lên tem',
-                'Upload custom brand / company logo on stamp',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Ẩn tem GPS hoặc ẩn từng mục bắt buộc (Ngày giờ, Địa chỉ, Logo, Mã SHA-256)',
-                'Hide GPS stamp or mandatory fields (Date/Time, Address, Logo, SHA-256)',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Hiển thị cảm biến Áp suất khí quyển (hPa) & Nhiệt độ môi trường (°C)',
-                'Barometric pressure (hPa) & ambient temperature (°C) on stamp',
+                'Cảm biến Áp suất khí quyển & Nhiệt độ trên tem',
+                'Barometric pressure & temperature on stamp',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
@@ -261,236 +127,161 @@ class FulookProComparisonScreen extends StatefulWidget {
         ProFeatureCategoryData(
           id: 'scan_pdf',
           icon: Icons.picture_as_pdf_outlined,
-          title: AppStrings.t(
-            'Quét tài liệu & Báo cáo PDF',
-            'Document Scan & PDF Reports',
-          ),
+          title: AppStrings.t('Quét tài liệu & PDF', 'Scan & PDF Reports'),
           items: [
             ProFeatureRowData(
               title: AppStrings.t(
-                'Quét tài liệu đơn trang với nhận diện & kéo chỉnh 4 góc',
-                'Single-page document scan with 4-corner perspective crop',
+                'Quét tài liệu 1 trang, cắt góc & lưu ảnh quét',
+                'Single-page document scan, crop & save image',
               ),
               freeAvailability: ProTierAvailability.included,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Bộ lọc quét (Rõ nét, Đen trắng, Ảnh gốc), Xoay 90° & Lưu ảnh quét có tem GPS',
-                'Scan filters (Clear, B&W, Original), Rotate 90° & Save stamped scan',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Quét tài liệu nhiều trang liên tiếp (+ Thêm trang & sắp xếp thứ tự)',
-                'Multi-page document scanning (+ Add pages & reorder)',
+                'Quét nhiều trang liên tiếp & Xuất tệp PDF',
+                'Multi-page document scanning & PDF export',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Xuất tài liệu quét thành tệp PDF kèm mã xác thực SHA-256',
-                'Export scanned documents to PDF with SHA-256 verification',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Xuất báo cáo PDF hiện trường (chọn nhiều ảnh hoặc tổng hợp trong ngày)',
-                'Export field PDF reports (multi-select or daily summary)',
+                'Xuất báo cáo PDF hiện trường từ Thư viện',
+                'Export field PDF reports from Gallery',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
           ],
         ),
         ProFeatureCategoryData(
-          id: 'location_gnss',
-          icon: Icons.satellite_alt_outlined,
-          title: AppStrings.t(
-            'Định vị, Bản đồ Offline & Vệ tinh GNSS',
-            'Location, Offline Maps & GNSS',
-          ),
-          items: [
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Tự động định vị địa chỉ ngoại tuyến & Ghim địa điểm đã lưu',
-                'Offline address lookup & Pin saved places',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Đặt mốc đo khoảng cách 0m & La bàn HUD trực tiếp khi chụp',
-                '0m distance anchor & Live HUD compass overlay',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Tải sẵn bản đồ khu vực (zoom 14–16) & Dọn cache bản đồ',
-                'Pre-download area map tiles (zoom 14–16) & Clear map cache',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Xem bản đồ vị trí toàn bộ ảnh đã chụp trong Thư viện',
-                'Interactive map view of all geotagged photos in Gallery',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Kiểm tra tọa độ, sai số GPS, cao độ & Làm mới định vị',
-                'Live GPS coordinates, accuracy, altitude & force refresh',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Bản đồ vệ tinh định vị trực tiếp & cường độ tín hiệu GPS',
-                'Live satellite sky view & GPS signal strength',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-          ],
-        ),
-        ProFeatureCategoryData(
-          id: 'gallery',
+          id: 'camera_gallery',
           icon: Icons.photo_library_outlined,
-          title: AppStrings.t(
-            'Thư viện ảnh & Chỉnh sửa hậu kỳ',
-            'Gallery & Post-Editing',
-          ),
+          title: AppStrings.t('Máy ảnh & Thư viện', 'Camera & Gallery'),
           items: [
             ProFeatureRowData(
               title: AppStrings.t(
-                'Xem ảnh/video, Lọc thông minh (Ảnh, Video, PDF, Yêu thích, Hôm nay, Dự án, Trước–Sau) & Tìm kiếm',
-                'Media viewer, Smart filters (Photos, Videos, PDFs, Favorites, Today, Project, Compare) & Search',
+                'Chụp ảnh, quay 4K, 0.5× góc rộng & Trước–Sau',
+                'Photo, 4K video, 0.5× ultrawide & Before–After',
               ),
               freeAvailability: ProTierAvailability.included,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Chỉnh sửa cơ bản: Xoay 90°, Cắt tỉ lệ (1:1, 4:3, 16:9), Lật ngang & Ghi chú',
-                'Basic editing: Rotate 90°, Aspect crop (1:1, 4:3, 16:9), Horizontal flip & Notes',
+                'Lưu song song ảnh gốc sạch không tem',
+                'Save parallel unstamped original photo',
               ),
-              freeAvailability: ProTierAvailability.included,
+              freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Chia sẻ, Sao chép tọa độ GPS, Khôi phục metadata nhúng & Dọn dung lượng',
-                'Share, Copy GPS coordinates, Recover embedded metadata & Storage cleanup',
+                'Đóng tem GPS lên ảnh cũ & Làm nét chuyên sâu',
+                'Add GPS stamp to existing photos & Pro sharpen',
               ),
-              freeAvailability: ProTierAvailability.included,
+              freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Tạo & quản lý Album tùy chỉnh',
-                'Create & manage custom Albums',
+                'Tạo Album quản lý ảnh theo dự án',
+                'Custom project Albums',
               ),
               freeAvailability: ProTierAvailability.limited,
               freeLabel: AppStrings.t('1 album', '1 album'),
               proLabel: AppStrings.t('Không giới hạn', 'Unlimited'),
             ),
+          ],
+        ),
+        ProFeatureCategoryData(
+          id: 'security_gps',
+          icon: Icons.verified_user_outlined,
+          title: AppStrings.t('Định vị & Xác thực', 'GPS & Verification'),
+          items: [
             ProFeatureRowData(
               title: AppStrings.t(
-                'Làm nét & tăng tương phản ảnh chuyên sâu',
-                'Advanced photo sharpening & clarity boost',
+                'Bản đồ ảnh offline, chống giả GPS & xác thực từng ảnh',
+                'Offline photo map, anti-fake GPS & per-photo verify',
+              ),
+              freeAvailability: ProTierAvailability.included,
+            ),
+            ProFeatureRowData(
+              title: AppStrings.t(
+                'Kiểm tra toàn vẹn hàng loạt & Đọc thông số ảnh nhập ngoài',
+                'Batch library integrity audit & external photo inspection',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Đóng tem GPS bổ sung lên ảnh đã chụp sẵn',
-                'Add GPS stamp onto existing photos',
+                'Biểu đồ vệ tinh trực tiếp & cường độ tín hiệu GPS',
+                'Live satellite sky view & GPS signal radar',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
           ],
         ),
-        ProFeatureCategoryData(
-          id: 'security',
+      ];
+
+  static List<_ProHighlightItem> _buildHighlights() => [
+        (
+          icon: Icons.block_rounded,
+          title: AppStrings.t('Không quảng cáo 100%', '100% Ad-Free'),
+          subtitle: AppStrings.t(
+            'Không banner, không quảng cáo làm gián đoạn lúc chụp.',
+            'No banners or interruptions while working in the field.',
+          ),
+        ),
+        (
+          icon: Icons.map_outlined,
+          title: AppStrings.t(
+            'Bản đồ mini & Ghim vị trí tùy chỉnh',
+            'Mini-Map & Custom Map Pin',
+          ),
+          subtitle: AppStrings.t(
+            'Hiển thị bản đồ trên ảnh, chọn góc đặt và kéo ghim tự do.',
+            'Show a live map on photos and drag the map pin anywhere.',
+          ),
+        ),
+        (
+          icon: Icons.tune_rounded,
+          title: AppStrings.t(
+            'Tùy biến Tem nâng cao & Logo riêng',
+            'Custom Stamp, Date, Address & Logo',
+          ),
+          subtitle: AppStrings.t(
+            'Chỉnh ngày giờ, địa chỉ, ẩn dòng tem, gắn logo công ty & áp suất.',
+            'Edit date/time & address, hide stamp lines, add own logo & sensors.',
+          ),
+        ),
+        (
+          icon: Icons.picture_as_pdf_outlined,
+          title: AppStrings.t(
+            'Quét nhiều trang & Xuất báo cáo PDF',
+            'Multi-Page Scan & PDF Reports',
+          ),
+          subtitle: AppStrings.t(
+            'Gộp nhiều trang tài liệu thành 1 PDF và xuất báo cáo hiện trường.',
+            'Combine multi-page scans and export field photo PDF reports.',
+          ),
+        ),
+        (
+          icon: Icons.photo_library_outlined,
+          title: AppStrings.t(
+            'Lưu ảnh gốc, Đóng tem ảnh cũ & Album',
+            'Original Backup, Retro-Stamp & Albums',
+          ),
+          subtitle: AppStrings.t(
+            'Giữ song song ảnh gốc không chữ, đóng tem lại & tạo album không giới hạn.',
+            'Keep clean originals, stamp existing photos & unlimited albums.',
+          ),
+        ),
+        (
           icon: Icons.verified_user_outlined,
           title: AppStrings.t(
-            'Bảo mật & Xác thực SHA-256',
-            'Security & SHA-256 Integrity',
+            'Kiểm tra hàng loạt & Biểu đồ vệ tinh',
+            'Batch Audit & Satellite Sky View',
           ),
-          items: [
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Tự động đóng dấu vân tay SHA-256 & niêm phong chống sửa trên từng ảnh/video',
-                'Auto SHA-256 fingerprint & tamper-evident seal on every photo/video',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Kiểm tra toàn vẹn SHA-256 từng tệp ngay trong trình xem ảnh/video',
-                'Single-file SHA-256 verification inside media viewer',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Phát hiện & cảnh báo GPS giả lập (Fake GPS) và sai lệch đồng hồ',
-                'Mock GPS (Fake GPS) & system clock skew detection',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Kiểm định toàn vẹn SHA-256 hàng loạt toàn thư viện & Niêm phong tệp cũ',
-                'Batch SHA-256 library integrity audit & seal legacy files',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Kiểm tra & đọc thông số gốc ảnh Fulook nhập từ ngoài thiết bị',
-                'Inspect & extract metadata from external Fulook photos',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-          ],
-        ),
-        ProFeatureCategoryData(
-          id: 'experience',
-          icon: Icons.auto_awesome_outlined,
-          title: AppStrings.t(
-            'Giao diện, Thông báo & Trải nghiệm',
-            'Appearance, Notifications & Experience',
+          subtitle: AppStrings.t(
+            'Đối soát xác thực cả thư viện nhanh và xem tín hiệu vệ tinh trực tiếp.',
+            'Verify your whole library at once and view live GPS satellites.',
           ),
-          items: [
-            ProFeatureRowData(
-              title: AppStrings.t(
-                '3 giao diện (Sáng dịu, Trắng sáng, Tối) & Đa ngôn ngữ theo hệ thống',
-                '3 themes (Soft, White, Dark) & System-synced multi-language',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Thông báo tổng kết cuối ngày & Dự báo thời tiết ngày mai (21:00)',
-                'Daily 21:00 photo summary & tomorrow’s weather forecast notification',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Âm thanh màn trập & Tự động kiểm tra cập nhật phiên bản mới',
-                'Shutter sound toggle & Automatic app update checks',
-              ),
-              freeAvailability: ProTierAvailability.included,
-            ),
-            ProFeatureRowData(
-              title: AppStrings.t(
-                'Trải nghiệm sạch 100% không quảng cáo',
-                '100% Ad-Free clean experience',
-              ),
-              freeAvailability: ProTierAvailability.unavailable,
-            ),
-          ],
         ),
       ];
 
@@ -500,21 +291,22 @@ class FulookProComparisonScreen extends StatefulWidget {
 }
 
 class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
-  int _selectedPlan = 1; // 0 = Monthly, 1 = Yearly, 2 = Lifetime
-  _ProComparisonFilter _filter = _ProComparisonFilter.all;
+  int _selectedPlan = 1; // 0 = Monthly, 1 = Yearly (recommended), 2 = Lifetime
+  bool _showFullMatrix = false;
+  _ProComparisonFilter _filter = _ProComparisonFilter.proOnly;
 
   @override
   Widget build(BuildContext context) {
     final c = context.fulook;
     final media = MediaQuery.of(context);
-    final isShortViewport = media.size.height < 540;
-    final catalog = FulookProComparisonScreen.buildCatalog();
-    final allItems = catalog.expand((cat) => cat.items).toList(growable: false);
-    final totalCount = allItems.length;
-    final proUpgradeCount = allItems.where((e) => e.isProUpgrade).length;
-    final freeCount = allItems.where((e) => e.isIncludedInFree).length;
     final plans = ProService.plans;
     final selectedPlan = plans[_selectedPlan.clamp(0, plans.length - 1)];
+    final catalog = FulookProComparisonScreen.buildCatalog();
+    final highlights = FulookProComparisonScreen._buildHighlights();
+    final allItems = catalog.expand((cat) => cat.items).toList(growable: false);
+    final totalCount = allItems.length;
+    final proCount = allItems.where((e) => e.isProUpgrade).length;
+    final freeCount = allItems.where((e) => e.isIncludedInFree).length;
 
     return ListenableBuilder(
       listenable: ProService.instance,
@@ -525,23 +317,25 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
             pro.priceForSku(selectedPlan.sku) ?? selectedPlan.fallbackPrice;
 
         final filteredCatalog = <ProFeatureCategoryData>[];
-        for (final cat in catalog) {
-          final matching = cat.items.where((item) {
-            return switch (_filter) {
-              _ProComparisonFilter.all => true,
-              _ProComparisonFilter.proOnly => item.isProUpgrade,
-              _ProComparisonFilter.freeOnly => item.isIncludedInFree,
-            };
-          }).toList(growable: false);
-          if (matching.isNotEmpty) {
-            filteredCatalog.add(
-              ProFeatureCategoryData(
-                id: cat.id,
-                icon: cat.icon,
-                title: cat.title,
-                items: matching,
-              ),
-            );
+        if (_showFullMatrix) {
+          for (final cat in catalog) {
+            final matching = cat.items.where((item) {
+              return switch (_filter) {
+                _ProComparisonFilter.all => true,
+                _ProComparisonFilter.proOnly => item.isProUpgrade,
+                _ProComparisonFilter.freeOnly => item.isIncludedInFree,
+              };
+            }).toList(growable: false);
+            if (matching.isNotEmpty) {
+              filteredCatalog.add(
+                ProFeatureCategoryData(
+                  id: cat.id,
+                  icon: cat.icon,
+                  title: cat.title,
+                  items: matching,
+                ),
+              );
+            }
           }
         }
 
@@ -555,36 +349,30 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
                 _buildHeader(c, isPro: isPro),
                 Expanded(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 680),
+                        constraints: const BoxConstraints(maxWidth: 640),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _buildHeroCard(
-                              c,
-                              isPro: isPro,
-                              totalCount: totalCount,
-                              freeCount: freeCount,
-                              proUpgradeCount: proUpgradeCount,
-                            ),
-                            const SizedBox(height: 14),
-                            _buildFilterBar(
-                              c,
-                              totalCount: totalCount,
-                              proUpgradeCount: proUpgradeCount,
-                              freeCount: freeCount,
-                            ),
-                            const SizedBox(height: 14),
-                            for (int i = 0; i < filteredCatalog.length; i++) ...[
-                              if (i > 0) const SizedBox(height: 12),
-                              _buildCategoryCard(c, filteredCatalog[i]),
-                            ],
+                            _buildHeroHeader(c, isPro: isPro),
+                            const SizedBox(height: 16),
+                            _buildHighlightsCard(c, highlights),
                             if (!isPro) ...[
                               const SizedBox(height: 18),
                               _buildPlansSection(c, pro, plans),
                             ],
+                            const SizedBox(height: 14),
+                            _buildMatrixToggle(
+                              c,
+                              totalCount: totalCount,
+                              proCount: proCount,
+                              freeCount: freeCount,
+                              filteredCatalog: filteredCatalog,
+                            ),
+                            const SizedBox(height: 16),
+                            _buildFooterLegalSection(c, pro: pro, isPro: isPro),
                             const SizedBox(height: 8),
                           ],
                         ),
@@ -592,15 +380,13 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
                     ),
                   ),
                 ),
-                _buildBottomDock(
+                _buildSlimBottomBar(
                   c,
                   pro: pro,
                   isPro: isPro,
-                  plans: plans,
                   selectedPlan: selectedPlan,
                   selectedPrice: selectedPrice,
                   bottomInset: media.padding.bottom,
-                  compact: isShortViewport,
                 ),
               ],
             ),
@@ -612,12 +398,10 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
 
   Widget _buildHeader(FulookColors c, {required bool isPro}) {
     return Container(
-      height: 52,
+      height: 48,
       decoration: BoxDecoration(
         color: c.bgChrome,
-        border: Border(
-          bottom: BorderSide(color: c.hairline, width: 0.8),
-        ),
+        border: Border(bottom: BorderSide(color: c.hairline, width: 0.7)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
@@ -635,28 +419,28 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
               icon: Icon(
                 Icons.arrow_back_ios_new_rounded,
                 color: c.ink,
-                size: 20,
+                size: 19,
               ),
             ),
           ),
           Expanded(
             child: Text(
-              AppStrings.t('So sánh Free & Pro', 'Compare Free & Pro'),
+              'Fulook Pro',
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: c.ink,
-                fontSize: 16.5,
+                fontSize: 16,
                 fontWeight: FontWeight.w800,
                 letterSpacing: -0.2,
               ),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.only(right: 8),
+            padding: const EdgeInsets.only(right: 10),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 color: isPro ? c.skyDeep : c.bgControl,
                 borderRadius: BorderRadius.circular(999),
@@ -666,7 +450,7 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
                 isPro ? 'PRO' : 'FREE',
                 style: TextStyle(
                   color: isPro ? c.onAccent : c.ink2,
-                  fontSize: 10.5,
+                  fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.5,
                 ),
@@ -678,155 +462,351 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
     );
   }
 
-  Widget _buildHeroCard(
-    FulookColors c, {
-    required bool isPro,
-    required int totalCount,
-    required int freeCount,
-    required int proUpgradeCount,
-  }) {
-    Widget statChip(String value, String label, {bool highlight = false}) {
-      return Expanded(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+  Widget _buildHeroHeader(FulookColors c, {required bool isPro}) {
+    return Column(
+      children: [
+        Container(
+          width: 52,
+          height: 52,
           decoration: BoxDecoration(
             color: isPro
-                ? (highlight ? c.skyDeep.withValues(alpha: 0.14) : c.bgCard)
-                : Colors.white.withValues(alpha: highlight ? 0.24 : 0.14),
-            borderRadius: BorderRadius.circular(12),
-            border: isPro ? Border.all(color: c.hairline) : null,
+                ? c.emerald.withValues(alpha: 0.14)
+                : c.skyDeep.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isPro
+                  ? c.emerald.withValues(alpha: 0.32)
+                  : c.skyDeep.withValues(alpha: 0.25),
+            ),
           ),
-          child: Column(
-            children: [
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isPro ? (highlight ? c.skyDeep : c.ink) : c.onAccent,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 1),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isPro
-                      ? c.ink2
-                      : c.onAccent.withValues(alpha: 0.88),
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+          child: Icon(
+            isPro ? Icons.verified_rounded : Icons.workspace_premium_rounded,
+            color: isPro ? c.emerald : c.skyDeep,
+            size: 28,
           ),
         ),
-      );
-    }
+        const SizedBox(height: 12),
+        Text(
+          isPro
+              ? AppStrings.t(
+                  'Fulook Pro đang hoạt động',
+                  'Fulook Pro is Active',
+                )
+              : AppStrings.t(
+                  'Nâng cấp lên Fulook Pro',
+                  'Upgrade to Fulook Pro',
+                ),
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: c.ink,
+            fontSize: 21,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.3,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            isPro
+                ? AppStrings.t(
+                    'Toàn bộ tính năng chuyên nghiệp và trải nghiệm không quảng cáo đã được mở khóa.',
+                    'Every pro tool and the 100% ad-free experience are unlocked on this device.',
+                  )
+                : AppStrings.t(
+                    'Gỡ bỏ quảng cáo và mở khóa trọn bộ công cụ bản đồ, tem nâng cao & xuất PDF.',
+                    'Remove ads and unlock mini-maps, custom stamps, and PDF reports.',
+                  ),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: c.ink2,
+              fontSize: 13,
+              height: 1.4,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
+  Widget _buildHighlightsCard(
+    FulookColors c,
+    List<_ProHighlightItem> highlights,
+  ) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+      key: const ValueKey('pro_highlights_card'),
       decoration: BoxDecoration(
-        gradient: isPro
-            ? null
-            : LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [c.skyDeep, c.sky],
-              ),
-        color: isPro ? c.skyTint : null,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: isPro
-              ? c.skyDeep.withValues(alpha: 0.28)
-              : Colors.white.withValues(alpha: 0.15),
-        ),
+        color: c.bgCard,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: c.hairline, width: 0.85),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: isPro
-                      ? c.skyDeep.withValues(alpha: 0.14)
-                      : Colors.white.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                child: Icon(
-                  isPro
-                      ? Icons.verified_rounded
-                      : Icons.workspace_premium_rounded,
-                  color: isPro ? c.skyDeep : c.onAccent,
-                  size: 24,
-                ),
+          for (int i = 0; i < highlights.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 0.7,
+                indent: 56,
+                endIndent: 14,
+                color: c.hairline.withValues(alpha: 0.75),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: c.skyTint,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      highlights[i].icon,
+                      size: 17,
+                      color: c.skyDeep,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          highlights[i].title,
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 13.8,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          highlights[i].subtitle,
+                          style: TextStyle(
+                            color: c.ink2,
+                            fontSize: 12,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlansSection(
+    FulookColors c,
+    ProService pro,
+    List<ProPlanOption> plans,
+  ) {
+    return Column(
+      key: const ValueKey('pro_full_plans_section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 8),
+          child: Text(
+            AppStrings.t('CHỌN GÓI PHÙ HỢP', 'CHOOSE YOUR PLAN'),
+            style: TextStyle(
+              color: c.muted,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ),
+        for (int i = 0; i < plans.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: GestureDetector(
+              key: ValueKey('pro_full_plan_$i'),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _selectedPlan = i);
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: _selectedPlan == i ? c.skyTint : c.bgCard,
+                  borderRadius: BorderRadius.circular(15),
+                  border: Border.all(
+                    color: _selectedPlan == i ? c.skyDeep : c.hairline,
+                    width: _selectedPlan == i ? 1.8 : 0.9,
+                  ),
+                ),
+                child: Row(
                   children: [
-                    Text(
-                      isPro
-                          ? AppStrings.t(
-                              'Fulook Pro đang hoạt động',
-                              'Fulook Pro is Active',
-                            )
-                          : AppStrings.t(
-                              'Bảng tính năng đầy đủ Fulook',
-                              'Complete Fulook Feature Matrix',
+                    Icon(
+                      _selectedPlan == i
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                      size: 20,
+                      color: _selectedPlan == i ? c.skyDeep : c.muted,
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                plans[i].title,
+                                style: TextStyle(
+                                  color: c.ink,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (plans[i].badge != null)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _selectedPlan == i
+                                        ? c.skyDeep
+                                        : c.skyDeep.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    plans[i].badge!,
+                                    style: TextStyle(
+                                      color: _selectedPlan == i
+                                          ? c.onAccent
+                                          : c.skyDeep,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            plans[i].subtitle,
+                            style: TextStyle(
+                              color: c.ink2,
+                              fontSize: 11.8,
+                              fontWeight: FontWeight.w500,
                             ),
-                      style: TextStyle(
-                        color: isPro ? c.ink : c.onAccent,
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.2,
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      isPro
-                          ? AppStrings.t(
-                              'Toàn bộ $totalCount/$totalCount tính năng chuyên nghiệp đã sẵn sàng trên máy bạn.',
-                              'All $totalCount/$totalCount professional features are unlocked on your device.',
-                            )
-                          : AppStrings.t(
-                              'Liệt kê minh bạch từng tính năng nhỏ nhất giữa bản Miễn phí và Pro.',
-                              'Every single capability transparently compared between Free and Pro.',
-                            ),
-                      style: TextStyle(
-                        color: isPro
-                            ? c.ink2
-                            : c.onAccent.withValues(alpha: 0.90),
-                        fontSize: 12,
-                        height: 1.32,
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 118),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          pro.priceForSku(plans[i].sku) ??
+                              plans[i].fallbackPrice,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              statChip('$totalCount', AppStrings.t('Tổng tính năng', 'Total')),
-              const SizedBox(width: 8),
-              statChip('$freeCount', AppStrings.t('Miễn phí', 'Free')),
-              const SizedBox(width: 8),
-              statChip(
-                '+$proUpgradeCount',
-                AppStrings.t('Nâng cấp Pro', 'Pro perks'),
-                highlight: true,
+      ],
+    );
+  }
+
+  Widget _buildMatrixToggle(
+    FulookColors c, {
+    required int totalCount,
+    required int proCount,
+    required int freeCount,
+    required List<ProFeatureCategoryData> filteredCatalog,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: c.bgCard,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.hairline, width: 0.85),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey('pro_toggle_full_matrix_btn'),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _showFullMatrix = !_showFullMatrix);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              child: Row(
+                children: [
+                  Icon(Icons.compare_arrows_rounded, size: 19, color: c.skyDeep),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      AppStrings.t(
+                        'Xem bảng so sánh chi tiết Free & Pro',
+                        'Compare Free & Pro in detail',
+                      ),
+                      style: TextStyle(
+                        color: c.ink,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _showFullMatrix
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 20,
+                    color: c.ink2,
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
+          if (_showFullMatrix) ...[
+            Divider(height: 1, color: c.hairline),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              child: _buildFilterBar(
+                c,
+                totalCount: totalCount,
+                proCount: proCount,
+                freeCount: freeCount,
+              ),
+            ),
+            for (int i = 0; i < filteredCatalog.length; i++) ...[
+              _buildCategorySection(c, filteredCatalog[i]),
+            ],
+          ],
         ],
       ),
     );
@@ -835,7 +815,7 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
   Widget _buildFilterBar(
     FulookColors c, {
     required int totalCount,
-    required int proUpgradeCount,
+    required int proCount,
     required int freeCount,
   }) {
     Widget tab({
@@ -854,21 +834,11 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
             setState(() => _filter = value);
           },
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
             decoration: BoxDecoration(
               color: active ? c.bgCard : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-              boxShadow: active
-                  ? [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.06),
-                        blurRadius: 6,
-                        offset: const Offset(0, 1),
-                      ),
-                    ]
-                  : null,
+              borderRadius: BorderRadius.circular(9),
             ),
             child: FittedBox(
               fit: BoxFit.scaleDown,
@@ -891,19 +861,13 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: c.bgControl,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: c.hairline, width: 0.8),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         children: [
           tab(
-            key: const ValueKey('pro_filter_all'),
-            label: AppStrings.t('Tất cả ($totalCount)', 'All ($totalCount)'),
-            value: _ProComparisonFilter.all,
-          ),
-          tab(
             key: const ValueKey('pro_filter_pro_only'),
-            label: AppStrings.t('Chỉ Pro ($proUpgradeCount)', 'Pro ($proUpgradeCount)'),
+            label: AppStrings.t('Chỉ Pro ($proCount)', 'Pro ($proCount)'),
             value: _ProComparisonFilter.proOnly,
           ),
           tab(
@@ -911,405 +875,276 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
             label: AppStrings.t('Miễn phí ($freeCount)', 'Free ($freeCount)'),
             value: _ProComparisonFilter.freeOnly,
           ),
+          tab(
+            key: const ValueKey('pro_filter_all'),
+            label: AppStrings.t('Tất cả ($totalCount)', 'All ($totalCount)'),
+            value: _ProComparisonFilter.all,
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildCategoryCard(FulookColors c, ProFeatureCategoryData category) {
-    return Container(
+  Widget _buildCategorySection(FulookColors c, ProFeatureCategoryData category) {
+    return Column(
       key: ValueKey('pro_cat_${category.id}'),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.hairline, width: 0.85),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 10, 10, 9),
-            decoration: BoxDecoration(
-              color: c.bgElevated,
-              border: Border(
-                bottom: BorderSide(color: c.hairline, width: 0.8),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          color: c.bgElevated,
+          padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+          child: Row(
+            children: [
+              Icon(category.icon, size: 15, color: c.skyDeep),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  category.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.ink,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: c.skyTint,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(category.icon, size: 16, color: c.skyDeep),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    category.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: c.ink,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                    ),
+              SizedBox(
+                width: 48,
+                child: Text(
+                  'Free',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: c.muted,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                SizedBox(
-                  width: 54,
-                  child: Text(
-                    'Free',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: c.muted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
+              ),
+              SizedBox(
+                width: 56,
+                child: Text(
+                  'PRO',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: c.skyDeep,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                SizedBox(
-                  width: 62,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.skyDeep,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        'PRO',
-                        style: TextStyle(
-                          color: c.onAccent,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-          for (int i = 0; i < category.items.length; i++) ...[
-            if (i > 0)
-              Divider(
-                height: 1,
-                thickness: 0.7,
-                indent: 12,
-                endIndent: 12,
-                color: c.hairline.withValues(alpha: 0.75),
-              ),
-            _buildFeatureRow(c, category.items[i]),
-          ],
+        ),
+        for (int i = 0; i < category.items.length; i++) ...[
+          if (i > 0)
+            Divider(
+              height: 1,
+              thickness: 0.6,
+              indent: 12,
+              endIndent: 12,
+              color: c.hairline.withValues(alpha: 0.65),
+            ),
+          _buildFeatureRow(c, category.items[i]),
         ],
-      ),
+      ],
     );
   }
 
   Widget _buildFeatureRow(FulookColors c, ProFeatureRowData item) {
-    final Widget freeCell;
-    switch (item.freeAvailability) {
-      case ProTierAvailability.included:
-        freeCell = Icon(
-          Icons.check_circle_rounded,
-          size: 18,
-          color: c.emerald,
-        );
-        break;
-      case ProTierAvailability.limited:
-        freeCell = Container(
-          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-          decoration: BoxDecoration(
-            color: c.bgControl,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              item.freeLabel ?? AppStrings.t('Giới hạn', 'Limited'),
-              maxLines: 1,
-              style: TextStyle(
-                color: c.ink2,
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-              ),
+    final Widget freeCell = switch (item.freeAvailability) {
+      ProTierAvailability.included =>
+        Icon(Icons.check_rounded, size: 17, color: c.emerald),
+      ProTierAvailability.limited => FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            item.freeLabel ?? AppStrings.t('Giới hạn', 'Limited'),
+            style: TextStyle(
+              color: c.ink2,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
             ),
           ),
-        );
-        break;
-      case ProTierAvailability.unavailable:
-        freeCell = Text(
-          '—',
-          style: TextStyle(
-            color: c.muted,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
-        );
-        break;
-    }
+        ),
+      ProTierAvailability.unavailable =>
+        Text('—', style: TextStyle(color: c.muted, fontSize: 13)),
+    };
 
     final Widget proCell = item.proLabel != null
-        ? Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-            decoration: BoxDecoration(
-              color: c.skyTint,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                item.proLabel!,
-                maxLines: 1,
-                style: TextStyle(
-                  color: c.skyDeep,
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w800,
-                ),
+        ? FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              item.proLabel!,
+              style: TextStyle(
+                color: c.skyDeep,
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
               ),
             ),
           )
-        : Icon(
-            Icons.check_circle_rounded,
-            size: 18,
-            color: c.skyDeep,
-          );
+        : Icon(Icons.check_rounded, size: 17, color: c.skyDeep);
 
-    return Container(
-      color: item.isProUpgrade
-          ? c.skyTint.withValues(alpha: 0.24)
-          : Colors.transparent,
-      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
       child: Row(
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.title,
-                  style: TextStyle(
-                    color: c.ink,
-                    fontSize: 12.8,
-                    fontWeight:
-                        item.isProUpgrade ? FontWeight.w600 : FontWeight.w500,
-                    height: 1.32,
-                  ),
-                ),
-                if (item.detail != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    item.detail!,
-                    style: TextStyle(
-                      color: c.ink2,
-                      fontSize: 11,
-                      height: 1.28,
-                    ),
-                  ),
-                ],
-              ],
+            child: Text(
+              item.title,
+              style: TextStyle(
+                color: c.ink,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                height: 1.32,
+              ),
             ),
           ),
           const SizedBox(width: 6),
-          SizedBox(
-            width: 54,
-            child: Center(child: freeCell),
-          ),
-          SizedBox(
-            width: 62,
-            child: Center(child: proCell),
-          ),
+          SizedBox(width: 48, child: Center(child: freeCell)),
+          SizedBox(width: 56, child: Center(child: proCell)),
         ],
       ),
     );
   }
 
-  Widget _buildPlansSection(
-    FulookColors c,
-    ProService pro,
-    List<ProPlanOption> plans,
-  ) {
-    return Container(
-      key: const ValueKey('pro_full_plans_section'),
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
-      decoration: BoxDecoration(
-        color: c.bgCard,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: c.hairline, width: 0.9),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            AppStrings.t('Chọn gói nâng cấp Fulook Pro', 'Choose your Fulook Pro plan'),
-            style: TextStyle(
-              color: c.ink,
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            AppStrings.t(
-              'Mở khóa ngay toàn bộ tính năng Pro và trải nghiệm không quảng cáo.',
-              'Unlock every Pro capability and a 100% ad-free workflow.',
-            ),
-            style: TextStyle(color: c.ink2, fontSize: 12, height: 1.3),
-          ),
-          const SizedBox(height: 12),
-          for (int i = 0; i < plans.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: GestureDetector(
-                key: ValueKey('pro_full_plan_$i'),
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  setState(() => _selectedPlan = i);
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 11,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _selectedPlan == i ? c.skyTint : c.bgElevated,
-                    borderRadius: BorderRadius.circular(13),
-                    border: Border.all(
-                      color: _selectedPlan == i ? c.skyDeep : c.hairline,
-                      width: _selectedPlan == i ? 1.8 : 0.9,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _selectedPlan == i
-                            ? Icons.radio_button_checked_rounded
-                            : Icons.radio_button_off_rounded,
-                        size: 20,
-                        color: _selectedPlan == i ? c.skyDeep : c.muted,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  plans[i].title,
-                                  style: TextStyle(
-                                    color: c.ink,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                if (plans[i].badge != null)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: _selectedPlan == i
-                                          ? c.skyDeep
-                                          : c.skyDeep.withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      plans[i].badge!,
-                                      style: TextStyle(
-                                        color: _selectedPlan == i
-                                            ? c.onAccent
-                                            : c.skyDeep,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              plans[i].subtitle,
-                              style: TextStyle(
-                                color: c.muted,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 118),
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerRight,
-                          child: Text(
-                            pro.priceForSku(plans[i].sku) ??
-                                plans[i].fallbackPrice,
-                            maxLines: 1,
-                            style: TextStyle(
-                              color: c.ink,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBottomDock(
+  Widget _buildFooterLegalSection(
     FulookColors c, {
     required ProService pro,
     required bool isPro,
-    required List<ProPlanOption> plans,
+  }) {
+    Future<void> openPolicyLink(String url, String copiedMsg) async {
+      HapticFeedback.selectionClick();
+      final opened = await LocationService.instance.openExternalUrl(url);
+      if (!opened && mounted) {
+        await Clipboard.setData(ClipboardData(text: url));
+        if (mounted) {
+          FulookFeedback.showInfo(context, copiedMsg);
+        }
+      }
+    }
+
+    return Column(
+      children: [
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 4,
+          runSpacing: 0,
+          children: [
+            TextButton(
+              key: const ValueKey('pro_full_restore_btn'),
+              onPressed: (pro.isPurchasing || pro.isRestoring)
+                  ? null
+                  : () async {
+                      HapticFeedback.selectionClick();
+                      final msg = await pro.restorePurchases();
+                      if (!mounted) return;
+                      if (pro.hasPaidPro) {
+                        FulookFeedback.showSuccess(context, msg);
+                      } else {
+                        FulookFeedback.showInfo(context, msg);
+                      }
+                    },
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              ),
+              child: Text(
+                pro.isRestoring
+                    ? AppStrings.t('Đang khôi phục...', 'Restoring...')
+                    : AppStrings.t('Khôi phục giao dịch', 'Restore purchases'),
+                style: TextStyle(color: c.ink2, fontSize: 12),
+              ),
+            ),
+            Text('·', style: TextStyle(color: c.muted)),
+            TextButton(
+              onPressed: () => openPolicyLink(
+                LocationService.privacyPolicyUrl,
+                AppStrings.t(
+                  'Đã sao chép liên kết chính sách quyền riêng tư.',
+                  'Privacy policy link copied.',
+                ),
+              ),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              ),
+              child: Text(
+                AppStrings.t('Chính sách riêng tư', 'Privacy Policy'),
+                style: TextStyle(color: c.ink2, fontSize: 12),
+              ),
+            ),
+            Text('·', style: TextStyle(color: c.muted)),
+            TextButton(
+              onPressed: () => openPolicyLink(
+                LocationService.termsOfUseUrl,
+                AppStrings.t(
+                  'Đã sao chép liên kết điều khoản sử dụng.',
+                  'Terms of Use link copied.',
+                ),
+              ),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              ),
+              child: Text(
+                AppStrings.t('Điều khoản sử dụng', 'Terms of Use'),
+                style: TextStyle(color: c.ink2, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+        if (!isPro) ...[
+          const SizedBox(height: 2),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              AppStrings.t(
+                'Gói tháng/năm tự động gia hạn qua Google Play hoặc App Store và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
+                'Monthly/yearly plans auto-renew via Google Play or the App Store and can be canceled anytime in your subscription settings.',
+              ),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: c.muted,
+                fontSize: 10.5,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// Ultra-slim sticky bottom bar (~68px + safe area) with only the single
+  /// primary upgrade action — never crowds or covers the screen.
+  Widget _buildSlimBottomBar(
+    FulookColors c, {
+    required ProService pro,
+    required bool isPro,
     required ProPlanOption selectedPlan,
     required String selectedPrice,
     required double bottomInset,
-    required bool compact,
   }) {
     if (isPro) {
       return Container(
-        padding: EdgeInsets.fromLTRB(16, 10, 16, bottomInset + 12),
+        padding: EdgeInsets.fromLTRB(16, 8, 16, bottomInset + 10),
         decoration: BoxDecoration(
           color: c.bgCard,
-          border: Border(top: BorderSide(color: c.hairline, width: 0.8)),
+          border: Border(top: BorderSide(color: c.hairline, width: 0.7)),
         ),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
+            constraints: const BoxConstraints(maxWidth: 640),
             child: Row(
               children: [
-                Icon(Icons.verified_rounded, color: c.skyDeep, size: 20),
+                Icon(Icons.verified_rounded, color: c.emerald, size: 19),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     AppStrings.t(
-                      'Bạn đang sở hữu đầy đủ quyền lợi Fulook Pro',
-                      'You have full Fulook Pro access',
+                      'Bạn đang dùng Fulook Pro',
+                      'Fulook Pro is active',
                     ),
                     style: TextStyle(
                       color: c.ink,
@@ -1327,6 +1162,9 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
                           if (!mounted) return;
                           FulookFeedback.showInfo(context, msg);
                         },
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                   child: Text(
                     AppStrings.t('Kiểm tra lại', 'Re-verify'),
                     style: TextStyle(
@@ -1344,224 +1182,58 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
     }
 
     return Container(
-      padding: EdgeInsets.fromLTRB(16, compact ? 8 : 10, 16, bottomInset + 10),
+      padding: EdgeInsets.fromLTRB(16, 10, 16, bottomInset + 10),
       decoration: BoxDecoration(
         color: c.bgCard,
-        border: Border(top: BorderSide(color: c.hairline, width: 0.8)),
+        border: Border(top: BorderSide(color: c.hairline, width: 0.7)),
       ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (!compact) ...[
-                Row(
-                  children: [
-                    for (int i = 0; i < plans.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 6),
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            setState(() => _selectedPlan = i);
-                          },
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 140),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _selectedPlan == i
-                                  ? c.skyTint
-                                  : c.bgControl,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: _selectedPlan == i
-                                    ? c.skyDeep
-                                    : c.hairline,
-                                width: _selectedPlan == i ? 1.5 : 0.8,
-                              ),
-                            ),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                plans[i].title,
-                                maxLines: 1,
-                                style: TextStyle(
-                                  color: _selectedPlan == i
-                                      ? c.skyDeep
-                                      : c.ink2,
-                                  fontSize: 11.5,
-                                  fontWeight: _selectedPlan == i
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 8),
-              ],
-              FilledButton(
-                key: const ValueKey('pro_full_upgrade_btn'),
-                onPressed: (pro.isPurchasing || pro.isRestoring)
-                    ? null
-                    : () async {
-                        HapticFeedback.mediumImpact();
-                        final msg = await pro.purchaseSku(selectedPlan.sku);
-                        if (!mounted) return;
-                        if (msg != null) {
-                          FulookFeedback.showWarning(context, msg);
-                        }
-                      },
-                style: FilledButton.styleFrom(
-                  backgroundColor: c.skyDeep,
-                  foregroundColor: c.onAccent,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: pro.isPurchasing
-                    ? SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          valueColor: AlwaysStoppedAnimation(c.onAccent),
-                        ),
-                      )
-                    : Text(
-                        AppStrings.t(
-                          'Nâng cấp ${selectedPlan.title} · $selectedPrice',
-                          'Continue ${selectedPlan.title} · $selectedPrice',
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-              ),
-              const SizedBox(height: 2),
-              Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 2,
-                runSpacing: 0,
-                children: [
-                  TextButton(
-                    key: const ValueKey('pro_full_restore_btn'),
-                    onPressed: (pro.isPurchasing || pro.isRestoring)
-                        ? null
-                        : () async {
-                            HapticFeedback.selectionClick();
-                            final msg = await pro.restorePurchases();
-                            if (!mounted) return;
-                            if (pro.hasPaidPro) {
-                              FulookFeedback.showSuccess(context, msg);
-                            } else {
-                              FulookFeedback.showInfo(context, msg);
-                            }
-                          },
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: Text(
-                      pro.isRestoring
-                          ? AppStrings.t('Đang khôi phục...', 'Restoring...')
-                          : AppStrings.t(
-                              'Khôi phục giao dịch',
-                              'Restore purchases',
-                            ),
-                      style: TextStyle(color: c.ink2, fontSize: 12),
-                    ),
-                  ),
-                  Text('·', style: TextStyle(color: c.muted)),
-                  TextButton(
-                    onPressed: () async {
-                      HapticFeedback.selectionClick();
-                      final opened = await LocationService.instance
-                          .openExternalUrl(LocationService.privacyPolicyUrl);
-                      if (!opened && mounted) {
-                        await Clipboard.setData(
-                          const ClipboardData(
-                            text: LocationService.privacyPolicyUrl,
-                          ),
-                        );
-                        if (mounted) {
-                          FulookFeedback.showInfo(
-                            context,
-                            AppStrings.t(
-                              'Đã sao chép liên kết chính sách quyền riêng tư.',
-                              'Privacy policy link copied.',
-                            ),
-                          );
-                        }
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: SizedBox(
+            height: 48,
+            width: double.infinity,
+            child: FilledButton(
+              key: const ValueKey('pro_full_upgrade_btn'),
+              onPressed: (pro.isPurchasing || pro.isRestoring)
+                  ? null
+                  : () async {
+                      HapticFeedback.mediumImpact();
+                      final msg = await pro.purchaseSku(selectedPlan.sku);
+                      if (!mounted) return;
+                      if (msg != null) {
+                        FulookFeedback.showWarning(context, msg);
                       }
                     },
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: Text(
-                      AppStrings.t('Chính sách riêng tư', 'Privacy Policy'),
-                      style: TextStyle(color: c.ink2, fontSize: 12),
-                    ),
-                  ),
-                  Text('·', style: TextStyle(color: c.muted)),
-                  TextButton(
-                    onPressed: () async {
-                      HapticFeedback.selectionClick();
-                      final opened = await LocationService.instance
-                          .openExternalUrl(LocationService.termsOfUseUrl);
-                      if (!opened && mounted) {
-                        await Clipboard.setData(
-                          const ClipboardData(
-                            text: LocationService.termsOfUseUrl,
-                          ),
-                        );
-                        if (mounted) {
-                          FulookFeedback.showInfo(
-                            context,
-                            AppStrings.t(
-                              'Đã sao chép liên kết điều khoản sử dụng.',
-                              'Terms of Use link copied.',
-                            ),
-                          );
-                        }
-                      }
-                    },
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: Text(
-                      AppStrings.t('Điều khoản sử dụng', 'Terms of Use'),
-                      style: TextStyle(color: c.ink2, fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
-              Text(
-                AppStrings.t(
-                  'Gói tháng/năm tự động gia hạn qua Google Play hoặc App Store và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
-                  'Monthly/yearly plans auto-renew via Google Play or the App Store and can be canceled anytime in your subscription settings.',
-                ),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: c.muted,
-                  fontSize: 10.5,
-                  height: 1.3,
+              style: FilledButton.styleFrom(
+                backgroundColor: c.skyDeep,
+                foregroundColor: c.onAccent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
                 ),
               ),
-            ],
+              child: pro.isPurchasing
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        valueColor: AlwaysStoppedAnimation(c.onAccent),
+                      ),
+                    )
+                  : Text(
+                      AppStrings.t(
+                        'Tiếp tục · ${selectedPlan.title} ($selectedPrice)',
+                        'Continue · ${selectedPlan.title} ($selectedPrice)',
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+            ),
           ),
         ),
       ),

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:fulook/config/app_links.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../l10n/app_strings.dart';
@@ -1409,10 +1410,8 @@ class LocationService {
     }
   }
 
-  static const String privacyPolicyUrl =
-      'https://phd-ga8r.vercel.app/fulook/privacy-policy';
-  static const String termsOfUseUrl =
-      'https://phd-ga8r.vercel.app/fulook/terms';
+  static const String privacyPolicyUrl = AppLinks.privacyPolicy;
+  static const String termsOfUseUrl = AppLinks.termsOfUse;
 
   /// Opens an https [url] in the device's default external browser.
   Future<bool> openExternalUrl(String url) async {

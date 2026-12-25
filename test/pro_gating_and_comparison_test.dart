@@ -185,18 +185,35 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        // Opens full-screen comparison (NOT the compact bottom-sheet paywall)
+        // Opens full-screen Pro screen (NOT the compact bottom-sheet paywall)
         expect(
           find.byKey(const ValueKey('pro_full_comparison_screen')),
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey('pro_paywall_sheet')), findsNothing);
+        expect(find.byKey(const ValueKey('pro_highlights_card')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('pro_full_plans_section')),
+          findsOneWidget,
+        );
 
         final catalog = FulookProComparisonScreen.buildCatalog();
-        expect(catalog.length, 7);
+        expect(catalog.length, 5);
         final totalFeatures =
             catalog.expand((c) => c.items).length;
-        expect(totalFeatures, greaterThanOrEqualTo(50));
+        expect(totalFeatures, greaterThanOrEqualTo(15));
+
+        // Expand the collapsible detailed Free vs Pro comparison table
+        final toggleBtn = find.byKey(
+          const ValueKey('pro_toggle_full_matrix_btn'),
+        );
+        await tester.scrollUntilVisible(
+          toggleBtn,
+          180.0,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(toggleBtn);
+        await tester.pumpAndSettle();
 
         // Verify filter tabs switch cleanly without overflow
         await tester.tap(find.byKey(const ValueKey('pro_filter_pro_only')));

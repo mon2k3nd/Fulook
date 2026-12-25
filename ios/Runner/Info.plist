@@ -61,8 +61,6 @@
 	</dict>
 	<key>GADApplicationIdentifier</key>
 	<string>ca-app-pub-3940256099942544~1458002511</string>
-	<key>NSUserTrackingUsageDescription</key>
-	<string>Fulook sử dụng mã định danh này để hiển thị quảng cáo phù hợp hơn với bạn.</string>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>

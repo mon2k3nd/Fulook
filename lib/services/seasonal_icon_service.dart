@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/app_links.dart';
 import '../l10n/app_strings.dart';
 import '../widgets/fulook_intro_overlay.dart';
 
@@ -492,8 +493,7 @@ class SeasonalIconService {
   static const MethodChannel _channel =
       MethodChannel('com.fulook.fulook/seasonal_icon');
 
-  static const String defaultRemoteConfigUrl =
-      'https://phd-ga8r.vercel.app/api/fulook/seasonal-icon';
+  static const String defaultRemoteConfigUrl = AppLinks.seasonalIconApi;
 
   static const String _prefRemoteConfigKey = 'fulook_seasonal_remote_cfg_v1';
   static const String _prefLastFetchMsKey = 'fulook_seasonal_last_fetch_ms_v1';
@@ -661,17 +661,21 @@ class SeasonalIconService {
 
   Future<SeasonalIconConfig?> _fetchRemoteConfig(String urlStr) async {
     final uri = Uri.tryParse(urlStr);
-    if (uri == null || (!uri.isScheme('https') && !uri.isScheme('http'))) {
+    if (uri == null) return null;
+    final isLoopback = uri.host == 'localhost' || uri.host == '127.0.0.1';
+    if (!uri.isScheme('https') && !(uri.isScheme('http') && isLoopback)) {
       return null;
     }
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 4);
     try {
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 4));
+      req.followRedirects = true;
+      req.maxRedirects = 3;
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       req.headers.set(HttpHeaders.userAgentHeader, 'FulookFieldCamera/1.0');
       final res = await req.close().timeout(const Duration(seconds: 4));
-      if (res.statusCode != HttpStatus.ok) {
+      if (res.statusCode != HttpStatus.ok || res.contentLength > 262144) {
         await res.drain<void>().timeout(
           const Duration(seconds: 2),
           onTimeout: () {},
@@ -681,6 +685,7 @@ class SeasonalIconService {
       final body = await utf8
           .decodeStream(res)
           .timeout(const Duration(seconds: 4));
+      if (body.length > 262144) return null;
       final decoded = jsonDecode(body);
       if (decoded is! Map<String, dynamic>) return null;
       final cfgMap = decoded['config'] is Map<String, dynamic>

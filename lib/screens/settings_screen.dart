@@ -1102,9 +1102,81 @@ class _SettingsScreenState extends State<SettingsScreen>
                     onTap: _confirmAndResetStampSettings,
                   )
                 : null,
-        builder: (_, c, s) => _buildCardFromRows(
-          c,
-          _buildWatermarkRows(c, s),
+        builder: (_, c, s) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListenableBuilder(
+              listenable: ProService.instance,
+              builder: (_, _) {
+                if (ProService.instance.isPro ||
+                    !ProService.hasProOnlyStampSettings(s)) {
+                  return const SizedBox.shrink();
+                }
+                return Container(
+                  key: const ValueKey('settings_stamp_pro_preview_banner'),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.workspace_premium_rounded,
+                        size: 18,
+                        color: Color(0xFFD97706),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          AppStrings.t(
+                            'Đang xem thử tính năng Pro — có thể dùng thử tự do, yêu cầu Pro khi bấm chụp.',
+                            'Previewing Pro features — try freely, Pro is required when capturing.',
+                          ),
+                          style: TextStyle(
+                            color: c.ink,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton(
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          unawaited(ProService.revertProCaptureSettingsToFree());
+                        },
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: Text(
+                          AppStrings.t('Tắt Pro', 'Free'),
+                          style: const TextStyle(
+                            color: Color(0xFFD97706),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            _buildCardFromRows(
+              c,
+              _buildWatermarkRows(c, s),
+            ),
+          ],
         ),
       ),
     );

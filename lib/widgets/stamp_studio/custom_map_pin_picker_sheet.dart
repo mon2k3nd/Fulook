@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:fulook/config/app_links.dart';
 import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/map_tile_cache_service.dart';
@@ -287,7 +288,7 @@ class _CustomMapPinPickerSheetState extends State<_CustomMapPinPickerSheet> {
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 4));
       req.headers.set(
         HttpHeaders.userAgentHeader,
-        'Fulook/1.0 (https://fulook.app; mon2k3nd@gmail.com)',
+        AppLinks.osmUserAgent,
       );
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final resp = await req.close().timeout(const Duration(seconds: 5));

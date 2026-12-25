@@ -4744,13 +4744,13 @@ class _CameraScreenState extends State<CameraScreen>
           behavior: SnackBarBehavior.floating,
           backgroundColor: const Color(0xFF111827),
           elevation: 8,
-          margin: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          margin: const EdgeInsets.fromLTRB(14, 0, 14, 152),
           padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
             side: const BorderSide(color: Color(0x55FBBF24), width: 1),
           ),
-          duration: const Duration(seconds: 7),
+          duration: const Duration(seconds: 4),
           content: Row(
             children: [
               const Icon(
