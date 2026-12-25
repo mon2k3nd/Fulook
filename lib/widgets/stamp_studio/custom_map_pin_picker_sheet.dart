@@ -426,24 +426,34 @@ class _CustomMapPinPickerSheetState extends State<_CustomMapPinPickerSheet> {
     final c = context.fulook;
     final media = MediaQuery.of(context);
     final savedPlaces = LocationService.instance.savedPlaces;
+    final viewInsetsBottom = media.viewInsets.bottom;
     final availableAboveKeyboard = math.max(
       260.0,
-      media.size.height - media.viewInsets.bottom - media.padding.top - 24.0,
+      media.size.height - viewInsetsBottom - media.padding.top - 24.0,
     );
     final preferredHeight = (media.size.height * 0.84).clamp(420.0, 740.0);
-    final sheetHeight = math.min(preferredHeight, availableAboveKeyboard);
+    final contentHeight = math.min(preferredHeight, availableAboveKeyboard);
+    final maxSheetHeight = math.max(
+      260.0,
+      media.size.height - media.padding.top - 12.0,
+    );
+    final sheetHeight = math.min(
+      contentHeight + viewInsetsBottom,
+      maxSheetHeight,
+    );
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
-        child: Container(
-          key: const ValueKey('custom_map_pin_picker_sheet'),
-          height: sheetHeight,
-          decoration: BoxDecoration(
-            color: c.bgCard,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
+    return Container(
+      key: const ValueKey('custom_map_pin_picker_sheet'),
+      height: sheetHeight,
+      decoration: BoxDecoration(
+        color: c.bgCard,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: SafeArea(
+        top: false,
+        bottom: viewInsetsBottom == 0,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: viewInsetsBottom),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -509,6 +519,7 @@ class _CustomMapPinPickerSheetState extends State<_CustomMapPinPickerSheet> {
                         controller: _searchCtrl,
                         textInputAction: TextInputAction.search,
                         onSubmitted: (_) => _submitSearch(),
+                        onTapOutside: (_) => FocusScope.of(context).unfocus(),
                         style: TextStyle(color: c.ink, fontSize: 13),
                         decoration: InputDecoration(
                           hintText: AppStrings.t(

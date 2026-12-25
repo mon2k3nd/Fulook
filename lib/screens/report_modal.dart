@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -32,33 +33,38 @@ Future<File?> showOfflineReportModal(
     return null;
   }
   if (!context.mounted) return null;
-  return Navigator.of(context).push<File?>(
-    PageRouteBuilder<File?>(
-      opaque: true,
-      transitionDuration: const Duration(milliseconds: 180),
-      reverseTransitionDuration: const Duration(milliseconds: 160),
-      pageBuilder: (context, animation, secondaryAnimation) {
-        return OfflineReportModal(
-          projectName: projectName,
-          items: items,
-          inspectorName: inspectorName,
-        );
-      },
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-        );
-        return SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, 0.15),
-            end: Offset.zero,
-          ).animate(curved),
-          child: FadeTransition(opacity: curved, child: child),
-        );
-      },
-    ),
+  File? generatedPdf;
+  final page = OfflineReportModal(
+    projectName: projectName,
+    items: items,
+    inspectorName: inspectorName,
+    onPdfSaved: (file) => generatedPdf = file,
   );
+  final popped = await Navigator.of(context).push<File?>(
+    (!kIsWeb && Platform.isIOS)
+        ? CupertinoPageRoute<File?>(builder: (_) => page)
+        : PageRouteBuilder<File?>(
+            opaque: true,
+            transitionDuration: const Duration(milliseconds: 180),
+            reverseTransitionDuration: const Duration(milliseconds: 160),
+            pageBuilder: (context, animation, secondaryAnimation) => page,
+            transitionsBuilder:
+                (context, animation, secondaryAnimation, child) {
+              final curved = CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutCubic,
+              );
+              return SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.15),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: FadeTransition(opacity: curved, child: child),
+              );
+            },
+          ),
+  );
+  return popped ?? generatedPdf;
 }
 
 /// Offline Field Report preview & PDF 1.4 export modal.
@@ -66,12 +72,14 @@ class OfflineReportModal extends StatefulWidget {
   final String projectName;
   final List<ReportEvidenceItem> items;
   final String? inspectorName;
+  final ValueChanged<File>? onPdfSaved;
 
   const OfflineReportModal({
     super.key,
     required this.projectName,
     required this.items,
     this.inspectorName,
+    this.onPdfSaved,
   });
 
   @override
@@ -198,6 +206,9 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
         _savedPdfName = bundle.fileName;
         _isGenerating = false;
       });
+      if (bundle.file != null) {
+        widget.onPdfSaved?.call(bundle.file!);
+      }
     } on ReportCancelledException {
       return;
     } on UnsupportedError catch (e) {
@@ -286,9 +297,10 @@ class _OfflineReportModalState extends State<OfflineReportModal> {
     final videoCount = _resolvedItems.where((e) => e.isVideo).length;
 
     return PopScope(
-      canPop: false,
+      canPop: !kIsWeb && Platform.isIOS && !_isGenerating,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) Navigator.of(context).pop(_savedPdfFile);
+        if (didPop || _isGenerating) return;
+        Navigator.of(context).pop(_savedPdfFile);
       },
       child: Scaffold(
         backgroundColor: c.bgChrome,

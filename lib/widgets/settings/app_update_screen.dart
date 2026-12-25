@@ -118,30 +118,35 @@ class _AppVersionUpdateScreenState extends State<AppVersionUpdateScreen> {
           child: Container(height: 0.8, color: c.hairline),
         ),
       ),
-      body: ListenableBuilder(
-        listenable: _service,
-        builder: (context, _) {
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-            children: [
-              _buildHeroCard(c, isIos: isIos),
-              const SizedBox(height: 18),
-              _buildSectionLabel(
-                c,
-                AppStrings.t('CẬP NHẬT TỰ ĐỘNG', 'AUTOMATIC UPDATES'),
-              ),
-              const SizedBox(height: 8),
-              _buildAutoUpdateCard(c, isIos: isIos),
-              const SizedBox(height: 18),
-              _buildSectionLabel(
-                c,
-                AppStrings.t('ĐIỂM MỚI Ở PHIÊN BẢN NÀY', 'WHAT’S NEW'),
-              ),
-              const SizedBox(height: 8),
-              _buildHighlightsCard(c),
-            ],
-          );
-        },
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: ListenableBuilder(
+          listenable: _service,
+          builder: (context, _) {
+            final bottomPad = MediaQuery.paddingOf(context).bottom;
+            return ListView(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 32 + bottomPad),
+              children: [
+                _buildHeroCard(c, isIos: isIos),
+                const SizedBox(height: 18),
+                _buildSectionLabel(
+                  c,
+                  AppStrings.t('CẬP NHẬT TỰ ĐỘNG', 'AUTOMATIC UPDATES'),
+                ),
+                const SizedBox(height: 8),
+                _buildAutoUpdateCard(c, isIos: isIos),
+                const SizedBox(height: 18),
+                _buildSectionLabel(
+                  c,
+                  AppStrings.t('ĐIỂM MỚI Ở PHIÊN BẢN NÀY', 'WHAT’S NEW'),
+                ),
+                const SizedBox(height: 8),
+                _buildHighlightsCard(c),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

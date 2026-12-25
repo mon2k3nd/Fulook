@@ -605,6 +605,7 @@ class QuickSurveyNoteSheetState extends State<QuickSurveyNoteSheet> {
 
   late final TextEditingController _projectCtrl;
   late final TextEditingController _noteCtrl;
+  final FocusNode _noteFocusNode = FocusNode();
   late bool _showProject;
   late bool _showCustomNote;
   late List<String> _presets;
@@ -653,6 +654,7 @@ class QuickSurveyNoteSheetState extends State<QuickSurveyNoteSheet> {
   void dispose() {
     _projectCtrl.dispose();
     _noteCtrl.dispose();
+    _noteFocusNode.dispose();
     super.dispose();
   }
 
@@ -690,8 +692,12 @@ class QuickSurveyNoteSheetState extends State<QuickSurveyNoteSheet> {
   @override
   Widget build(BuildContext context) {
     final c = context.fulook;
+    final size = MediaQuery.sizeOf(context);
+    final topPadding = MediaQuery.paddingOf(context).top;
     final viewInsets = MediaQuery.viewInsetsOf(context).bottom;
-    final maxH = MediaQuery.sizeOf(context).height * 0.85;
+    final maxH = viewInsets > 0
+        ? math.max(220.0, size.height - topPadding - 16.0)
+        : size.height * 0.85;
 
     InputDecoration fieldDecoration(String hint) => InputDecoration(
           hintText: hint,
@@ -715,20 +721,25 @@ class QuickSurveyNoteSheetState extends State<QuickSurveyNoteSheet> {
           ),
         );
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: viewInsets),
-      child: SafeArea(
-        top: false,
-        child: Container(
-          constraints: BoxConstraints(maxHeight: maxH),
-          decoration: BoxDecoration(
-            color: c.bgChrome,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            border: Border(top: BorderSide(color: c.hairline, width: 1)),
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: Column(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => FocusScope.of(context).unfocus(),
+      child: Container(
+        constraints: BoxConstraints(maxHeight: maxH),
+        decoration: BoxDecoration(
+          color: c.bgChrome,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          border: Border(top: BorderSide(color: c.hairline, width: 1)),
+        ),
+        child: SafeArea(
+          top: false,
+          bottom: viewInsets == 0,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: viewInsets),
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -773,6 +784,9 @@ class QuickSurveyNoteSheetState extends State<QuickSurveyNoteSheet> {
                 const SizedBox(height: 6),
                 TextField(
                   controller: _projectCtrl,
+                  textInputAction: TextInputAction.next,
+                  onSubmitted: (_) => _noteFocusNode.requestFocus(),
+                  onTapOutside: (_) => FocusScope.of(context).unfocus(),
                   style: TextStyle(color: c.ink, fontSize: 13.5),
                   decoration: fieldDecoration(AppStrings.t('VD: DA-01 Khảo sát tuyến', 'e.g. PRJ-01 Route Survey')),
                   onChanged: (v) {
@@ -803,8 +817,12 @@ class QuickSurveyNoteSheetState extends State<QuickSurveyNoteSheet> {
                 const SizedBox(height: 6),
                 TextField(
                   controller: _noteCtrl,
+                  focusNode: _noteFocusNode,
                   maxLines: 2,
                   minLines: 1,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                  onTapOutside: (_) => FocusScope.of(context).unfocus(),
                   style: TextStyle(color: c.ink, fontSize: 13.5),
                   decoration: fieldDecoration(AppStrings.t('VD: Móng trụ T4 - Kiểm tra thép', 'e.g. Pier T4 - Rebar check')),
                   onChanged: (v) {
@@ -900,6 +918,7 @@ class QuickSurveyNoteSheetState extends State<QuickSurveyNoteSheet> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
