@@ -1320,13 +1320,14 @@ class LocationService {
               _lastMockStreamSeenAt = null;
             }
           }
+          final nativeTimeDrift = raw['isTimeDriftDetected'] == true;
           final result = DeviceSecurityCheckResult(
             isSupportedPlatform: true,
             isAutoTimeEnabled: raw['isAutoTimeEnabled'] != false,
             isAutoTimeZoneEnabled: raw['isAutoTimeZoneEnabled'] != false,
             isLocationEnabled: raw['isLocationEnabled'] != false,
             isMockLocationDetected: nativeMock || _mockLocationObservedInStream,
-            isTimeDriftDetected: _streamTimeDriftDetected,
+            isTimeDriftDetected: nativeTimeDrift || _streamTimeDriftDetected,
             gpsTimeDriftSeconds: nativeDrift ?? _lastStreamDriftSeconds,
             checkedAt: now,
           );
@@ -1410,6 +1411,8 @@ class LocationService {
 
   static const String privacyPolicyUrl =
       'https://phd-ga8r.vercel.app/fulook/privacy-policy';
+  static const String termsOfUseUrl =
+      'https://phd-ga8r.vercel.app/fulook/terms';
 
   /// Opens an https [url] in the device's default external browser.
   Future<bool> openExternalUrl(String url) async {
@@ -1489,7 +1492,7 @@ class LocationService {
       }
     }).catchError((_) {});
 
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       _geocoderChannel
           .invokeMapMethod<String, dynamic>('fastLastKnownLocation')
           .timeout(const Duration(milliseconds: 500))
@@ -1508,7 +1511,7 @@ class LocationService {
         final altAccRaw = map['altitudeAccuracy'];
         final mslAltRaw = map['mslAltitude'];
         final mslAltAccRaw = map['mslAltitudeAccuracy'];
-        final timeRaw = map['timeMs'];
+        final timeRaw = map['timeMs'] ?? map['timestampMs'];
         final acc = (accRaw is num && accRaw.toDouble().isFinite && accRaw >= 0)
             ? accRaw.toDouble()
             : 0.0;
@@ -3410,6 +3413,9 @@ class LocationService {
     }
   }
 
+  int? _lastClockCheckGpsMs;
+  int? _lastClockCheckWallMs;
+
   /// Records one clock-drift sample. Returns true when the detected flag
   /// changed. Ignores repeated samples of the same fix and stale fixes.
   bool _recordDriftSample(int driftSec, int fixTimeMs) {
@@ -3464,20 +3470,34 @@ class LocationService {
       unawaited(checkDeviceSecurityNow());
     }
 
-    // Conservative clock drift: only fresh (<15s) or future-dated (>15m backward
-    // clock) high-accuracy (<=25m) live fixes; 900s threshold; needs 3 distinct samples.
+    // Conservative clock drift detection covering BOTH backward and forward
+    // manual clock shifts (>15 min). Forward shifts are validated against live
+    // advancing GPS fix timestamps (deltaGps <= 20s) so stale cached fixes
+    // never cause false positives while live forward-tampered clocks are caught.
     if (checkClockDrift &&
         isLive &&
         position.accuracy.isFinite &&
         position.accuracy > 0 &&
         position.accuracy <= 25 &&
         position.timestamp.millisecondsSinceEpoch > 0) {
-      final fixAgeMs =
-          DateTime.now().difference(position.timestamp).inMilliseconds;
-      if ((fixAgeMs >= 0 && fixAgeMs <= 15000) || fixAgeMs < -900000) {
+      final fixMs = position.timestamp.millisecondsSinceEpoch;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final fixAgeMs = nowMs - fixMs;
+      final prevGpsMs = _lastClockCheckGpsMs;
+      final prevWallMs = _lastClockCheckWallMs;
+      final bool isAdvancingLiveFix = prevGpsMs != null &&
+          prevWallMs != null &&
+          (fixMs - prevGpsMs) > 0 &&
+          (fixMs - prevGpsMs) <= 20000 &&
+          ((nowMs - prevWallMs) - (fixMs - prevGpsMs)).abs() <= 15000;
+      _lastClockCheckGpsMs = fixMs;
+      _lastClockCheckWallMs = nowMs;
+      final bool acceptSample = (fixAgeMs >= 0 && fixAgeMs <= 15000) ||
+          fixAgeMs < -900000 ||
+          (fixAgeMs > 900000 && isAdvancingLiveFix);
+      if (acceptSample) {
         final driftSec = (fixAgeMs / 1000).round();
-        final changed = _recordDriftSample(
-            driftSec, position.timestamp.millisecondsSinceEpoch);
+        final changed = _recordDriftSample(driftSec, fixMs);
         if (changed) {
           _publishSecurityFlags();
           unawaited(checkDeviceSecurityNow());
@@ -3718,7 +3738,36 @@ class LocationService {
     );
   }
 
+  bool _pausedForBackground = false;
+  bool _hadPositionStreamBeforePause = false;
+
+  /// Pauses continuous GPS streaming and periodic address polling when the app
+  /// enters background to eliminate unnecessary GPS/battery drain.
+  void pauseForBackground() {
+    if (_pausedForBackground) return;
+    _pausedForBackground = true;
+    _hadPositionStreamBeforePause = _positionSubscription != null;
+    _positionSubscription?.cancel();
+    _positionSubscription = null;
+    _addressRefreshTimer?.cancel();
+    _addressRefreshTimer = null;
+  }
+
+  /// Restores passive GPS streaming when the app returns to foreground.
+  void resumeFromBackground() {
+    if (!_pausedForBackground) return;
+    _pausedForBackground = false;
+    if (_hadPositionStreamBeforePause) {
+      _hadPositionStreamBeforePause = false;
+      unawaited(startPositionStreamIfPermitted());
+    }
+  }
+
   void _startPositionStream() {
+    if (_pausedForBackground) {
+      _hadPositionStreamBeforePause = true;
+      return;
+    }
     _positionSubscription?.cancel();
 
     final locationSettings = _buildPlatformLocationSettings(distanceFilter: 3);
@@ -4101,7 +4150,7 @@ class LocationService {
       String? detailed;
       String? sourceUsed;
       Map<String, dynamic>? nativeMap;
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid || Platform.isIOS) {
         try {
           nativeMap = await _geocoderChannel
               .invokeMapMethod<String, dynamic>('reverseGeocode', {

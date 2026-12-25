@@ -62,8 +62,8 @@ class FulookProComparisonScreen extends StatefulWidget {
           items: [
             ProFeatureRowData(
               title: AppStrings.t(
-                'Chụp ảnh đóng tem GPS chống rung (OIS + ZSL)',
-                'Anti-blur GPS stamped photo capture (OIS + ZSL)',
+                'Chụp ảnh đóng tem GPS sắc nét, chống mờ nhòe',
+                'Crisp, blur-free GPS stamped photo capture',
               ),
               freeAvailability: ProTierAvailability.included,
             ),
@@ -153,8 +153,8 @@ class FulookProComparisonScreen extends StatefulWidget {
           items: [
             ProFeatureRowData(
               title: AppStrings.t(
-                '4 kiểu bố cục tem (Hiện đại, Tối giản, Kỹ thuật, Dải ngang)',
-                '4 stamp layouts (Modern, Minimal, Technical, Horizon Strip)',
+                '4 kiểu bố cục tem (Hiện đại, Tối giản, Kỹ thuật, Nghiệm thu)',
+                '4 stamp layouts (Modern, Minimal, Technical, Inspection)',
               ),
               freeAvailability: ProTierAvailability.included,
             ),
@@ -181,8 +181,8 @@ class FulookProComparisonScreen extends StatefulWidget {
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Định dạng tọa độ GPS (DEC, DMS, UTM) & Tự động lấy địa chỉ GPS',
-                'GPS coordinate formats (DEC, DMS, UTM) & Auto GPS address',
+                'Nhiều kiểu tọa độ GPS (Thập phân, Độ-Phút-Giây, UTM) & Tự động lấy địa chỉ',
+                'Multiple GPS coordinate formats (Decimal, DMS, UTM) & Auto GPS address',
               ),
               freeAvailability: ProTierAvailability.included,
             ),
@@ -348,8 +348,8 @@ class FulookProComparisonScreen extends StatefulWidget {
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Bầu trời vệ tinh GNSS Skyplot trực tiếp (GPS, GLONASS, Galileo, BeiDou & SNR)',
-                'Live GNSS Satellite Skyplot radar (GPS, GLONASS, Galileo, BeiDou & SNR)',
+                'Bản đồ vệ tinh định vị trực tiếp & cường độ tín hiệu GPS',
+                'Live satellite sky view & GPS signal strength',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
@@ -402,8 +402,8 @@ class FulookProComparisonScreen extends StatefulWidget {
             ),
             ProFeatureRowData(
               title: AppStrings.t(
-                'Đóng tem GPS bổ sung lên ảnh đã chụp (Retro-Stamp)',
-                'Add GPS stamp onto existing photos (Retro-Stamp)',
+                'Đóng tem GPS bổ sung lên ảnh đã chụp sẵn',
+                'Add GPS stamp onto existing photos',
               ),
               freeAvailability: ProTierAvailability.unavailable,
             ),
@@ -1516,7 +1516,50 @@ class _FulookProComparisonScreenState extends State<FulookProComparisonScreen> {
                       style: TextStyle(color: c.ink2, fontSize: 12),
                     ),
                   ),
+                  Text('·', style: TextStyle(color: c.muted)),
+                  TextButton(
+                    onPressed: () async {
+                      HapticFeedback.selectionClick();
+                      final opened = await LocationService.instance
+                          .openExternalUrl(LocationService.termsOfUseUrl);
+                      if (!opened && mounted) {
+                        await Clipboard.setData(
+                          const ClipboardData(
+                            text: LocationService.termsOfUseUrl,
+                          ),
+                        );
+                        if (mounted) {
+                          FulookFeedback.showInfo(
+                            context,
+                            AppStrings.t(
+                              'Đã sao chép liên kết điều khoản sử dụng.',
+                              'Terms of Use link copied.',
+                            ),
+                          );
+                        }
+                      }
+                    },
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: Text(
+                      AppStrings.t('Điều khoản sử dụng', 'Terms of Use'),
+                      style: TextStyle(color: c.ink2, fontSize: 12),
+                    ),
+                  ),
                 ],
+              ),
+              Text(
+                AppStrings.t(
+                  'Gói tháng/năm tự động gia hạn qua Google Play hoặc App Store và có thể hủy bất cứ lúc nào trong phần quản lý gói thuê bao.',
+                  'Monthly/yearly plans auto-renew via Google Play or the App Store and can be canceled anytime in your subscription settings.',
+                ),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: c.muted,
+                  fontSize: 10.5,
+                  height: 1.3,
+                ),
               ),
             ],
           ),

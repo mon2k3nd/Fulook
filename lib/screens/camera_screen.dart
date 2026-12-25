@@ -301,7 +301,7 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isFrontScreenFlashing = false;
 
   Future<void> _setScreenBrightness(double brightness) async {
-    if (!_isAndroid) return;
+    if (!_isMobile) return;
     try {
       await _cameraLensCh.invokeMethod<void>(
         'setWindowBrightness',
@@ -700,19 +700,24 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _syncVolumeShutter({bool? forceEnabled}) async {
-    if (!_isAndroid) return;
+    if (!_isMobile) return;
     final enabled = forceEnabled ?? (mounted && _shouldEnableVolumeShutter);
     final keepScreenOn = forceEnabled == false
         ? false
         : (mounted && !_isAppPaused && !_isRoutePaused);
-    await _quietly(() => _volumeShutterCtrlCh
-        .invokeMethod<void>('setEnabled', {'enabled': enabled}));
-    await _quietly(() => _volumeShutterCtrlCh
-        .invokeMethod<void>('setKeepScreenOn', {'enabled': keepScreenOn}));
+    if (_isAndroid) {
+      await _quietly(() => _volumeShutterCtrlCh
+          .invokeMethod<void>('setEnabled', {'enabled': enabled}));
+      await _quietly(() => _volumeShutterCtrlCh
+          .invokeMethod<void>('setKeepScreenOn', {'enabled': keepScreenOn}));
+    } else {
+      await _quietly(() => _cameraLensCh
+          .invokeMethod<void>('setKeepScreenOn', {'enabled': keepScreenOn}));
+    }
   }
 
   Future<void> _playShutterAudio() async {
-    if (!_isAndroid || !SettingsController.instance.settings.shutterSound) return;
+    if (!_isMobile || !SettingsController.instance.settings.shutterSound) return;
     await _quietly(() => _audioCh.invokeMethod<void>('playShutter'));
   }
 
@@ -721,7 +726,7 @@ class _CameraScreenState extends State<CameraScreen>
     if (now.difference(_lastTickAudioTime).inMilliseconds < 36) return;
     _lastTickAudioTime = now;
     HapticFeedback.selectionClick();
-    if (!_isAndroid || !SettingsController.instance.settings.shutterSound) return;
+    if (!_isMobile || !SettingsController.instance.settings.shutterSound) return;
     unawaited(_audioCh.invokeMethod<void>('playTick').catchError((_) {}));
   }
 
@@ -1088,7 +1093,7 @@ class _CameraScreenState extends State<CameraScreen>
             CoachMarkStep(
               targetKey: _coachGalleryKey,
               title: AppStrings.t('Thư viện', 'Gallery'),
-              description: AppStrings.t('Mở ảnh vừa chụp, Studio Tem và Cài đặt.', 'Open recent captures, Stamp Studio, and Settings.'),
+              description: AppStrings.t('Xem lại ảnh/video vừa chụp, lọc theo dự án và bản đồ.', 'Review recent captures, project folders, and map.'),
             ),
           ],
           onFinish: close,
@@ -2337,10 +2342,10 @@ class _CameraScreenState extends State<CameraScreen>
       NativeCameraService.instance.onVideoRecordingError = null;
       await NativeCameraService.instance.unbindAll();
     }
-    if (!_isRoutePaused) {
-      LocationService.instance.stopCompass();
-      LocationService.instance.stopGnssMonitoring();
-    }
+    // Always stop compass & GNSS when the whole app is backgrounded,
+    // even if Gallery/Settings was open on top of CameraScreen.
+    LocationService.instance.stopCompass();
+    LocationService.instance.stopGnssMonitoring();
 
     _deferredPauseDisposeTimer?.cancel();
     _deferredPauseDisposeTimer = null;
@@ -4294,23 +4299,9 @@ class _CameraScreenState extends State<CameraScreen>
     });
     if (mode == CameraMode.video && !_isDemoMode) {
       try {
-        if (!(await Permission.microphone.isGranted)) {
-          final micStatus = await Permission.microphone.request();
-          _cachedMicGranted = micStatus.isGranted;
-          if (micStatus.isGranted &&
-              mounted &&
-              _cameraMode == CameraMode.video &&
-              _cameras.isNotEmpty) {
-            await _setupCameraController(
-              _cameras[_selectedCameraIndex],
-              forceEnableAudio: true,
-              softReinit: true,
-            );
-            return;
-          }
-        } else {
-          _cachedMicGranted = true;
-        }
+        // Check silently without showing an OS prompt when merely swiping past
+        // Video mode; Microphone permission is requested just-in-time on Record.
+        _cachedMicGranted = await Permission.microphone.isGranted;
       } catch (_) {}
     }
     if (prevMode == CameraMode.video && _isCameraInitialized && !_isDemoMode) {
@@ -4328,12 +4319,13 @@ class _CameraScreenState extends State<CameraScreen>
         _showMicroToast(AppStrings.t('Chế độ đối chiếu', 'Comparison mode'));
       }
     } else if (mode == CameraMode.scan) {
+      final n = _pendingScanPages.length;
       _showMicroToast(
-        _pendingScanPages.isEmpty
+        n == 0
             ? AppStrings.t('Căn tài liệu vào khung để quét', 'Align document in frame to scan')
             : AppStrings.t(
-                'Đang quét: ${_pendingScanPages.length} trang',
-                'Scanning: ${_pendingScanPages.length} pages',
+                'Đang quét: $n trang',
+                n == 1 ? 'Scanning: 1 page' : 'Scanning: $n pages',
               ),
       );
     }
@@ -5030,7 +5022,63 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  Future<void> _openScanReviewWithBytes(Uint8List imageBytes) async {
+  Future<void> _openPendingScanBatchReview() async {
+    if (!mounted || _pendingScanPages.isEmpty) return;
+    final last = _pendingScanPages.last;
+    final earlier = _pendingScanPages.length > 1
+        ? List<Uint8List>.from(
+            _pendingScanPages.sublist(0, _pendingScanPages.length - 1),
+          )
+        : <Uint8List>[];
+    await _openScanReviewWithBytes(last, existingPagesOverride: earlier);
+  }
+
+  Future<void> _confirmClearScanBatch() async {
+    if (!mounted || _pendingScanPages.isEmpty) return;
+    final n = _pendingScanPages.length;
+    final c = context.fulook;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.bgCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          AppStrings.t('Xóa $n trang đang quét?', n == 1 ? 'Clear 1 scanned page?' : 'Clear $n scanned pages?'),
+          style: TextStyle(color: c.ink, fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          AppStrings.t(
+            'Các trang tạm chưa lưu sẽ bị bỏ đi.',
+            'Unsaved pages in this scan batch will be discarded.',
+          ),
+          style: TextStyle(color: c.ink2, fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(AppStrings.t('Hủy', 'Cancel'), style: TextStyle(color: c.ink2)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              AppStrings.t('Xóa', 'Clear'),
+              style: TextStyle(color: c.danger, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      HapticFeedback.selectionClick();
+      setState(() => _pendingScanPages.clear());
+      _showMicroToast(AppStrings.t('Đã xóa trang quét tạm', 'Cleared temporary scan pages'));
+    }
+  }
+
+  Future<void> _openScanReviewWithBytes(
+    Uint8List imageBytes, {
+    List<Uint8List>? existingPagesOverride,
+  }) async {
     if (!mounted || imageBytes.isEmpty) return;
     final loc = LocationService.instance;
     final pos = _currentPosition ?? loc.currentPosition;
@@ -5042,7 +5090,7 @@ class _CameraScreenState extends State<CameraScreen>
       FulookTransitions.verticalSheetRoute<ScanReviewResult>(
         page: ScanReviewScreen(
           initialImageBytes: imageBytes,
-          existingPages: List<Uint8List>.from(_pendingScanPages),
+          existingPages: existingPagesOverride ?? List<Uint8List>.from(_pendingScanPages),
           initialEnhanceMode: _defaultScanEnhanceMode,
           position: pos,
           address: addr,
@@ -5058,30 +5106,38 @@ class _CameraScreenState extends State<CameraScreen>
 
     switch (result.outcome) {
       case ScanReviewOutcome.addMorePages:
+        final kept = result.scannedPages.length;
         setState(() {
           _pendingScanPages
             ..clear()
             ..addAll(result.scannedPages);
         });
         _showMicroToast(
-          AppStrings.t('Đã giữ ${result.scannedPages.length} trang — chụp tiếp trang mới', 'Kept ${result.scannedPages.length} pages — capture next page'),
+          AppStrings.t(
+            'Đã giữ $kept trang — chụp tiếp trang mới',
+            kept == 1 ? 'Kept 1 page — capture next page' : 'Kept $kept pages — capture next page',
+          ),
         );
         break;
       case ScanReviewOutcome.savedImages:
+        final savedCount = result.savedFiles.length;
         setState(() {
           _pendingScanPages.clear();
-          if (result.savedFiles.isNotEmpty) {
+          if (savedCount > 0) {
             final last = result.savedFiles.last;
             _latestThumbnailPath = last.path;
             _latestPhotoOnlyPath = last.path;
             _hasValidThumbnail = true;
-            _sessionUnseenCaptures += result.savedFiles.length;
+            _sessionUnseenCaptures += savedCount;
           }
         });
         unawaited(_loadMediaSummary());
-        if (result.savedFiles.isNotEmpty) {
+        if (savedCount > 0) {
           _showMicroToast(
-            AppStrings.t('Đã lưu ${result.savedFiles.length} trang quét vào thư viện', 'Saved ${result.savedFiles.length} scanned pages to gallery'),
+            AppStrings.t(
+              'Đã lưu $savedCount trang quét vào thư viện',
+              savedCount == 1 ? 'Saved 1 scanned page to gallery' : 'Saved $savedCount scanned pages to gallery',
+            ),
           );
         }
         break;
@@ -5429,7 +5485,7 @@ class _CameraScreenState extends State<CameraScreen>
           isFront &&
           !_isRecordingVideo &&
           _cameraMode != CameraMode.video &&
-          (_selfieFillLight || _currentFlashMode != FlashMode.off);
+          _selfieFillLight;
       if (needFrontScreenFlash) {
         usedFrontScreenFlash = true;
         if (mounted) {
@@ -5896,6 +5952,28 @@ class _CameraScreenState extends State<CameraScreen>
       }
       if (!mounted) return;
     }
+    if (!_isDemoMode && !_isVideoAudioMuted && _cachedMicGranted != true) {
+      try {
+        if (!(await Permission.microphone.isGranted)) {
+          final micStatus = await Permission.microphone.request();
+          _cachedMicGranted = micStatus.isGranted;
+          if (!mounted) return;
+          if (!_useNativeAndroidCamera &&
+              micStatus.isGranted &&
+              _cameras.isNotEmpty) {
+            await _setupCameraController(
+              _cameras[_selectedCameraIndex],
+              forceEnableAudio: true,
+              softReinit: true,
+            );
+            if (!mounted) return;
+          }
+        } else {
+          _cachedMicGranted = true;
+        }
+      } catch (_) {}
+      if (!mounted) return;
+    }
     if ((!_useNativeAndroidCamera && _controller == null) ||
         !_isCameraInitialized ||
         _isRecordingVideo ||
@@ -6119,7 +6197,7 @@ class _CameraScreenState extends State<CameraScreen>
       });
       FulookFeedback.showError(
         context,
-        message,
+        Exception(message),
         fallback: AppStrings.t('Quay video bị gián đoạn, vui lòng thử lại.', 'Video recording interrupted, please try again.'),
       );
     } else {
@@ -6242,7 +6320,8 @@ class _CameraScreenState extends State<CameraScreen>
       final needsAspectCrop =
           targetAspectRatio != null &&
           settings.aspectRatio != CameraAspectRatio.ratio16_9;
-      if ((settings.showWatermark || needsAspectCrop) && _isMobile) {
+      final bool attemptedBurn = (settings.showWatermark || needsAspectCrop) && _isMobile;
+      if (attemptedBurn) {
         candidateBurnedPath =
             '${rawFile.parent.path}/fulook_vid_wm_${timestamp.microsecondsSinceEpoch}.mp4';
         final didBurn = await WatermarkService.instance.burnWatermarkToVideo(
@@ -6297,7 +6376,17 @@ class _CameraScreenState extends State<CameraScreen>
         });
         unawaited(_ensureVideoThumbCached(savedVideo.path));
         _thumbPopAnim.forward(from: 0.0);
-        _showMicroToast(AppStrings.t('Đã lưu video', 'Video saved'));
+        if (attemptedBurn && settings.showWatermark && !burnedIn) {
+          _showMicroToast(
+            AppStrings.t(
+              'Đã lưu video gốc (không đóng được tem lên video này)',
+              'Saved raw video (could not burn stamp onto this video)',
+            ),
+            duration: const Duration(milliseconds: 2400),
+          );
+        } else {
+          _showMicroToast(AppStrings.t('Đã lưu video', 'Video saved'));
+        }
       }
       HapticFeedback.mediumImpact();
     } catch (e) {
@@ -6514,9 +6603,7 @@ class _CameraScreenState extends State<CameraScreen>
                         child: _buildLandscapeBottomZoomBar(colors, geo),
                       ),
                     ),
-                    if (_cameraMode == CameraMode.compare &&
-                        !_isRecordingVideo &&
-                        !_isQuickToolsOpen)
+                    if (_isComparePickingActive)
                       Positioned(
                         left: geo.leftChromeEnd,
                         right: geo.rightRailTotalW,
@@ -9274,38 +9361,60 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Widget _buildScanBatchPill(FulookColors colors) {
+    final n = _pendingScanPages.length;
     return _hudPill(
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(
-            Icons.document_scanner_outlined,
-            size: 14,
-            color: Colors.white,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            AppStrings.t('Đang quét: ${_pendingScanPages.length} trang', 'Scanning: ${_pendingScanPages.length} pages'),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          ),
-          const SizedBox(width: 8),
           GestureDetector(
-            key: const ValueKey('scan_batch_clear_btn'),
+            key: const ValueKey('scan_batch_review_btn'),
             behavior: HitTestBehavior.opaque,
             onTap: () {
               HapticFeedback.selectionClick();
-              setState(() => _pendingScanPages.clear());
-              _showMicroToast(AppStrings.t('Đã xóa trang quét tạm', 'Cleared temporary scan pages'));
+              unawaited(_openPendingScanBatchReview());
             },
-            child: const Icon(
-              Icons.close_rounded,
-              size: 15,
-              color: Colors.white70,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.document_scanner_outlined,
+                  size: 14,
+                  color: Colors.white,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  AppStrings.t(
+                    'Đang quét: $n trang',
+                    n == 1 ? 'Scanning: 1 page' : 'Scanning: $n pages',
+                  ),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  size: 15,
+                  color: Colors.white70,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 6),
+          GestureDetector(
+            key: const ValueKey('scan_batch_clear_btn'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => unawaited(_confirmClearScanBatch()),
+            child: const Padding(
+              padding: EdgeInsets.all(2),
+              child: Icon(
+                Icons.close_rounded,
+                size: 15,
+                color: Colors.white70,
+              ),
             ),
           ),
         ],
@@ -10304,14 +10413,42 @@ class _CameraScreenState extends State<CameraScreen>
           height: thumbH,
           child: _compareRecentPhotos.isEmpty
               ? Center(
-                  child: Text(
-                    _isLoadingCompareRecent ? '...' : AppStrings.t('Chưa có ảnh', 'No photos yet'),
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.72),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
+                  child: _isLoadingCompareRecent
+                      ? Text(
+                          '...',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.72),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        )
+                      : TextButton.icon(
+                          key: const ValueKey('compare_empty_capture_btn'),
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            unawaited(_switchCameraMode(CameraMode.photo));
+                          },
+                          icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                          label: Text(
+                            AppStrings.t(
+                              'Chưa có ảnh — Chụp ảnh Trước ngay',
+                              'No photos yet — Capture Before photo',
+                            ),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            backgroundColor: colors.skyDeep.withValues(alpha: 0.86),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            shape: const StadiumBorder(),
+                          ),
+                        ),
                 )
               : ListView.separated(
                   scrollDirection: Axis.horizontal,

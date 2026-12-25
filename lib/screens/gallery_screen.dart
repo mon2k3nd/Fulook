@@ -1376,10 +1376,9 @@ class _GalleryScreenState extends State<GalleryScreen>
       return;
     }
     if (result == true) {
-      for (final f in _photos) {
-        if (!StorageService.isVideoFile(f)) {
-          await _evictGalleryPhotoFileCache(f);
-        }
+      final viewedFile = filtered[safeIndex];
+      if (!StorageService.isVideoFile(viewedFile)) {
+        await _evictGalleryPhotoFileCache(viewedFile);
       }
       if (!mounted) return;
       setState(() => _gridImageRevision++);
@@ -1507,8 +1506,16 @@ class _GalleryScreenState extends State<GalleryScreen>
                                   filtered.isNotEmpty) ||
                               _viewMode == GalleryViewMode.map))
                         Positioned(
-                          right: padding.right + 16,
-                          bottom: padding.bottom + 16,
+                          left: _viewMode == GalleryViewMode.map
+                              ? padding.left + 12
+                              : null,
+                          top: _viewMode == GalleryViewMode.map ? 12 : null,
+                          right: _viewMode == GalleryViewMode.map
+                              ? null
+                              : padding.right + 16,
+                          bottom: _viewMode == GalleryViewMode.map
+                              ? null
+                              : padding.bottom + 16,
                           child: Material(
                             key: _coachMapKey,
                             color: c.skyDeep,
@@ -2438,78 +2445,173 @@ class _GalleryScreenState extends State<GalleryScreen>
             itemBuilder: (context, index) {
               final pdf = filteredPdfs[index];
               final name = _extractFileName(pdf.path);
-              return Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: c.bgCard,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: c.hairline),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: c.skyTint,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        Icons.picture_as_pdf_rounded,
-                        color: c.skyText,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: c.ink,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+              return Material(
+                color: c.bgCard,
+                borderRadius: BorderRadius.circular(14),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () async {
+                    HapticFeedback.selectionClick();
+                    try {
+                      await SharePlus.instance.share(
+                        ShareParams(
+                          files: [XFile(pdf.path)],
+                          text: name,
+                          sharePositionOrigin: _shareOriginRect(),
                         ),
-                      ),
+                      );
+                    } catch (e) {
+                      if (context.mounted) {
+                        FulookFeedback.showError(
+                          context,
+                          e,
+                          fallback: AppStrings.t(
+                            'Không thể mở tệp PDF lúc này.',
+                            'Unable to open PDF file right now.',
+                          ),
+                        );
+                      }
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
                     ),
-                    IconButton(
-                      tooltip: AppStrings.t('Chia sẻ PDF', 'Share PDF'),
-                      icon:
-                          Icon(Icons.ios_share_rounded, color: c.ink, size: 18),
-                      onPressed: () async {
-                        try {
-                          await SharePlus.instance.share(
-                            ShareParams(
-                              files: [XFile(pdf.path)],
-                              sharePositionOrigin: _shareOriginRect(),
-                            ),
-                          );
-                        } catch (e) {
-                          if (context.mounted) {
-                            FulookFeedback.showError(
-                              context,
-                              e,
-                              fallback: AppStrings.t('Không thể chia sẻ tệp PDF lúc này.', 'Unable to share PDF file right now.'),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: c.hairline),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: c.skyTint,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.picture_as_pdf_rounded,
+                            color: c.skyText,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: c.ink,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                AppStrings.t(
+                                  'Chạm để mở / chia sẻ',
+                                  'Tap to open / share',
+                                ),
+                                style: TextStyle(
+                                  color: c.muted,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: AppStrings.t('Chia sẻ PDF', 'Share PDF'),
+                          icon: Icon(
+                            Icons.ios_share_rounded,
+                            color: c.ink,
+                            size: 18,
+                          ),
+                          onPressed: () async {
+                            try {
+                              await SharePlus.instance.share(
+                                ShareParams(
+                                  files: [XFile(pdf.path)],
+                                  sharePositionOrigin: _shareOriginRect(),
+                                ),
+                              );
+                            } catch (e) {
+                              if (context.mounted) {
+                                FulookFeedback.showError(
+                                  context,
+                                  e,
+                                  fallback: AppStrings.t(
+                                    'Không thể chia sẻ tệp PDF lúc này.',
+                                    'Unable to share PDF file right now.',
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                        IconButton(
+                          tooltip: AppStrings.t('Xóa PDF', 'Delete PDF'),
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            color: c.danger,
+                            size: 18,
+                          ),
+                          onPressed: () async {
+                            final confirm = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                backgroundColor: c.bgCard,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(18),
+                                ),
+                                title: Text(
+                                  AppStrings.t('Xóa tệp PDF này?', 'Delete this PDF?'),
+                                  style: TextStyle(
+                                    color: c.ink,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                content: Text(
+                                  name,
+                                  style: TextStyle(color: c.ink2, fontSize: 13),
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.of(ctx).pop(false),
+                                    child: Text(
+                                      AppStrings.t('Hủy', 'Cancel'),
+                                      style: TextStyle(color: c.ink2),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => Navigator.of(ctx).pop(true),
+                                    child: Text(
+                                      AppStrings.t('Xóa', 'Delete'),
+                                      style: TextStyle(
+                                        color: c.danger,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             );
-                          }
-                        }
-                      },
+                            if (confirm != true) return;
+                            await _storageService.deleteSavedPdf(pdf);
+                            unawaited(_loadSavedPdfs());
+                          },
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      tooltip: AppStrings.t('Xóa PDF', 'Delete PDF'),
-                      icon: Icon(
-                        Icons.delete_outline_rounded,
-                        color: c.danger,
-                        size: 18,
-                      ),
-                      onPressed: () async {
-                        await _storageService.deleteSavedPdf(pdf);
-                        unawaited(_loadSavedPdfs());
-                      },
-                    ),
-                  ],
+                  ),
                 ),
               );
             },
@@ -3263,7 +3365,9 @@ class _GalleryScreenState extends State<GalleryScreen>
                             ),
                             const SizedBox(width: 5),
                             Text(
-                              AppStrings.t('Xuất PDF', 'Export PDF'),
+                              ProService.instance.isPro
+                                  ? AppStrings.t('Xuất PDF', 'Export PDF')
+                                  : AppStrings.t('Xuất PDF PRO', 'Export PDF PRO'),
                               maxLines: 1,
                               style: TextStyle(
                                 color: c.onAccent,
@@ -3413,7 +3517,7 @@ class _GalleryScreenState extends State<GalleryScreen>
                               minimumSize: const Size(36, 38),
                             ),
                             child: Text(
-                              AppStrings.t('Xuất CSV', 'Export CSV'),
+                              AppStrings.t('Chép CSV', 'Copy CSV'),
                               style: TextStyle(
                                 color: hasSelection ? c.skyText : c.muted,
                                 fontSize: 13,
@@ -3440,50 +3544,33 @@ class _GalleryScreenState extends State<GalleryScreen>
                                 ),
                               ),
                             ),
-                          TextButton(
-                            onPressed: hasSelection ? _shareSelected : null,
-                            style: TextButton.styleFrom(
-                              foregroundColor: c.ink,
-                              disabledForegroundColor: c.muted,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                              ),
-                              minimumSize: const Size(36, 38),
-                            ),
-                            child: Text(
-                              AppStrings.t('Chia sẻ', 'Share'),
-                              style: TextStyle(
-                                color: hasSelection ? c.ink : c.muted,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: hasSelection
-                                ? _confirmBatchDelete
-                                : null,
-                            style: TextButton.styleFrom(
-                              foregroundColor: c.danger,
-                              disabledForegroundColor: c.muted,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                              ),
-                              minimumSize: const Size(36, 38),
-                            ),
-                            child: Text(
-                              AppStrings.t('Xóa', 'Delete'),
-                              style: TextStyle(
-                                color: hasSelection ? c.danger : c.muted,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
                         ],
                       ),
                     ),
                   ),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: AppStrings.t('Chia sẻ', 'Share'),
+                  onPressed: hasSelection ? _shareSelected : null,
+                  icon: Icon(
+                    Icons.ios_share_rounded,
+                    color: hasSelection ? c.ink : c.muted,
+                    size: 20,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                  padding: EdgeInsets.zero,
+                ),
+                IconButton(
+                  tooltip: AppStrings.t('Xóa', 'Delete'),
+                  onPressed: hasSelection ? _confirmBatchDelete : null,
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    color: hasSelection ? c.danger : c.muted,
+                    size: 20,
+                  ),
+                  constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                  padding: EdgeInsets.zero,
                 ),
               ],
             ),
@@ -5664,7 +5751,9 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                   title: AppStrings.t('Kiểm tra tính toàn vẹn', 'Integrity Verification'),
                   iconColor: c.emerald,
                   onTap: () {
-                    _toggleExifDrawer();
+                    if (!_showExifDrawer && mounted) {
+                      setState(() => _showExifDrawer = true);
+                    }
                     unawaited(
                       _verifyMediaFile(currentFile, showToast: true),
                     );
@@ -5787,7 +5876,7 @@ class _FullScreenPhotoViewerState extends State<FullScreenPhotoViewer> {
                       children: [
                         _buildBottomAction(
                           icon: Icons.check_rounded,
-                          label: 'Xong',
+                          label: AppStrings.t('Xong', 'Done'),
                           tooltip: AppStrings.t('Xong chỉnh sửa', 'Done editing'),
                           color: c.skyDeep,
                           isActive: true,

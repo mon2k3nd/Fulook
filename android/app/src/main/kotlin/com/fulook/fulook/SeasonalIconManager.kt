@@ -103,20 +103,29 @@ object SeasonalIconManager {
         return applyIcon(context, pending)
     }
 
+    @Volatile
+    var isAppForeground: Boolean = false
+
     /**
      * Evaluates any pending icon OR today's Vietnamese solar/lunar schedule
      * (respecting user toggle and cached PHD Developer remote config) and
      * applies the resolved launcher icon in background without requiring the
      * user to open the app.
+     *
+     * Never disables the active alias while [MainActivity] is foregrounded —
+     * queues the target icon instead so [MainActivity.onStop] applies it safely.
      */
     fun syncScheduledIconInBackground(context: Context): Boolean {
         val pendingPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val pending = pendingPrefs.getString(KEY_PENDING_ICON, null)
+        val targetKey = pending ?: resolveScheduledIconKeyForNow(context)
+        if (isAppForeground) {
+            queuePendingIcon(context, targetKey)
+            return false
+        }
         if (pending != null) {
             pendingPrefs.edit().remove(KEY_PENDING_ICON).apply()
-            return applyIcon(context, pending)
         }
-        val targetKey = resolveScheduledIconKeyForNow(context)
         return applyIcon(context, targetKey)
     }
 

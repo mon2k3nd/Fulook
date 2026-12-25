@@ -599,7 +599,9 @@ extension _CameraScreenDeck on _CameraScreenState {
                 SettingsController.instance
                     .updateSettings(videoStabilization: next);
                 _showMicroToast(
-                  next ? AppStrings.t('Chống rung EIS: Bật', 'EIS Stabilization: On') : AppStrings.t('Chống rung EIS: Tắt', 'EIS Stabilization: Off'),
+                  next
+                      ? AppStrings.t('Chống rung video: Bật', 'Video Stabilization: On')
+                      : AppStrings.t('Chống rung video: Tắt', 'Video Stabilization: Off'),
                 );
               },
             ),
@@ -841,8 +843,7 @@ extension _CameraScreenDeck on _CameraScreenState {
                   return;
                 }
                 _closeBottomQuickMenu();
-                final last = _pendingScanPages.removeLast();
-                unawaited(_openScanReviewWithBytes(last));
+                unawaited(_openPendingScanBatchReview());
               },
             ),
             quickTile(
@@ -854,9 +855,8 @@ extension _CameraScreenDeck on _CameraScreenState {
                   _showMicroToast(AppStrings.t('Chưa có trang nào trong lô Scan', 'No pages in Scan batch yet'));
                   return;
                 }
-                HapticFeedback.selectionClick();
-                _updateDeckState(() => _pendingScanPages.clear());
-                _showMicroToast(AppStrings.t('Đã xóa lô trang Scan tạm', 'Cleared temporary Scan batch'));
+                _closeBottomQuickMenu();
+                unawaited(_confirmClearScanBatch());
               },
             ),
             quickTile(
@@ -934,7 +934,7 @@ extension _CameraScreenDeck on _CameraScreenState {
               icon: settings.showWatermark
                   ? Icons.location_on_rounded
                   : Icons.location_off_outlined,
-              label: 'Tem GPS',
+              label: AppStrings.t('Tem GPS', 'GPS Stamp'),
               active: settings.showWatermark,
               showProBadge: !ProService.instance.isPro,
               onTap: () {
@@ -1752,12 +1752,14 @@ extension _CameraScreenDeck on _CameraScreenState {
     double size = 72.0,
     double overlayT = 0.0,
   }) {
+    final gloveMode = SettingsController.instance.settings.fieldGloveMode;
+    final effectiveSize = gloveMode ? (size + 8.0).clamp(56.0, 84.0) : size;
     final t = overlayT.clamp(0.0, 1.0);
     final isVideo = _cameraMode == CameraMode.video;
     final isStopSquare = _isRecordingVideo;
     final coreSize = isStopSquare
-        ? (size * 0.34).roundToDouble()
-        : (size - 13.0);
+        ? (effectiveSize * 0.34).roundToDouble()
+        : (effectiveSize - 13.0);
     void startHoldBurst() {
       unawaited(_startHoldBurstCapture());
     }
@@ -1774,8 +1776,8 @@ extension _CameraScreenDeck on _CameraScreenState {
       onLongPressCancel: endHoldBurst,
       child: TactilePressScale(
         child: Container(
-          width: size,
-          height: size,
+          width: effectiveSize,
+          height: effectiveSize,
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
@@ -1799,7 +1801,7 @@ extension _CameraScreenDeck on _CameraScreenState {
                         t,
                       ),
                 borderRadius: BorderRadius.circular(
-                  isStopSquare ? 6 : size / 2,
+                  isStopSquare ? 6 : effectiveSize / 2,
                 ),
                 border: isVideo
                     ? null

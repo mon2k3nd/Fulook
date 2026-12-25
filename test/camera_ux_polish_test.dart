@@ -704,7 +704,11 @@ void main() {
         expect(find.text('Đang quét: 1 trang'), findsOneWidget);
 
         await tester.tap(find.byKey(const ValueKey('scan_batch_clear_btn')));
-        await tester.pump(const Duration(milliseconds: 160));
+        await tester.pumpAndSettle();
+        // Confirm clearing temporary scanned pages in the safety dialog.
+        expect(find.text('Xóa'), findsOneWidget);
+        await tester.tap(find.text('Xóa'));
+        await tester.pumpAndSettle();
         expect(find.text('Đang quét: 1 trang'), findsNothing);
       },
     );

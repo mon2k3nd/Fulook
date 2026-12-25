@@ -589,8 +589,17 @@ class FulookNativeCameraView(
                 bindGeneration++
                 stopAllZoomScheduling()
                 detachZoomStateObserver()
+                try {
+                    orientationEventListener?.disable()
+                } catch (_: Exception) {}
                 lastDispatchedZoomRatio = Float.NaN
                 lastZoomDispatchNanos = 0L
+                pendingTakePictureResult?.let { cb ->
+                    pendingTakePictureResult = null
+                    try {
+                        cb.error("UNBOUND", "Camera unbound before capture completed", null)
+                    } catch (_: Exception) {}
+                }
                 try {
                     activeRecording?.stop()
                 } catch (_: Exception) {}
@@ -898,6 +907,15 @@ class FulookNativeCameraView(
                     showFreezeOverlayFromPreview()
                 }
                 detachZoomStateObserver()
+                pendingTakePictureResult?.let { cb ->
+                    pendingTakePictureResult = null
+                    try {
+                        cb.error("REBOUND", "Camera rebound before capture completed", null)
+                    } catch (_: Exception) {}
+                }
+                try {
+                    orientationEventListener?.enable()
+                } catch (_: Exception) {}
                 provider.unbindAll()
 
                 val selector = CameraSelector.Builder()
@@ -1129,9 +1147,14 @@ class FulookNativeCameraView(
                         vidZoomState != null &&
                         vidZoomState.minZoomRatio >= 0.99f
                     ) {
+                        val prevPreview = previewUseCase
+                        val prevVidCap = videoCapture
                         try {
                             provider.unbindAll()
-                            val cleanPreview = Preview.Builder().build().apply {
+                            val cleanPreviewBuilder = Preview.Builder()
+                            Camera2Interop.Extender(cleanPreviewBuilder)
+                                .setSessionCaptureCallback(captureTelemetryCallback)
+                            val cleanPreview = cleanPreviewBuilder.build().apply {
                                 surfaceProvider = previewView.surfaceProvider
                             }
                             val cleanRecorder = Recorder.Builder()
@@ -1154,7 +1177,17 @@ class FulookNativeCameraView(
                             imageCapture = null
                             videoBound = retryVid
                         } catch (_: Exception) {
-                            // Keep existing videoBound if clean retry fails
+                            // Restore previous use cases since unbindAll() cleared the prior binding.
+                            if (prevPreview != null && prevVidCap != null) {
+                                videoBound = provider.bindToLifecycle(
+                                    activity as LifecycleOwner,
+                                    selector,
+                                    prevPreview,
+                                    prevVidCap
+                                )
+                                previewUseCase = prevPreview
+                                videoCapture = prevVidCap
+                            }
                         }
                     }
                     boundCamera = videoBound
@@ -1208,9 +1241,14 @@ class FulookNativeCameraView(
                         boundZoomState != null &&
                         boundZoomState.minZoomRatio >= 0.99f
                     ) {
+                        val prevPreview = previewUseCase
+                        val prevImgCap = imageCapture
                         try {
                             provider.unbindAll()
-                            val cleanPreview = Preview.Builder().build().apply {
+                            val cleanPreviewBuilder = Preview.Builder()
+                            Camera2Interop.Extender(cleanPreviewBuilder)
+                                .setSessionCaptureCallback(captureTelemetryCallback)
+                            val cleanPreview = cleanPreviewBuilder.build().apply {
                                 surfaceProvider = previewView.surfaceProvider
                             }
                             val cleanCap = ImageCapture.Builder()
@@ -1227,7 +1265,17 @@ class FulookNativeCameraView(
                             imageCapture = cleanCap
                             photoBound = retryBound
                         } catch (_: Exception) {
-                            // Keep existing photoBound if clean fallback fails
+                            // Restore previous use cases since unbindAll() cleared the prior binding.
+                            if (prevPreview != null && prevImgCap != null) {
+                                photoBound = provider.bindToLifecycle(
+                                    activity as LifecycleOwner,
+                                    selector,
+                                    prevPreview,
+                                    prevImgCap
+                                )
+                                previewUseCase = prevPreview
+                                imageCapture = prevImgCap
+                            }
                         }
                     }
                     boundCamera = photoBound
@@ -1490,8 +1538,25 @@ class FulookNativeCameraView(
                     activeRecording = null
                     val path = activeRecordingPath
                     activeRecordingPath = null
+                    val outFileObj = if (path != null) File(path) else null
+                    val hasUsableFile = outFileObj != null &&
+                        outFileObj.exists() &&
+                        outFileObj.length() >= 1024L
+                    val fatalVideoError = event.hasError() && (
+                        !hasUsableFile ||
+                            event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA ||
+                            event.error == VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED ||
+                            event.error == VideoRecordEvent.Finalize.ERROR_RECORDER_ERROR ||
+                            event.error == VideoRecordEvent.Finalize.ERROR_INVALID_OUTPUT_OPTIONS ||
+                            event.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE
+                    )
+                    if (fatalVideoError) {
+                        try {
+                            outFileObj?.delete()
+                        } catch (_: Exception) {}
+                    }
                     if (stopCb != null) {
-                        if (event.hasError() && (path == null || !File(path).exists())) {
+                        if (fatalVideoError) {
                             stopCb.error("VIDEO_ERR", "Video error code ${event.error}", null)
                         } else {
                             stopCb.success(path)

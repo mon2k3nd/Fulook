@@ -1439,6 +1439,39 @@ class _FulookProPaywallSheetState extends State<_FulookProPaywallSheet> {
                               style: TextStyle(color: c.ink2, fontSize: 12),
                             ),
                           ),
+                          Text('·', style: TextStyle(color: c.muted)),
+                          TextButton(
+                            onPressed: () async {
+                              HapticFeedback.selectionClick();
+                              final opened = await LocationService.instance
+                                  .openExternalUrl(
+                                    LocationService.termsOfUseUrl,
+                                  );
+                              if (!opened && context.mounted) {
+                                await Clipboard.setData(
+                                  const ClipboardData(
+                                    text: LocationService.termsOfUseUrl,
+                                  ),
+                                );
+                                if (context.mounted) {
+                                  FulookFeedback.showInfo(
+                                    context,
+                                    AppStrings.t(
+                                      'Đã sao chép liên kết điều khoản sử dụng.',
+                                      'Terms of Use link copied.',
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                            child: Text(
+                              AppStrings.t(
+                                'Điều khoản sử dụng',
+                                'Terms of Use',
+                              ),
+                              style: TextStyle(color: c.ink2, fontSize: 12),
+                            ),
+                          ),
                         ],
                       ),
                       Text(

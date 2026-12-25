@@ -890,7 +890,11 @@ class WatermarkService {
             ? 0
             : normTurns;
     if (normTurns == 2 &&
-        (exifOri == 3 || exifOri == 4 || exifOri == 7 || exifOri == 8)) {
+        (exifOri == 3 ||
+            exifOri == 4 ||
+            exifOri == 7 ||
+            exifOri == 8 ||
+            (mirrorPhoto && exifOri == 6))) {
       appliedExtraTurns = 0;
     }
 
@@ -1171,6 +1175,10 @@ class WatermarkService {
     }
 
     final filterMatrix = settings.colorFilter.colorMatrix;
+    final hasGps = position != null &&
+        position.latitude.isFinite &&
+        position.longitude.isFinite &&
+        !(position.latitude == 0.0 && position.longitude == 0.0);
     return _imageEncodeChannel.invokeMethod<Uint8List>(
       'compositePhotoWithOverlay',
       {
@@ -1181,6 +1189,11 @@ class WatermarkService {
         'targetRatio': targetRatio,
         'colorMatrix': filterMatrix,
         'quality': _jpegQuality,
+        if (hasGps) 'gpsLatitude': position.latitude,
+        if (hasGps) 'gpsLongitude': position.longitude,
+        if (hasGps && position.altitude.isFinite) 'gpsAltitude': position.altitude,
+        if (compassHeading != null && compassHeading.isFinite)
+          'gpsDirection': compassHeading,
       },
     );
   }
@@ -1895,7 +1908,27 @@ class WatermarkService {
     _LoadedMiniMapTiles? standaloneMapTiles;
 
     try {
-      codec = await ui.instantiateImageCodec(imageBytes);
+      // Bound decode resolution from JPEG headers before instantiating the
+      // GPU codec so 48MP–108MP captures cannot trigger OOM/LMK crashes.
+      const int maxDecodeDim = 4096;
+      int? decodeTargetW;
+      int? decodeTargetH;
+      final headerDims = _readJpegDimensions(imageBytes);
+      if (headerDims != null) {
+        final maxDim = math.max(headerDims.width, headerDims.height);
+        if (maxDim > maxDecodeDim) {
+          if (headerDims.width >= headerDims.height) {
+            decodeTargetW = maxDecodeDim;
+          } else {
+            decodeTargetH = maxDecodeDim;
+          }
+        }
+      }
+      codec = await ui.instantiateImageCodec(
+        imageBytes,
+        targetWidth: decodeTargetW,
+        targetHeight: decodeTargetH,
+      );
       final frame = await codec.getNextFrame();
       photo = frame.image;
       if (photo.width <= 0 || photo.height <= 0) {
@@ -1915,7 +1948,8 @@ class WatermarkService {
         if (exifOrientation == 3 ||
             exifOrientation == 4 ||
             exifOrientation == 7 ||
-            exifOrientation == 8) {
+            exifOrientation == 8 ||
+            (mirrorPhoto && exifOrientation == 6)) {
           appliedTurns = 0;
         }
       }

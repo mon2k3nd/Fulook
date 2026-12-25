@@ -812,13 +812,13 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                                   width: 0.8,
                                 ),
                               ),
-                              child: const Text(
-                                'PRO',
-                                style: TextStyle(
+                              child: Text(
+                                AppStrings.t('Tắt tem: PRO', 'Hide: PRO'),
+                                style: const TextStyle(
                                   color: Color(0xFFD97706),
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.4,
+                                  letterSpacing: 0.3,
                                 ),
                               ),
                             ),
@@ -952,7 +952,11 @@ class _StampStudioScreenState extends State<StampStudioScreen> {
                     padding: EdgeInsets.fromLTRB(14, 10, 8, leftBottomPad),
                     child: LayoutBuilder(
                       builder: (context, constraints) {
-                        final reservedBottom = isKeyboardOpen ? 0.0 : 62.0;
+                        final hasProBanner = !ProService.instance.isPro &&
+                            ProService.hasProOnlyStampSettings(settings);
+                        final reservedBottom = isKeyboardOpen
+                            ? 0.0
+                            : (hasProBanner ? 116.0 : 64.0);
                         final previewHeight = math.min(
                           200.0,
                           math.max(0.0, constraints.maxHeight - reservedBottom),

@@ -154,6 +154,11 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
     _activeIndex = _pages.length - 1;
     _isDetectingCorners = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!hasPreProcessed &&
+          widget.initialEnhanceMode != ScanEnhanceMode.original) {
+        unawaited(_processPage(_activeIndex));
+      }
       unawaited(_maybeShowCoachMarks());
     });
   }
@@ -924,12 +929,58 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       );
   }
 
+  bool _hasUnsavedEdits = false;
+
+  Future<void> _handleBackOrCancel() async {
+    if (_isExporting || !mounted) return;
+    final shouldConfirm = _hasUnsavedEdits || _pages.length > 1;
+    if (shouldConfirm) {
+      final c = context.fulook;
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: c.bgCard,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            AppStrings.t('Hủy bản quét hiện tại?', 'Discard current scan?'),
+            style: TextStyle(color: c.ink, fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          content: Text(
+            AppStrings.t(
+              'Các chỉnh sửa góc và trang chưa lưu sẽ bị mất.',
+              'Unsaved corner adjustments and scanned pages will be lost.',
+            ),
+            style: TextStyle(color: c.ink2, fontSize: 13.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(AppStrings.t('Ở lại', 'Stay'), style: TextStyle(color: c.ink2)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(
+                AppStrings.t('Hủy bỏ', 'Discard'),
+                style: TextStyle(color: c.danger, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+    }
+    Navigator.of(context).pop(
+      const ScanReviewResult(outcome: ScanReviewOutcome.cancelled),
+    );
+  }
+
   void _movePage(int index, int delta) {
     if (_isProcessing || _isExporting || _isDetectingCorners) return;
     final target = index + delta;
     if (target < 0 || target >= _pages.length) return;
     HapticFeedback.selectionClick();
     setState(() {
+      _hasUnsavedEdits = true;
       final item = _pages.removeAt(index);
       _pages.insert(target, item);
       _activeIndex = target;
@@ -946,9 +997,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && !_isExporting && mounted) {
-          Navigator.of(context).pop(
-            const ScanReviewResult(outcome: ScanReviewOutcome.cancelled),
-          );
+          unawaited(_handleBackOrCancel());
         }
       },
       child: Scaffold(
@@ -1062,11 +1111,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                 ? null
                 : () {
                     HapticFeedback.lightImpact();
-                    Navigator.of(context).pop(
-                      const ScanReviewResult(
-                        outcome: ScanReviewOutcome.cancelled,
-                      ),
-                    );
+                    unawaited(_handleBackOrCancel());
                   },
             icon: Icon(
               Icons.arrow_back_ios_new_rounded,
@@ -1129,6 +1174,24 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                      if (!_attachGpsStamp && !ProService.instance.isPro) ...[
+                        const SizedBox(width: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: c.skyDeep,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            'PRO',
+                            style: TextStyle(
+                              color: c.onAccent,
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1695,7 +1758,16 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                     label: AppStrings.t('Chỉnh góc', 'Adjust corners'),
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => page.isCropping = true);
+                      final shouldAutoDetect = !page.quad.autoDetected &&
+                          page.quad == ScanQuad.fullFrame &&
+                          page.rawBytes != null;
+                      setState(() {
+                        page.isCropping = true;
+                        _hasUnsavedEdits = true;
+                      });
+                      if (shouldAutoDetect) {
+                        unawaited(_initCurrentPageCrop(_activeIndex));
+                      }
                     },
                   ),
               ],
@@ -1822,55 +1894,39 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                   ),
                   if (_pages.length > 1)
                     Positioned(
-                      right: 0,
-                      top: 0,
+                      right: 2,
+                      top: 2,
                       child: GestureDetector(
                         key: ValueKey('scan_remove_page_$index'),
                         behavior: HitTestBehavior.opaque,
                         onTap: () => _removePage(index),
-                        child: SizedBox(
-                          width: 34,
-                          height: 34,
-                          child: Align(
-                            alignment: Alignment.topRight,
-                            child: Padding(
-                              padding: const EdgeInsets.all(3),
-                              child: Container(
-                                width: 20,
-                                height: 20,
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.76),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.close_rounded,
-                                  size: 13,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.76),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.close_rounded,
+                            size: 13,
+                            color: Colors.white,
                           ),
                         ),
                       ),
                     ),
                   if (selected && _pages.length > 1)
                     Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: GestureDetector(
-                        key: ValueKey('scan_move_page_$index'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => _movePage(
-                          index,
-                          index < _pages.length - 1 ? 1 : -1,
-                        ),
-                        child: SizedBox(
-                          width: 34,
-                          height: 34,
-                          child: Align(
-                            alignment: Alignment.bottomRight,
-                            child: Padding(
-                              padding: const EdgeInsets.all(3),
+                      right: 2,
+                      bottom: 2,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (index > 0)
+                            GestureDetector(
+                              key: ValueKey('scan_move_page_left_$index'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _movePage(index, -1),
                               child: Container(
                                 width: 20,
                                 height: 20,
@@ -1879,16 +1935,34 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                                   shape: BoxShape.circle,
                                 ),
                                 child: Icon(
-                                  index < _pages.length - 1
-                                      ? Icons.arrow_forward_rounded
-                                      : Icons.arrow_back_rounded,
+                                  Icons.arrow_back_rounded,
                                   size: 12,
                                   color: c.onAccent,
                                 ),
                               ),
                             ),
-                          ),
-                        ),
+                          if (index > 0 && index < _pages.length - 1)
+                            const SizedBox(width: 3),
+                          if (index < _pages.length - 1)
+                            GestureDetector(
+                              key: ValueKey('scan_move_page_$index'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _movePage(index, 1),
+                              child: Container(
+                                width: 20,
+                                height: 20,
+                                decoration: BoxDecoration(
+                                  color: c.skyDeep,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.arrow_forward_rounded,
+                                  size: 12,
+                                  color: c.onAccent,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                 ],
@@ -1937,7 +2011,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                     child: Text(
                       isPro
                           ? AppStrings.t('+ Thêm trang', '+ Add page')
-                          : AppStrings.t('+ Trang ★', '+ Page ★'),
+                          : AppStrings.t('+ Trang PRO', '+ Page PRO'),
                       maxLines: 1,
                       style: const TextStyle(
                         fontSize: 12,
@@ -2018,7 +2092,7 @@ class _ScanReviewScreenState extends State<ScanReviewScreen> {
                         Text(
                           isPro
                               ? AppStrings.t('Xuất PDF', 'Export PDF')
-                              : AppStrings.t('Xuất PDF ★', 'Export PDF ★'),
+                              : AppStrings.t('Xuất PDF PRO', 'Export PDF PRO'),
                           maxLines: 1,
                           style: const TextStyle(
                             fontSize: 12,

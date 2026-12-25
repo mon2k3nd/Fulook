@@ -1581,7 +1581,7 @@ class StorageService {
   Future<({String hmacHex, String provider})> _signHmacPayload(
     String payload,
   ) async {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         final nativeHmac = await _integrityChannel
             .invokeMethod<String>('signHmacSha256', {'message': payload})
@@ -1615,7 +1615,7 @@ class StorageService {
     }
 
     if (provider == _hmacProviderKeystore) {
-      if (!Platform.isAndroid) return null;
+      if (!Platform.isAndroid && !Platform.isIOS) return null;
       try {
         final verified = await _integrityChannel
             .invokeMethod<bool>('verifyHmacSha256', {
@@ -3989,6 +3989,26 @@ class StorageService {
               .catchError((_) {}),
         );
       }
+      if (archivedOriginalPath != null && archivedOriginalPath.isNotEmpty) {
+        final origSep = math.max(
+          archivedOriginalPath.lastIndexOf('/'),
+          archivedOriginalPath.lastIndexOf('\\'),
+        );
+        final origName = origSep >= 0
+            ? archivedOriginalPath.substring(origSep + 1)
+            : archivedOriginalPath;
+        if (origName.isNotEmpty) {
+          unawaited(
+            _dcimSyncCh
+                .invokeMethod<int>('deleteFromDcimAlbum', {
+                  'fileNames': [origName, 'sync_$origName'],
+                  'album': 'Fulook_Originals',
+                })
+                .then((_) {})
+                .catchError((_) {}),
+          );
+        }
+      }
     }
 
     return deleted;
@@ -3999,7 +4019,14 @@ class StorageService {
   Future<List<File>> deletePhotos(List<File> files) async {
     final deletedFiles = <File>[];
     final dcimNames = <String>{};
+    final dcimOriginalNames = <String>{};
     for (final file in files) {
+      String? origPath;
+      if (Platform.isAndroid) {
+        try {
+          origPath = (await loadMediaMetadata(file))?.originalPath;
+        } catch (_) {}
+      }
       final ok = await deletePhoto(file, syncDcimDelete: false);
       if (!ok) continue;
       deletedFiles.add(file);
@@ -4014,7 +4041,30 @@ class StorageService {
           dcimNames.add(fileName);
           dcimNames.add('sync_$fileName');
         }
+        if (origPath != null && origPath.isNotEmpty) {
+          final origSep = math.max(
+            origPath.lastIndexOf('/'),
+            origPath.lastIndexOf('\\'),
+          );
+          final origName =
+              origSep >= 0 ? origPath.substring(origSep + 1) : origPath;
+          if (origName.isNotEmpty) {
+            dcimOriginalNames.add(origName);
+            dcimOriginalNames.add('sync_$origName');
+          }
+        }
       }
+    }
+    if (Platform.isAndroid && dcimOriginalNames.isNotEmpty) {
+      unawaited(
+        _dcimSyncCh
+            .invokeMethod<int>('deleteFromDcimAlbum', {
+              'fileNames': dcimOriginalNames.toList(),
+              'album': 'Fulook_Originals',
+            })
+            .then((_) {})
+            .catchError((_) {}),
+      );
     }
     if (Platform.isAndroid && dcimNames.isNotEmpty) {
       unawaited(
@@ -4141,16 +4191,25 @@ class StorageService {
       final payload = utf8.encode('$_portableMetaPrefix$jsonStr');
       if (bytes.length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
         if (payload.length + 2 > 0xFFFF) return bytes;
+        // Insert COM after leading APP0 (JFIF) / APP1 (Exif) markers so strict
+        // EXIF/JFIF decoders still see APP0/APP1 immediately following SOI.
+        int insertAt = 2;
+        while (insertAt + 4 <= bytes.length && bytes[insertAt] == 0xFF) {
+          final marker = bytes[insertAt + 1];
+          if (marker != 0xE0 && marker != 0xE1) break;
+          final len = (bytes[insertAt + 2] << 8) | bytes[insertAt + 3];
+          if (len < 2 || insertAt + 2 + len > bytes.length) break;
+          insertAt += 2 + len;
+        }
         final segLen = payload.length + 2;
         final out = BytesBuilder(copy: false);
-        out.addByte(0xFF);
-        out.addByte(0xD8);
+        out.add(bytes.sublist(0, insertAt));
         out.addByte(0xFF);
         out.addByte(0xFE);
         out.addByte((segLen >> 8) & 0xFF);
         out.addByte(segLen & 0xFF);
         out.add(payload);
-        out.add(bytes.sublist(2));
+        out.add(bytes.sublist(insertAt));
         return out.toBytes();
       }
       if (bytes.length >= 16 &&
@@ -4384,7 +4443,11 @@ class StorageService {
         if (!name.startsWith('fulook_cap_') &&
             !name.startsWith('fulook_stamped_') &&
             !name.startsWith('fulook_compare_') &&
-            !name.startsWith('fulook_vid_')) {
+            !name.startsWith('fulook_vid_') &&
+            !name.startsWith('fulook_wm_overlay_') &&
+            !name.startsWith('fulook_map_overlay_') &&
+            !name.startsWith('fulook_frame_') &&
+            !name.startsWith('fulook_exif_')) {
           continue;
         }
         try {
@@ -4394,6 +4457,19 @@ class StorageService {
             removed++;
           }
         } catch (_) {}
+      }
+      final syncDir = Directory('${tmp.path}/fulook_sync');
+      if (await syncDir.exists()) {
+        await for (final entity in syncDir.list(recursive: false, followLinks: false)) {
+          if (entity is! File) continue;
+          try {
+            final modified = await entity.lastModified();
+            if (modified.isBefore(cutoff)) {
+              await entity.delete();
+              removed++;
+            }
+          } catch (_) {}
+        }
       }
     } catch (_) {}
     return removed;

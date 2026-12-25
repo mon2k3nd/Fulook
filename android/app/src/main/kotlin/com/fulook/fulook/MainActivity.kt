@@ -805,6 +805,12 @@ class MainActivity : FlutterActivity() {
                 return
             }
         }
+        if (requestCode == inAppUpdateReqCode) {
+            if (resultCode != Activity.RESULT_OK) {
+                emitAppUpdateState(state = "canceled")
+            }
+            return
+        }
         if (requestCode == REQ_DELETE_DCIM_MEDIA) {
             val pending = pendingDeleteDcimResult
             val count = pendingDeleteDcimCount
@@ -842,6 +848,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         super.onStart()
+        SeasonalIconManager.isAppForeground = true
         // Resume any subscribed native hardware streams paused when the Activity entered onStop()
         if (orientationSink != null && orientationEventListener == null) {
             startOrientationListener()
@@ -1227,6 +1234,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        SeasonalIconManager.isAppForeground = false
         // Pause all native hardware listeners while invisible/screen-off to avoid battery drain,
         // preserving EventSinks so onStart() seamlessly re-attaches active Flutter subscriptions.
         pauseOrientationListener()
@@ -2884,6 +2892,14 @@ class MainActivity : FlutterActivity() {
         val targetRatio = call.argument<Double>("targetRatio")
         val colorMatrixList = call.argument<List<Double>>("colorMatrix")
         val quality = (call.argument<Int>("quality") ?: 92).coerceIn(50, 100)
+        val gpsLat = call.argument<Double>("gpsLatitude")
+        val gpsLng = call.argument<Double>("gpsLongitude")
+        val gpsAlt = call.argument<Double>("gpsAltitude")
+        val gpsDir = call.argument<Double>("gpsDirection")
+        val hasExplicitGps = gpsLat != null && gpsLng != null &&
+            gpsLat.isFinite() && gpsLng.isFinite() &&
+            gpsLat in -90.0..90.0 && gpsLng in -180.0..180.0 &&
+            !(gpsLat == 0.0 && gpsLng == 0.0)
 
         if (photoBytes == null || photoBytes.isEmpty()) {
             result.success(null)
@@ -3102,28 +3118,89 @@ class MainActivity : FlutterActivity() {
                 val outStream = java.io.ByteArrayOutputStream()
                 outBitmap.compress(Bitmap.CompressFormat.JPEG, quality, outStream)
                 val rawJpeg = outStream.toByteArray()
-                outBytes = if (srcExif != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                outBytes = if ((srcExif != null || hasExplicitGps) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     var exifTempFile: File? = null
                     try {
                         exifTempFile = File.createTempFile("fulook_exif_", ".jpg", cacheDir)
                         exifTempFile.writeBytes(rawJpeg)
                         val dstExif = android.media.ExifInterface(exifTempFile.absolutePath)
-                        val tags = arrayOf(
-                            android.media.ExifInterface.TAG_MAKE,
-                            android.media.ExifInterface.TAG_MODEL,
-                            "ISOSpeedRatings",
-                            android.media.ExifInterface.TAG_EXPOSURE_TIME,
-                            android.media.ExifInterface.TAG_FOCAL_LENGTH,
-                            android.media.ExifInterface.TAG_F_NUMBER,
-                            android.media.ExifInterface.TAG_DATETIME_ORIGINAL
-                        )
                         var copied = false
-                        for (tag in tags) {
-                            val v = srcExif.getAttribute(tag)
-                            if (!v.isNullOrBlank()) {
-                                dstExif.setAttribute(tag, v)
-                                copied = true
+                        if (srcExif != null) {
+                            val tags = arrayOf(
+                                android.media.ExifInterface.TAG_MAKE,
+                                android.media.ExifInterface.TAG_MODEL,
+                                "ISOSpeedRatings",
+                                android.media.ExifInterface.TAG_EXPOSURE_TIME,
+                                android.media.ExifInterface.TAG_FOCAL_LENGTH,
+                                android.media.ExifInterface.TAG_F_NUMBER,
+                                android.media.ExifInterface.TAG_DATETIME_ORIGINAL,
+                                android.media.ExifInterface.TAG_GPS_LATITUDE,
+                                android.media.ExifInterface.TAG_GPS_LATITUDE_REF,
+                                android.media.ExifInterface.TAG_GPS_LONGITUDE,
+                                android.media.ExifInterface.TAG_GPS_LONGITUDE_REF,
+                                android.media.ExifInterface.TAG_GPS_ALTITUDE,
+                                android.media.ExifInterface.TAG_GPS_ALTITUDE_REF,
+                                android.media.ExifInterface.TAG_GPS_TIMESTAMP,
+                                android.media.ExifInterface.TAG_GPS_DATESTAMP,
+                                android.media.ExifInterface.TAG_GPS_IMG_DIRECTION,
+                                android.media.ExifInterface.TAG_GPS_IMG_DIRECTION_REF
+                            )
+                            for (tag in tags) {
+                                val v = srcExif.getAttribute(tag)
+                                if (!v.isNullOrBlank()) {
+                                    dstExif.setAttribute(tag, v)
+                                    copied = true
+                                }
                             }
+                        }
+                        if (hasExplicitGps) {
+                            fun toExifDms(degAbs: Double): String {
+                                val d = degAbs.toInt()
+                                val mFull = (degAbs - d) * 60.0
+                                val m = mFull.toInt()
+                                val sScaled = Math.round((mFull - m) * 60.0 * 10000.0)
+                                return "$d/1,$m/1,$sScaled/10000"
+                            }
+                            dstExif.setAttribute(
+                                android.media.ExifInterface.TAG_GPS_LATITUDE,
+                                toExifDms(kotlin.math.abs(gpsLat!!))
+                            )
+                            dstExif.setAttribute(
+                                android.media.ExifInterface.TAG_GPS_LATITUDE_REF,
+                                if (gpsLat >= 0.0) "N" else "S"
+                            )
+                            dstExif.setAttribute(
+                                android.media.ExifInterface.TAG_GPS_LONGITUDE,
+                                toExifDms(kotlin.math.abs(gpsLng!!))
+                            )
+                            dstExif.setAttribute(
+                                android.media.ExifInterface.TAG_GPS_LONGITUDE_REF,
+                                if (gpsLng >= 0.0) "E" else "W"
+                            )
+                            if (gpsAlt != null && gpsAlt.isFinite()) {
+                                val altScaled = Math.round(kotlin.math.abs(gpsAlt) * 100.0)
+                                dstExif.setAttribute(
+                                    android.media.ExifInterface.TAG_GPS_ALTITUDE,
+                                    "$altScaled/100"
+                                )
+                                dstExif.setAttribute(
+                                    android.media.ExifInterface.TAG_GPS_ALTITUDE_REF,
+                                    if (gpsAlt < 0.0) "1" else "0"
+                                )
+                            }
+                            if (gpsDir != null && gpsDir.isFinite()) {
+                                val normDir = ((gpsDir % 360.0) + 360.0) % 360.0
+                                val dirScaled = Math.round(normDir * 100.0)
+                                dstExif.setAttribute(
+                                    android.media.ExifInterface.TAG_GPS_IMG_DIRECTION,
+                                    "$dirScaled/100"
+                                )
+                                dstExif.setAttribute(
+                                    android.media.ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+                                    "T"
+                                )
+                            }
+                            copied = true
                         }
                         if (copied) {
                             dstExif.setAttribute(
@@ -4884,7 +4961,7 @@ class MainActivity : FlutterActivity() {
                     "${MediaStore.MediaColumns.DATA} LIKE ?"
                 }
                 val selectionArgs = arrayOf(
-                    if (isQPlus) "${Environment.DIRECTORY_DCIM}/$safeAlbum%" else "%/$safeAlbum/%"
+                    if (isQPlus) "${Environment.DIRECTORY_DCIM}/$safeAlbum/%" else "%/$safeAlbum/%"
                 )
                 val queryUris = arrayOf(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,

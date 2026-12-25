@@ -73,8 +73,18 @@ class AdService {
   DateTime? _lastInterstitialShownAt;
   int _screenExitCount = 0;
 
-  static bool get isSupportedPlatform =>
-      Platform.isAndroid || Platform.isIOS;
+  static bool get isSupportedPlatform {
+    if (Platform.isAndroid) return true;
+    if (Platform.isIOS) {
+      // Never serve Google test ad units in an iOS Release build when
+      // production iOS AdMob IDs haven't been injected via --dart-define.
+      if (kReleaseMode && _prodIosBannerId == _testIosBannerId) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
 
   /// Checks native connectivity via `com.fulook.fulook/network` (`isOnline`).
   /// Safely returns `true` when the platform channel is unavailable (e.g. tests).
@@ -579,6 +589,18 @@ class _FulookAdBannerState extends State<FulookAdBanner> {
             AdService.isSupportedPlatform;
         if (!showAd && !showHouse) return const SizedBox.shrink();
         if (showHouse) {
+          final bg = widget.backgroundColor ??
+              Theme.of(context).scaffoldBackgroundColor;
+          final isDarkBg = bg.computeLuminance() < 0.35;
+          final borderColor = isDarkBg
+              ? const Color(0x26FFFFFF)
+              : const Color(0x14000000);
+          final titleColor = isDarkBg
+              ? const Color(0xFFF1F5F9)
+              : const Color(0xFF1F2937);
+          final actionColor = isDarkBg
+              ? const Color(0xFF38BDF8)
+              : const Color(0xFF0284C7);
           return Container(
             width: double.infinity,
             color: widget.backgroundColor,
@@ -598,9 +620,9 @@ class _FulookAdBannerState extends State<FulookAdBanner> {
                 child: Container(
                   height: 44,
                   padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     border: Border(
-                      top: BorderSide(color: Color(0x14000000), width: 0.6),
+                      top: BorderSide(color: borderColor, width: 0.6),
                     ),
                   ),
                   child: Row(
@@ -608,7 +630,7 @@ class _FulookAdBannerState extends State<FulookAdBanner> {
                       const Icon(
                         Icons.workspace_premium_rounded,
                         size: 18,
-                        color: Color(0xFFD97706),
+                        color: Color(0xFFF59E0B),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -619,20 +641,20 @@ class _FulookAdBannerState extends State<FulookAdBanner> {
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF1F2937),
+                            color: titleColor,
                           ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Text(
                         AppStrings.t('Mở khóa', 'Unlock'),
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w800,
-                          color: Color(0xFF0284C7),
+                          color: actionColor,
                         ),
                       ),
                     ],

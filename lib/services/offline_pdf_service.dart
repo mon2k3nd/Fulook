@@ -448,7 +448,7 @@ class OfflinePdfService {
       try {
         codec = await ui.instantiateImageCodec(
           rawImageBytes,
-          targetWidth: _pageWidth * 2,
+          targetWidth: _pageWidth,
         );
         final frame = await codec.getNextFrame();
         decodedPage = frame.image;

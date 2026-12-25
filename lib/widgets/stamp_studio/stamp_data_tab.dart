@@ -845,7 +845,10 @@ class StampDataTab extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            AppStrings.t('Địa chỉ lấy tự động 100% từ GPS — không cho phép nhập tay để đảm bảo tính xác thực', 'Address is 100% auto-resolved from GPS — manual entry disabled to ensure authenticity'),
+                            AppStrings.t(
+                              'Địa chỉ lấy tự động 100% từ GPS (gói Pro hỗ trợ nhập địa chỉ riêng trong Cài đặt → Tem GPS)',
+                              'Address is 100% auto-resolved from GPS (Pro supports custom address in Settings → GPS Stamp)',
+                            ),
                             style: TextStyle(
                               color: c.ink2,
                               fontSize: 11.5,

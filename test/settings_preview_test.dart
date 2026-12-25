@@ -291,7 +291,7 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('feedback_star_4')));
         await tester.pump();
-        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNull);
+        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNotNull);
 
         await tester.enterText(
           find.byKey(const ValueKey('feedback_note_field')),
@@ -299,6 +299,7 @@ void main() {
         );
         await tester.pump();
         expect(tester.widget<FilledButton>(submitFinder).onPressed, isNotNull);
+        expect(find.byKey(const ValueKey('feedback_email_btn')), findsOneWidget);
       },
     );
   });

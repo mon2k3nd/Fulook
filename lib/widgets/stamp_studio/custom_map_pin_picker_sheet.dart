@@ -425,7 +425,12 @@ class _CustomMapPinPickerSheetState extends State<_CustomMapPinPickerSheet> {
     final c = context.fulook;
     final media = MediaQuery.of(context);
     final savedPlaces = LocationService.instance.savedPlaces;
-    final sheetHeight = (media.size.height * 0.84).clamp(420.0, 740.0);
+    final availableAboveKeyboard = math.max(
+      260.0,
+      media.size.height - media.viewInsets.bottom - media.padding.top - 24.0,
+    );
+    final preferredHeight = (media.size.height * 0.84).clamp(420.0, 740.0);
+    final sheetHeight = math.min(preferredHeight, availableAboveKeyboard);
 
     return SafeArea(
       top: false,

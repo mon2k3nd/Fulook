@@ -733,41 +733,42 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                                   ),
                                 ),
                                 const SizedBox(width: 6),
-                                GestureDetector(
-                                  key: const ValueKey('video_capture_frame_btn'),
-                                  onTap: () async {
-                                    final ctrl = _controller;
-                                    if (_isCapturingFrame ||
-                                        ctrl == null ||
-                                        !ctrl.value.isInitialized) {
-                                      return;
-                                    }
-                                    _isCapturingFrame = true;
-                                    try {
-                                      HapticFeedback.mediumImpact();
-                                      final posMs =
-                                          ctrl.value.position.inMilliseconds;
-                                      final bytes = await StorageService
-                                          .instance
-                                          .extractVideoFrame(
-                                        widget.videoFile.path,
-                                        posMs,
-                                      );
-                                      if (!mounted) return;
-                                      if (bytes == null || bytes.isEmpty) {
-                                        ScaffoldMessenger.of(this.context)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              AppStrings.t(
-                                                'Không thể trích xuất khung hình video',
-                                                'Failed to extract video frame',
-                                              ),
-                                            ),
-                                          ),
-                                        );
+                                Tooltip(
+                                  message: AppStrings.t(
+                                    'Chụp khung hình hiện tại',
+                                    'Capture current frame',
+                                  ),
+                                  child: GestureDetector(
+                                    key: const ValueKey('video_capture_frame_btn'),
+                                    onTap: () async {
+                                      final ctrl = _controller;
+                                      if (_isCapturingFrame ||
+                                          ctrl == null ||
+                                          !ctrl.value.isInitialized) {
                                         return;
                                       }
+                                      setState(() => _isCapturingFrame = true);
+                                      try {
+                                        HapticFeedback.mediumImpact();
+                                        final posMs =
+                                            ctrl.value.position.inMilliseconds;
+                                        final bytes = await StorageService
+                                            .instance
+                                            .extractVideoFrame(
+                                          widget.videoFile.path,
+                                          posMs,
+                                        );
+                                        if (!mounted) return;
+                                        if (bytes == null || bytes.isEmpty) {
+                                          FulookFeedback.showError(
+                                            this.context,
+                                            AppStrings.t(
+                                              'Không thể trích xuất khung hình video',
+                                              'Failed to extract video frame',
+                                            ),
+                                          );
+                                          return;
+                                        }
                                       final baseMeta = _metadata;
                                       final frameTime =
                                           baseMeta?.timestamp ?? DateTime.now();
@@ -887,45 +888,52 @@ class _FulookInAppVideoPlayerState extends State<FulookInAppVideoPlayer> {
                                         metadata: cleanPhotoMeta,
                                       );
                                       if (mounted) {
-                                        ScaffoldMessenger.of(this.context)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              AppStrings.t(
-                                                'Đã trích xuất ảnh kèm Ghim từ video',
-                                                'Extracted stamped photo from video',
-                                              ),
-                                            ),
+                                        FulookFeedback.showSuccess(
+                                          this.context,
+                                          AppStrings.t(
+                                            'Đã lưu khung hình kèm tem từ video',
+                                            'Saved stamped frame from video',
                                           ),
                                         );
                                       }
                                     } catch (e) {
                                       if (mounted) {
-                                        ScaffoldMessenger.of(this.context)
-                                            .showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              AppStrings.t(
-                                                'Không thể lưu khung hình từ video',
-                                                'Unable to save extracted frame',
-                                              ),
-                                            ),
+                                        FulookFeedback.showError(
+                                          this.context,
+                                          e,
+                                          fallback: AppStrings.t(
+                                            'Không thể lưu khung hình từ video',
+                                            'Unable to save extracted frame',
                                           ),
                                         );
                                       }
                                     } finally {
-                                      _isCapturingFrame = false;
+                                      if (mounted) {
+                                        setState(() => _isCapturingFrame = false);
+                                      } else {
+                                        _isCapturingFrame = false;
+                                      }
                                     }
                                   },
                                   behavior: HitTestBehavior.opaque,
-                                  child: const Padding(
-                                    padding: EdgeInsets.all(4),
-                                    child: Icon(
-                                      Icons.camera_alt_outlined,
-                                      color: Colors.white,
-                                      size: 20,
-                                    ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: _isCapturingFrame
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2.0,
+                                              color: Colors.white,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.camera_alt_outlined,
+                                            color: Colors.white,
+                                            size: 20,
+                                          ),
                                   ),
+                                ),
                                 ),
                                 const SizedBox(width: 6),
                                 GestureDetector(

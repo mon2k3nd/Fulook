@@ -1,7 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/screens/camera_screen.dart';
 import 'package:fulook/services/location_service.dart';
+import 'package:fulook/services/scan_service.dart';
+import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
@@ -324,5 +328,57 @@ void main() {
         await tester.pump(const Duration(seconds: 2));
       },
     );
+  });
+
+  group('Production hardening regressions (45° scan quad, JPEG APP1/COM order, GPS background pause)', () {
+    test('orderCornersClockwise produces a convex quad even on a 45-degree diamond', () {
+      final diamond = const [
+        Offset(0.5, 0.1),
+        Offset(0.9, 0.5),
+        Offset(0.5, 0.9),
+        Offset(0.1, 0.5),
+      ];
+      final quad = ScanService.orderCornersClockwise(diamond);
+      expect(quad.isConvex, isTrue);
+    });
+
+    test('embedFulookMetadataInImageBytes inserts COM after APP1 Exif and round-trips metadata', () {
+      // Minimal valid JPEG: SOI (FF D8) + APP1 (FF E1, len 8, "Exif\0\0") + EOI (FF D9)
+      final syntheticExifJpeg = Uint8List.fromList(<int>[
+        0xFF, 0xD8,
+        0xFF, 0xE1, 0x00, 0x08, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+        0xFF, 0xD9,
+      ]);
+      final meta = MediaMetadata(
+        timestamp: DateTime(2026, 12, 25, 10, 30, 0),
+        latitude: 21.0285,
+        longitude: 105.8542,
+        address: 'Hà Nội',
+      );
+      final embedded = StorageService.embedFulookMetadataInImageBytes(
+        syntheticExifJpeg,
+        meta,
+      );
+      // Bytes 0..1 = SOI (FF D8), Bytes 2..3 = APP1 (FF E1), followed by COM (FF FE)
+      expect(embedded[0], 0xFF);
+      expect(embedded[1], 0xD8);
+      expect(embedded[2], 0xFF);
+      expect(embedded[3], 0xE1);
+      expect(embedded[12], 0xFF);
+      expect(embedded[13], 0xFE);
+
+      final parsed = StorageService.extractFulookMetadataFromImageBytes(embedded);
+      expect(parsed, isNotNull);
+      expect(parsed!.address, 'Hà Nội');
+      expect(parsed.latitude, closeTo(21.0285, 1e-6));
+    });
+
+    test('LocationService pauseForBackground and resumeFromBackground toggle cleanly', () {
+      final loc = LocationService.instance;
+      expect(() => loc.pauseForBackground(), returnsNormally);
+      expect(() => loc.pauseForBackground(), returnsNormally);
+      expect(() => loc.resumeFromBackground(), returnsNormally);
+      expect(() => loc.resumeFromBackground(), returnsNormally);
+    });
   });
 }

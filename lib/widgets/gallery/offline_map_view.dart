@@ -378,7 +378,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                 transformationController: _mapTransformController,
                 minScale: _minScale,
                 maxScale: _maxScale,
-                boundaryMargin: const EdgeInsets.all(160),
+                boundaryMargin: const EdgeInsets.all(640),
                 child: SizedBox(
                   width: mapWidth,
                   height: mapHeight,

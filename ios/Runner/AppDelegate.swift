@@ -39,6 +39,7 @@ import UserNotifications
   private var isNetworkOnline: Bool = true
   private var pendingLogoPickerResult: FlutterResult?
   private var lastTickSoundTime: TimeInterval = 0
+  private var savedScreenBrightness: CGFloat?
   private let geocoder = CLGeocoder()
   private let integrityLocationManager = CLLocationManager()
   private var compassStreamHandler: FulookCompassStreamHandler?
@@ -587,6 +588,29 @@ import UserNotifications
     let calendar = Calendar.current
     let hour = calendar.component(.hour, from: now)
     if hour >= 21 {
+      // If iOS ran the refresh task at/after 21:00, schedule tomorrow's 21:00
+      // reminder so daily reminders never stop when the user hasn't opened the app.
+      if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) {
+        let resolvedLang = defaults.string(forKey: "flutter.fulook_resolved_lang_v1") ?? "vi"
+        let isEnglish = (resolvedLang != "vi")
+        let content = UNMutableNotificationContent()
+        content.title = isEnglish ? "Fulook Daily Check-in" : "Nhắc nhở hằng ngày từ Fulook"
+        content.body = isEnglish
+          ? "Open Fulook to review today’s field captures and plan tomorrow’s survey."
+          : "Mở Fulook để xem lại ảnh khảo sát trong ngày và chuẩn bị cho ngày mai."
+        content.sound = .default
+        content.threadIdentifier = self.dailyReminderIdentifier
+        var comps = calendar.dateComponents([.year, .month, .day], from: tomorrow)
+        comps.hour = 21
+        comps.minute = 0
+        comps.second = 0
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+        let req = UNNotificationRequest(identifier: "2100", content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(req) { addError in
+          finishTask(success: addError == nil)
+        }
+        return
+      }
       finishTask(success: true)
       return
     }
@@ -975,6 +999,32 @@ import UserNotifications
         let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
         let buildStr = (info?["CFBundleVersion"] as? String) ?? "14"
         result("\(versionName)+\(buildStr)")
+      case "setKeepScreenOn":
+        let enabled = ((call.arguments as? [String: Any])?["enabled"] as? Bool) ?? false
+        DispatchQueue.main.async {
+          UIApplication.shared.isIdleTimerDisabled = enabled
+          result(nil)
+        }
+      case "setWindowBrightness":
+        let brightness = ((call.arguments as? [String: Any])?["brightness"] as? NSNumber)?.doubleValue ?? -1.0
+        DispatchQueue.main.async { [weak self] in
+          guard let self = self else {
+            result(nil)
+            return
+          }
+          if brightness < 0.0 {
+            if let prev = self.savedScreenBrightness {
+              UIScreen.main.brightness = prev
+              self.savedScreenBrightness = nil
+            }
+          } else {
+            if self.savedScreenBrightness == nil {
+              self.savedScreenBrightness = UIScreen.main.brightness
+            }
+            UIScreen.main.brightness = CGFloat(min(max(brightness, 0.05), 1.0))
+          }
+          result(nil)
+        }
       case "openExternalUrl":
         let rawUrl = ((call.arguments as? [String: Any])?["url"] as? String)?
           .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1095,6 +1145,9 @@ import UserNotifications
           return
         }
         let loc = CLLocation(latitude: lat, longitude: lng)
+        if self.geocoder.isGeocoding {
+          self.geocoder.cancelGeocode()
+        }
         self.geocoder.reverseGeocodeLocation(loc, preferredLocale: Locale(identifier: "vi_VN")) { placemarks, _ in
           guard let pm = placemarks?.first else {
             DispatchQueue.main.async { result(nil) }
@@ -1152,13 +1205,15 @@ import UserNotifications
           return
         }
         let isMocked = loc.sourceInformation?.isSimulatedBySoftware ?? false
+        let tsMs = Int64(loc.timestamp.timeIntervalSince1970 * 1000.0)
         result([
           "latitude": loc.coordinate.latitude,
           "longitude": loc.coordinate.longitude,
           "accuracy": loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : 0.0,
           "altitude": loc.altitude,
           "isMocked": isMocked,
-          "timestampMs": Int64(loc.timestamp.timeIntervalSince1970 * 1000.0),
+          "timeMs": tsMs,
+          "timestampMs": tsMs,
         ])
 
       default:
@@ -1307,19 +1362,30 @@ import UserNotifications
         ])
 
       case "checkDeviceTimeAndGpsIntegrity":
-        let locEnabled = CLLocationManager.locationServicesEnabled()
-        let latest = self.integrityLocationManager.location
-        let isMock = latest?.sourceInformation?.isSimulatedBySoftware ?? false
-        let driftSec: Int? = latest.map { Int(abs(Date().timeIntervalSince($0.timestamp))) }
-        let fixMs: Int64 = latest.map { Int64($0.timestamp.timeIntervalSince1970 * 1000.0) } ?? 0
-        result([
-          "isAutoTimeEnabled": true,
-          "isAutoTimeZoneEnabled": true,
-          "isLocationEnabled": locEnabled,
-          "isMockLocationDetected": isMock,
-          "gpsTimeDriftSeconds": driftSec as Any,
-          "gpsFixTimeMs": fixMs,
-        ])
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+          let locEnabled = CLLocationManager.locationServicesEnabled()
+          let latest = self?.integrityLocationManager.location
+          let isMock = latest?.sourceInformation?.isSimulatedBySoftware ?? false
+          let fixMs: Int64 = latest.map { Int64($0.timestamp.timeIntervalSince1970 * 1000.0) } ?? 0
+          // Avoid reporting the age of a stale cached fix as clock drift;
+          // only report signed drift when fix timestamp is ahead of wall clock
+          // (clock rolled backward) or within a fresh active fix window.
+          let signedAgeSec: Int? = latest.map { Int(Date().timeIntervalSince($0.timestamp)) }
+          let driftSec: Int? = signedAgeSec.flatMap { age in
+            if age < -60 || (age >= 0 && age <= 30) { return age }
+            return nil
+          }
+          DispatchQueue.main.async {
+            result([
+              "isAutoTimeEnabled": true,
+              "isAutoTimeZoneEnabled": true,
+              "isLocationEnabled": locEnabled,
+              "isMockLocationDetected": isMock,
+              "gpsTimeDriftSeconds": driftSec as Any,
+              "gpsFixTimeMs": fixMs,
+            ])
+          }
+        }
 
       case "openDateSettings", "openLocationSettings", "openDeveloperSettings":
         DispatchQueue.main.async {
@@ -1477,17 +1543,19 @@ private final class FulookLevelStreamHandler: NSObject, FlutterStreamHandler {
       if (now - self.lastEmitTime) < 0.05 { return }
       self.lastEmitTime = now
 
-      let gx = gravity.x
-      let gy = gravity.y
-      let gz = gravity.z
-      let xyNorm = sqrt(gx * gx + gy * gy)
-      let rollRad = atan2(gx, -gy)
+      // Negate iOS CMDeviceMotion.gravity (-g) to match Android Sensor.TYPE_GRAVITY (+g)
+      // across all 3 axes so roll tilt direction and floor/ceiling pitch sign match identically.
+      let ax = -gravity.x
+      let ay = -gravity.y
+      let az = -gravity.z
+      let xyNorm = sqrt(ax * ax + ay * ay)
+      let rollRad = atan2(ax, ay)
       var rollDeg = rollRad * 180.0 / .pi
       let nearestCardinal = (rollDeg / 90.0).rounded() * 90.0
       rollDeg -= nearestCardinal
       if rollDeg > 180.0 { rollDeg -= 360.0 }
       if rollDeg < -180.0 { rollDeg += 360.0 }
-      let pitchDeg = min(max(atan2(-gz, xyNorm) * 180.0 / .pi, -90.0), 90.0)
+      let pitchDeg = min(max(atan2(-az, xyNorm) * 180.0 / .pi, -90.0), 90.0)
       if rollDeg.isFinite && pitchDeg.isFinite {
         sink(["roll": rollDeg, "pitch": pitchDeg])
       }

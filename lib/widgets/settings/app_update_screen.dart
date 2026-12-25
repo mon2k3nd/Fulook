@@ -790,12 +790,12 @@ class _AppVersionUpdateScreenState extends State<AppVersionUpdateScreen> {
       (
         icon: Icons.shutter_speed_rounded,
         title: AppStrings.t(
-          'Chụp nhanh sắc nét & chống rung OIS',
-          'Instant sharp capture with OIS & ZSL',
+          'Chụp tức thì & chống rung sắc nét',
+          'Instant sharp, blur-free capture',
         ),
         subtitle: AppStrings.t(
-          'Bật chống rung quang học, lấy nét liên tục và Zero-Shutter-Lag giúp hạn chế nhòe tay run và giữ đúng khung hình.',
-          'Optical stabilization, continuous AF, and Zero-Shutter-Lag cut hand-shake blur and framing shift.',
+          'Lấy nét liên tục và phản hồi màn trập tức thì giúp giảm nhòe do rung tay và giữ đúng khung hình khi bấm chụp.',
+          'Continuous autofocus and instant shutter response reduce hand-shake blur and preserve exact framing.',
         ),
       ),
       (

@@ -276,7 +276,14 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      LocationService.instance.pauseForBackground();
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
+      LocationService.instance.resumeFromBackground();
       unawaited(
         DailyReminderService.instance.refreshAndReschedule().catchError((
           Object e,

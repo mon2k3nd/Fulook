@@ -230,33 +230,46 @@ class _FulookCoachMarksOverlayState extends State<FulookCoachMarksOverlay>
 
     final c = context.fulook;
     final mq = MediaQuery.of(context);
-    final size = mq.size;
     final pad = mq.padding;
     final step = _activeSteps[_index];
     final isLast = _index == _activeSteps.length - 1;
 
-    final spotlight = _targetRect!.inflate(6.0);
-    final safeTop = pad.top + 10.0;
-    final safeBottom = size.height - pad.bottom - 10.0;
-    final spaceAbove = spotlight.top - safeTop;
-    final spaceBelow = safeBottom - spotlight.bottom;
-    final placeBelow = spaceBelow >= 156.0 || spaceBelow >= spaceAbove;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = Size(
+          constraints.hasBoundedWidth && constraints.maxWidth > 0
+              ? constraints.maxWidth
+              : mq.size.width,
+          constraints.hasBoundedHeight && constraints.maxHeight > 0
+              ? constraints.maxHeight
+              : mq.size.height,
+        );
 
-    final cardMaxW = math.min(340.0, size.width - 24.0);
-    final targetCenterX = spotlight.center.dx;
-    final double cardLeft = (targetCenterX - cardMaxW / 2)
-        .clamp(12.0, math.max(12.0, size.width - cardMaxW - 12.0))
-        .toDouble();
+        final spotlight = _targetRect!.inflate(6.0);
+        final safeTop = pad.top + 10.0;
+        final safeBottom = size.height - pad.bottom - 10.0;
+        final spaceAbove = spotlight.top - safeTop;
+        final spaceBelow = safeBottom - spotlight.bottom;
+        final placeBelow = spaceBelow >= 156.0 || spaceBelow >= spaceAbove;
 
-    final double? cardTop = placeBelow
-        ? (spotlight.bottom + 12.0).clamp(safeTop, math.max(safeTop, safeBottom - 120.0))
-        : null;
-    final double? cardBottom = placeBelow
-        ? null
-        : (size.height - spotlight.top + 12.0)
-            .clamp(pad.bottom + 10.0, math.max(pad.bottom + 10.0, size.height - safeTop - 120.0));
+        final cardMaxW = math.min(340.0, math.max(180.0, size.width - 24.0));
+        final targetCenterX = spotlight.center.dx;
+        final double cardLeft = (targetCenterX - cardMaxW / 2)
+            .clamp(12.0, math.max(12.0, size.width - cardMaxW - 12.0))
+            .toDouble();
 
-    return MediaQuery.withNoTextScaling(
+        final double? cardTop = placeBelow
+            ? (spotlight.bottom + 12.0)
+                .clamp(safeTop, math.max(safeTop, safeBottom - 156.0))
+            : null;
+        final double? cardBottom = placeBelow
+            ? null
+            : (size.height - spotlight.top + 12.0).clamp(
+                pad.bottom + 10.0,
+                math.max(pad.bottom + 10.0, size.height - safeTop - 156.0),
+              );
+
+        return MediaQuery.withNoTextScaling(
       child: Material(
         key: const ValueKey('fulook_coach_marks_overlay'),
         color: Colors.transparent,
@@ -282,120 +295,171 @@ class _FulookCoachMarksOverlayState extends State<FulookCoachMarksOverlay>
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
                     maxHeight: math.max(
-                      120.0,
+                      148.0,
                       (placeBelow ? spaceBelow : spaceAbove) - 14.0,
                     ),
                   ),
-                  child: SingleChildScrollView(
-                    child: Container(
-                      key: const ValueKey('coach_mark_card'),
-                      padding: const EdgeInsets.fromLTRB(16, 12, 14, 14),
-                      decoration: BoxDecoration(
-                        color: c.bgElevated,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: c.hairline, width: 1.0),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.28),
-                            blurRadius: 18,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: c.bgControl,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: c.hairline),
-                                ),
-                                child: Text(
-                                  '${_index + 1}/${_activeSteps.length}',
-                                  style: TextStyle(
-                                    color: c.ink2,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
+                  child: Container(
+                    key: const ValueKey('coach_mark_card'),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 14, 14),
+                    decoration: BoxDecoration(
+                      color: c.bgElevated,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: c.hairline, width: 1.0),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.28),
+                          blurRadius: 18,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
                               ),
-                              const Spacer(),
-                              TextButton(
-                                key: const ValueKey('coach_skip_btn'),
-                                onPressed: () {
-                                  HapticFeedback.selectionClick();
-                                  _finish();
-                                },
-                                style: TextButton.styleFrom(
-                                  foregroundColor: c.ink2,
-                                  minimumSize: const Size(44, 32),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                child: Text(
-                                  AppStrings.t('Bỏ qua', 'Skip'),
-                                  style: const TextStyle(fontSize: 13),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            step.title,
-                            style: TextStyle(
-                              color: c.ink,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              height: 1.25,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            step.description,
-                            style: TextStyle(
-                              color: c.ink2,
-                              fontSize: 13,
-                              height: 1.38,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 38,
-                            child: FilledButton(
-                              key: const ValueKey('coach_next_btn'),
-                              onPressed: _next,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: c.skyDeep,
-                                foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
+                              decoration: BoxDecoration(
+                                color: c.bgControl,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: c.hairline),
                               ),
                               child: Text(
-                                isLast
-                                    ? AppStrings.t('Xong', 'Done')
-                                    : AppStrings.t('Tiếp', 'Next'),
-                                style: const TextStyle(
-                                  fontSize: 14,
+                                '${_index + 1}/${_activeSteps.length}',
+                                style: TextStyle(
+                                  color: c.ink2,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
+                            const Spacer(),
+                            TextButton(
+                              key: const ValueKey('coach_skip_btn'),
+                              onPressed: () {
+                                HapticFeedback.selectionClick();
+                                _finish();
+                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: c.ink2,
+                                minimumSize: const Size(44, 32),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: Text(
+                                AppStrings.t('Bỏ qua', 'Skip'),
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Flexible(
+                          child: SingleChildScrollView(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  step.title,
+                                  style: TextStyle(
+                                    color: c.ink,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.25,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  step.description,
+                                  style: TextStyle(
+                                    color: c.ink2,
+                                    fontSize: 13,
+                                    height: 1.38,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            if (_index > 0) ...[
+                              SizedBox(
+                                height: 38,
+                                child: OutlinedButton(
+                                  key: const ValueKey('coach_prev_btn'),
+                                  onPressed: () {
+                                    if (_finished || _index <= 0) return;
+                                    HapticFeedback.selectionClick();
+                                    final prevIdx = _index - 1;
+                                    final rect =
+                                        _measureKey(_activeSteps[prevIdx].targetKey);
+                                    setState(() {
+                                      _index = prevIdx;
+                                      if (rect != null) _targetRect = rect;
+                                    });
+                                    unawaited(_focusStep(prevIdx));
+                                  },
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: c.ink2,
+                                    side: BorderSide(color: c.hairline),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    AppStrings.t('Trước', 'Back'),
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            Expanded(
+                              child: SizedBox(
+                                height: 38,
+                                child: FilledButton(
+                                  key: const ValueKey('coach_next_btn'),
+                                  onPressed: _next,
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: c.skyDeep,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    isLast
+                                        ? AppStrings.t('Xong', 'Done')
+                                        : AppStrings.t('Tiếp', 'Next'),
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -403,6 +467,8 @@ class _FulookCoachMarksOverlayState extends State<FulookCoachMarksOverlay>
             ],
           ),
         ),
+        );
+      },
     );
   }
 }

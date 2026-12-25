@@ -897,6 +897,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Future<void> _openSubSettingsScreen({
     required String title,
+    String Function()? titleBuilder,
     required Widget Function(
       BuildContext ctx,
       FulookColors c,
@@ -910,6 +911,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       FulookTransitions.slideFadeRoute<void>(
         page: _SettingsSubPageScaffold(
           title: title,
+          titleBuilder: titleBuilder,
           controller: _controller,
           syncListenable: _subScreenSyncNotifier,
           trailingBuilder: trailingBuilder,
@@ -924,6 +926,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     unawaited(
       _openSubSettingsScreen(
         title: AppStrings.t('Giao diện & Ngôn ngữ', 'Appearance & Language'),
+        titleBuilder: () =>
+            AppStrings.t('Giao diện & Ngôn ngữ', 'Appearance & Language'),
         trailingBuilder: (_, c, s) => s.themeMode != FulookThemeMode.soft
             ? _buildSectionResetButton(
                 c,
@@ -2370,19 +2374,24 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Widget _buildLanguageSelector(FulookColors c, SettingsModel settings) {
+    // Expose only fully localized languages (100% coverage) so users never see
+    // half-translated screens; legacy saved codes remain supported via enum.
+    const supportedLanguages = <AppLanguage>[
+      AppLanguage.vi,
+      AppLanguage.en,
+    ];
     final items = <({AppLanguage lang, String label, String badge})>[
       (
         lang: AppLanguage.system,
         label: AppStrings.current.languageSystem,
         badge: 'AUTO',
       ),
-      for (final lang in AppLanguage.values)
-        if (lang != AppLanguage.system)
-          (
-            lang: lang,
-            label: AppStrings.nativeNameFor(lang),
-            badge: AppStrings.shortCodeLabel(lang),
-          ),
+      for (final lang in supportedLanguages)
+        (
+          lang: lang,
+          label: AppStrings.nativeNameFor(lang),
+          badge: AppStrings.shortCodeLabel(lang),
+        ),
     ];
 
     return Container(
@@ -2631,10 +2640,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                   'Chỉ hỗ trợ phím cứng trên thiết bị Android',
                   'Hardware volume shutter is only supported on Android',
                 ),
-          value: settings.volumeKeyShutter,
+          value: volumeSupported && settings.volumeKeyShutter,
           onChanged: (v) {
-            _controller.updateSettings(volumeKeyShutter: v);
-            if (v && !volumeSupported) {
+            if (!volumeSupported) {
               _showSnack(
                 AppStrings.t(
                   'Chụp bằng phím Âm lượng chỉ khả dụng trên Android',
@@ -2642,7 +2650,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
                 duration: const Duration(seconds: 3),
               );
+              return;
             }
+            _controller.updateSettings(volumeKeyShutter: v);
           },
         ),
       ),
@@ -3865,8 +3875,8 @@ class _FeedbackSheetContentState extends State<_FeedbackSheetContent> {
               style: TextStyle(color: c.ink, fontSize: 13.5),
               decoration: InputDecoration(
                 hintText: AppStrings.t(
-                  'Nhập nhận xét của bạn (bắt buộc)...',
-                  'Write your review (required)...',
+                  'Chia sẻ cảm nhận hoặc góp ý của bạn (không bắt buộc)...',
+                  'Share your thoughts or feedback (optional)...',
                 ),
                 hintStyle: TextStyle(color: c.ink2, fontSize: 13),
                 filled: true,
@@ -3884,12 +3894,7 @@ class _FeedbackSheetContentState extends State<_FeedbackSheetContent> {
             const SizedBox(height: 14),
             FilledButton(
               key: const ValueKey('feedback_submit_btn'),
-              onPressed: _selectedStars == 0 ||
-                      _noteController.text.trim().isEmpty
-                  ? null
-                  : (_selectedStars >= 4
-                      ? _openGooglePlayReview
-                      : _sendEmailFeedback),
+              onPressed: _selectedStars == 0 ? null : _openGooglePlayReview,
               style: FilledButton.styleFrom(
                 backgroundColor: c.skyDeep,
                 foregroundColor: c.onAccent,
@@ -3901,10 +3906,29 @@ class _FeedbackSheetContentState extends State<_FeedbackSheetContent> {
                 ),
               ),
               child: Text(
-                AppStrings.t('Đánh giá', 'Rate'),
+                Platform.isIOS
+                    ? AppStrings.t('Đánh giá trên App Store', 'Rate on App Store')
+                    : AppStrings.t('Đánh giá trên Google Play', 'Rate on Google Play'),
                 style: const TextStyle(
                   fontSize: 14.5,
                   fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              key: const ValueKey('feedback_email_btn'),
+              onPressed: _sendEmailFeedback,
+              icon: Icon(Icons.mail_outline_rounded, size: 17, color: c.ink2),
+              label: Text(
+                AppStrings.t(
+                  'Gửi góp ý trực tiếp cho nhà phát triển',
+                  'Send feedback directly to developer',
+                ),
+                style: TextStyle(
+                  color: c.ink2,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
@@ -4560,16 +4584,18 @@ class _MediaQualityScreenState extends State<_MediaQualityScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
-              _sectionTitle(
-                c,
-                AppStrings.t(
-                  'KHUNG HÌNH & CHỐNG RUNG',
-                  'FRAME RATE & STABILIZATION',
+              if (Platform.isAndroid) ...[
+                const SizedBox(height: 18),
+                _sectionTitle(
+                  c,
+                  AppStrings.t(
+                    'KHUNG HÌNH & CHỐNG RUNG',
+                    'FRAME RATE & STABILIZATION',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              _buildFpsAndEisCard(c, s),
+                const SizedBox(height: 8),
+                _buildFpsAndEisCard(c, s),
+              ],
             ],
           ),
         );
@@ -4927,6 +4953,7 @@ class _MediaQualityScreenState extends State<_MediaQualityScreen> {
 
 class _SettingsSubPageScaffold extends StatelessWidget {
   final String title;
+  final String Function()? titleBuilder;
   final SettingsController controller;
   final Listenable? syncListenable;
   final Widget? Function(
@@ -4942,6 +4969,7 @@ class _SettingsSubPageScaffold extends StatelessWidget {
 
   const _SettingsSubPageScaffold({
     required this.title,
+    this.titleBuilder,
     required this.controller,
     this.syncListenable,
     this.trailingBuilder,
@@ -5000,7 +5028,7 @@ class _SettingsSubPageScaffold extends StatelessWidget {
                         ),
                         Expanded(
                           child: Text(
-                            title,
+                            titleBuilder?.call() ?? title,
                             textAlign: TextAlign.center,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -5123,8 +5151,8 @@ class _UserGuideScreen extends StatelessWidget {
         ),
         steps: [
           AppStrings.t(
-            'Vào Cài đặt → Tem GPS & Vị trí → Stamp Studio để chọn mẫu tem, ẩn/hiện cao độ, la bàn, thời tiết hoặc thêm ghi chú công việc.',
-            'Open Settings → GPS Stamp & Location → Stamp Studio to pick templates, toggle altitude, compass, weather, or add custom notes.',
+            'Chạm trực tiếp vào tem trên màn hình chụp, hoặc vào Cài đặt → Tem GPS → Studio Tem để chọn mẫu tem, ẩn/hiện cao độ, la bàn, thời tiết hoặc thêm ghi chú công việc.',
+            'Tap the live stamp on the camera screen, or open Settings → GPS Stamp → Stamp Studio to pick templates, toggle altitude, compass, weather, or add notes.',
           ),
           AppStrings.t(
             'Bật "Lưu thêm ảnh gốc" (Pro) nếu bạn muốn giữ song song 1 bản sạch không tem.',

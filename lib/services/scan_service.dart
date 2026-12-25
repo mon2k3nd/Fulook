@@ -533,63 +533,41 @@ class ScanService {
     return h;
   }
 
-  /// Order 4 unordered vertices into `[topLeft, topRight, bottomRight, bottomLeft]`.
+  /// Order 4 unordered vertices into `[topLeft, topRight, bottomRight, bottomLeft]`
+  /// using centroid-angle cyclic ordering (guaranteed non-self-intersecting even
+  /// near 45° tilt) rotated so index 0 is the top-leftmost vertex.
   static ScanQuad orderCornersClockwise(
     List<Offset> points, {
     bool autoDetected = true,
   }) {
     if (points.length != 4) return ScanQuad.defaultInset;
     final pts = List<Offset>.of(points);
+    final cx = pts.fold<double>(0.0, (s, p) => s + p.dx) / 4.0;
+    final cy = pts.fold<double>(0.0, (s, p) => s + p.dy) / 4.0;
 
-    Offset tl = pts[0];
-    Offset br = pts[0];
+    // Sort clockwise in screen coordinates (+y downward): ascending atan2(dy, dx).
+    pts.sort(
+      (a, b) => math
+          .atan2(a.dy - cy, a.dx - cx)
+          .compareTo(math.atan2(b.dy - cy, b.dx - cx)),
+    );
+
+    // Rotate cyclic order so the vertex with minimal (x + y) is topLeft.
+    int tlIdx = 0;
     double minSum = pts[0].dx + pts[0].dy;
-    double maxSum = minSum;
-    for (final p in pts.skip(1)) {
-      final s = p.dx + p.dy;
-      if (s < minSum) {
-        minSum = s;
-        tl = p;
-      }
-      if (s > maxSum) {
-        maxSum = s;
-        br = p;
+    for (int i = 1; i < 4; i++) {
+      final sum = pts[i].dx + pts[i].dy;
+      if (sum < minSum) {
+        minSum = sum;
+        tlIdx = i;
       }
     }
-
-    final remaining = List<Offset>.of(pts)
-      ..remove(tl)
-      ..remove(br);
-    if (remaining.length != 2) {
-      // Fallback via centroid angle sort when points overlap
-      final cx = pts.fold<double>(0.0, (s, p) => s + p.dx) / 4.0;
-      final cy = pts.fold<double>(0.0, (s, p) => s + p.dy) / 4.0;
-      pts.sort(
-        (a, b) => math
-            .atan2(a.dy - cy, a.dx - cx)
-            .compareTo(math.atan2(b.dy - cy, b.dx - cx)),
-      );
-      return ScanQuad(
-        topLeft: pts[0],
-        topRight: pts[1],
-        bottomRight: pts[2],
-        bottomLeft: pts[3],
-        autoDetected: autoDetected,
-      ).clamped();
-    }
-
-    final pA = remaining[0];
-    final pB = remaining[1];
-    final diffA = pA.dx - pA.dy;
-    final diffB = pB.dx - pB.dy;
-    final tr = diffA >= diffB ? pA : pB;
-    final bl = diffA >= diffB ? pB : pA;
 
     return ScanQuad(
-      topLeft: tl,
-      topRight: tr,
-      bottomRight: br,
-      bottomLeft: bl,
+      topLeft: pts[tlIdx],
+      topRight: pts[(tlIdx + 1) % 4],
+      bottomRight: pts[(tlIdx + 2) % 4],
+      bottomLeft: pts[(tlIdx + 3) % 4],
       autoDetected: autoDetected,
     ).clamped();
   }

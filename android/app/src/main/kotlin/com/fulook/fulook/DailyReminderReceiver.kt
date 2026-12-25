@@ -48,14 +48,28 @@ class DailyReminderReceiver : BroadcastReceiver() {
         private const val KEY_FORECAST_PLACE = "flutter.fulook_tomorrow_forecast_place_v1"
 
         private const val FLUTTER_DOUBLE_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBEb3VibGUu"
-        private const val WEATHER_TIMEOUT_MS = 4000
+        private const val WEATHER_TIMEOUT_MS = 3500
+        private const val BROADCAST_BUDGET_MS = 7500L
 
-        private val networkExecutor = Executors.newSingleThreadExecutor()
+        private val networkExecutor = Executors.newFixedThreadPool(2)
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
         val pendingResult = goAsync()
         val appContext = context.applicationContext
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finishOnce() {
+            if (finished.compareAndSet(false, true)) {
+                try {
+                    pendingResult.finish()
+                } catch (_: Throwable) {}
+            }
+        }
+        // Hard watchdog so captive-portal DNS stalls can never trigger a 10s BroadcastReceiver ANR.
+        val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
+        val watchdogTask = Runnable { finishOnce() }
+        watchdog.postDelayed(watchdogTask, BROADCAST_BUDGET_MS)
+
         networkExecutor.execute {
             try {
                 SeasonalIconManager.syncScheduledIconInBackground(appContext)
@@ -63,7 +77,8 @@ class DailyReminderReceiver : BroadcastReceiver() {
             } catch (_: Throwable) {
                 // Never crash BroadcastReceiver
             } finally {
-                pendingResult.finish()
+                watchdog.removeCallbacks(watchdogTask)
+                finishOnce()
             }
         }
     }
@@ -71,11 +86,10 @@ class DailyReminderReceiver : BroadcastReceiver() {
     private fun handleAlarm(context: Context) {
         val now = Calendar.getInstance()
         val hour = now.get(Calendar.HOUR_OF_DAY)
-        val minute = now.get(Calendar.MINUTE)
 
-        // Allow 21:00..21:20 local time so inexact Doze-batched alarms on Android 12+
-        // (when exact alarm permission is not yet granted) still deliver instead of dropping.
-        if (hour != 21 || minute !in 0..20) {
+        // Allow 21:00..21:59 local time so inexact Doze-batched alarms on Android 12–15
+        // still deliver instead of silently dropping after 21:20.
+        if (hour != 21) {
             DailyReminderScheduler.schedule(context, forceNextDay = hour >= 21)
             return
         }
