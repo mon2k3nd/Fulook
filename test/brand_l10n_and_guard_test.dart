@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
+import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/pro_service.dart';
 import 'package:fulook/services/screen_guard_service.dart';
 import 'package:material_ui/material_ui.dart';
@@ -134,6 +135,12 @@ void main() {
       expect(appDelegate, contains('FulookOrientationStreamHandler'));
       expect(appDelegate, contains('updatePhysicalQuarterTurns'));
 
+      // iOS native reverse geocoder extracts house numbers from subThoroughfare, postalAddress.street & name
+      expect(appDelegate, contains('import Contacts'));
+      expect(appDelegate, contains('buildBestPlacemarkPayload'));
+      expect(appDelegate, contains('postalAddress?.street'));
+      expect(appDelegate, contains('extractLeadingHouseNumber'));
+
       // CameraScreen subscribes orientation on both Android & iOS, rotates spirit level, and unlocks ScanReviewScreen
       final cameraScreen = File('lib/screens/camera_screen.dart').readAsStringSync();
       expect(
@@ -148,6 +155,40 @@ void main() {
       expect(defaultCamera.contains('CACurrentMediaTime()'), isFalse);
       expect(defaultCamera, contains('photoOut.isResponsiveCaptureEnabled && photoOut.isFastCapturePrioritizationSupported'));
       expect(defaultCamera, contains('minExp.isNumeric && maxExp.isNumeric'));
+    });
+
+    test('LocationService merges missing Vietnamese house number cleanly from OSM/Photon onto native address', () {
+      final merged = LocationService.mergeHouseNumberIntoNativeAddress(
+        nativeFormatted: 'Phố Vĩnh Phúc, Phường Ngọc Hà, Hà Nội',
+        nativeRoad: 'Phố Vĩnh Phúc',
+        osmHouseNumber: '42A',
+        osmRoad: 'Đường Vĩnh Phúc',
+        osmDistanceMeters: 14.0,
+      );
+      expect(merged, isNotNull);
+      expect(merged!.formatted, '42A Phố Vĩnh Phúc, Phường Ngọc Hà, Hà Nội');
+      expect(merged.houseNumber, '42A');
+
+      // Already has house number -> do not duplicate
+      final alreadyNumbered = LocationService.mergeHouseNumberIntoNativeAddress(
+        nativeFormatted: '18 Phố Vĩnh Phúc, Phường Ngọc Hà, Hà Nội',
+        nativeHouseNumber: '18',
+        nativeRoad: 'Phố Vĩnh Phúc',
+        osmHouseNumber: '42A',
+        osmRoad: 'Phố Vĩnh Phúc',
+        osmDistanceMeters: 10.0,
+      );
+      expect(alreadyNumbered, isNull);
+
+      // Unrelated distant street (> 25m and different road) -> reject merge
+      final unrelatedFar = LocationService.mergeHouseNumberIntoNativeAddress(
+        nativeFormatted: 'Phố Vĩnh Phúc, Phường Ngọc Hà, Hà Nội',
+        nativeRoad: 'Phố Vĩnh Phúc',
+        osmHouseNumber: '99',
+        osmRoad: 'Đường Hoàng Hoa Thám',
+        osmDistanceMeters: 42.0,
+      );
+      expect(unrelatedFar, isNull);
     });
   });
 

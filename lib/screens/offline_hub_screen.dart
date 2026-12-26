@@ -334,6 +334,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
     if (_isRefreshingLocation) return;
     HapticFeedback.selectionClick();
     final prevTimestamp = _position?.timestamp;
+    final prevAddress = _locationService.currentAddress;
     setState(() => _isRefreshingLocation = true);
     Object? refreshError;
     try {
@@ -393,18 +394,27 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
       );
       return;
     }
+    final newAddress = _locationService.currentAddress?.trim();
+    final addressChanged =
+        newAddress != null && newAddress.isNotEmpty && newAddress != prevAddress;
     final isFresh =
-        prevTimestamp == null || pos!.timestamp.isAfter(prevTimestamp);
+        prevTimestamp == null ||
+        pos!.timestamp.isAfter(prevTimestamp) ||
+        addressChanged;
     final accPart = (pos!.accuracy.isFinite && pos.accuracy > 0)
         ? ' ±${pos.accuracy.round()}m'
         : '';
-    final satPart = gnss.usedCount > 0
-        ? AppStrings.t(' • ${gnss.usedCount}/${gnss.totalCount} vệ tinh dùng định vị', ' • ${gnss.usedCount}/${gnss.totalCount} satellites in fix')
-        : AppStrings.t(' • chưa có vệ tinh tham gia định vị', ' • no satellites in fix yet');
+    final detailPart = Platform.isIOS
+        ? (newAddress != null && newAddress.isNotEmpty
+            ? ' • $newAddress'
+            : '')
+        : (gnss.usedCount > 0
+            ? AppStrings.t(' • ${gnss.usedCount}/${gnss.totalCount} vệ tinh dùng định vị', ' • ${gnss.usedCount}/${gnss.totalCount} satellites in fix')
+            : AppStrings.t(' • chưa có vệ tinh tham gia định vị', ' • no satellites in fix yet'));
     _showHubSnack(
       isFresh
-          ? AppStrings.t('Đã cập nhật vị trí$accPart$satPart', 'Location updated$accPart$satPart')
-          : AppStrings.t('Chưa có bản định vị mới — vẫn dùng vị trí trước đó$accPart$satPart', 'No newer fix — keeping previous location$accPart$satPart'),
+          ? AppStrings.t('Đã cập nhật vị trí$accPart$detailPart', 'Location updated$accPart$detailPart')
+          : AppStrings.t('Chưa có bản định vị mới — vẫn dùng vị trí trước đó$accPart$detailPart', 'No newer fix — keeping previous location$accPart$detailPart'),
     );
   }
 

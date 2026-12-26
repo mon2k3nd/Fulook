@@ -2570,16 +2570,19 @@ class LocationService {
     _lastOnlineGeocodeLat = null;
     _lastOnlineGeocodeLng = null;
     _lastOnlineGeocodeAccuracy = null;
+    _lastOnlineGeocodeHadHouseNumber = false;
+    _lastOnlineGeocodeAt = null;
     _lastAddressSource = null;
     _nativeGeocodeConsecutiveFailures = 0;
     _cachedOnlineStatus = null;
     _cachedOnlineCheckedAt = null;
     _onlineCheckInFlight = null;
     _lastNominatimFailureTime = null;
-    _lastOnlineGeocodeLat = null;
-    _lastOnlineGeocodeLng = null;
-    _lastOnlineGeocodeAccuracy = null;
     _isOnlineGeocoding = false;
+    _queuedGeocodeLat = null;
+    _queuedGeocodeLng = null;
+    _queuedGeocodeAccuracy = null;
+    _queuedGeocodeForce = false;
   }
 
   @visibleForTesting
@@ -4088,13 +4091,123 @@ class LocationService {
   double? _lastOnlineGeocodeLat;
   double? _lastOnlineGeocodeLng;
   double? _lastOnlineGeocodeAccuracy;
+  bool _lastOnlineGeocodeHadHouseNumber = false;
+  DateTime? _lastOnlineGeocodeAt;
   String? _lastAddressSource;
   int _nativeGeocodeConsecutiveFailures = 0;
   bool _isOnlineGeocoding = false;
   double? _queuedGeocodeLat;
   double? _queuedGeocodeLng;
   double? _queuedGeocodeAccuracy;
+  bool _queuedGeocodeForce = false;
   DateTime? _lastNominatimFailureTime;
+
+  static String _normalizeRoadForCompare(String raw) {
+    var s = raw.toLowerCase().trim();
+    const replacements = <String, String>{
+      'à': 'a', 'á': 'a', 'ạ': 'a', 'ả': 'a', 'ã': 'a',
+      'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ậ': 'a', 'ẩ': 'a', 'ẫ': 'a',
+      'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ặ': 'a', 'ẳ': 'a', 'ẵ': 'a',
+      'è': 'e', 'é': 'e', 'ẹ': 'e', 'ẻ': 'e', 'ẽ': 'e',
+      'ê': 'e', 'ề': 'e', 'ế': 'e', 'ệ': 'e', 'ể': 'e', 'ễ': 'e',
+      'ì': 'i', 'í': 'i', 'ị': 'i', 'ỉ': 'i', 'ĩ': 'i',
+      'ò': 'o', 'ó': 'o', 'ọ': 'o', 'ỏ': 'o', 'õ': 'o',
+      'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ộ': 'o', 'ổ': 'o', 'ỗ': 'o',
+      'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ợ': 'o', 'ở': 'o', 'ỡ': 'o',
+      'ù': 'u', 'ú': 'u', 'ụ': 'u', 'ủ': 'u', 'ũ': 'u',
+      'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ự': 'u', 'ử': 'u', 'ữ': 'u',
+      'ỳ': 'y', 'ý': 'y', 'ỵ': 'y', 'ỷ': 'y', 'ỹ': 'y',
+      'đ': 'd',
+    };
+    final buf = StringBuffer();
+    for (int i = 0; i < s.length; i++) {
+      final ch = s[i];
+      buf.write(replacements[ch] ?? ch);
+    }
+    s = buf.toString();
+    s = s.replaceAll(
+      RegExp(r'\b(pho|duong|dai lo|ngo|hem|ngach|street|st|road|rd|avenue|ave|lane|ln)\b'),
+      ' ',
+    );
+    s = s.replaceAll(RegExp(r'[^a-z0-9\s]'), ' ');
+    return s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static bool _roadsAreCompatible(String? a, String? b) {
+    if (a == null || b == null) return false;
+    final na = _normalizeRoadForCompare(a);
+    final nb = _normalizeRoadForCompare(b);
+    if (na.isEmpty || nb.isEmpty) return false;
+    if (na == nb) return true;
+    if (na.length >= 4 && nb.contains(na)) return true;
+    if (nb.length >= 4 && na.contains(nb)) return true;
+    return false;
+  }
+
+  /// Merges a verified OSM/Photon house number onto a street-only native
+  /// address (preserving Apple/Google's local Vietnamese ward/district/city).
+  @visibleForTesting
+  static ({String formatted, String? houseNumber, String? road})?
+      mergeHouseNumberIntoNativeAddress({
+    required String nativeFormatted,
+    String? nativeHouseNumber,
+    String? nativeRoad,
+    required String? osmHouseNumber,
+    required String? osmRoad,
+    double? osmDistanceMeters,
+  }) {
+    final cleanOsmHouse = _cleanAddressToken(osmHouseNumber);
+    if (cleanOsmHouse == null || cleanOsmHouse.isEmpty) return null;
+
+    final parsedNative = _parseAddressComponents(nativeFormatted);
+    final existingHouse =
+        _cleanAddressToken(nativeHouseNumber) ?? parsedNative.houseNumber;
+    if (existingHouse != null && existingHouse.isNotEmpty) return null;
+
+    final cleanNativeRoad = _cleanAddressToken(nativeRoad) ?? parsedNative.road;
+    final cleanOsmRoad = _cleanAddressToken(osmRoad);
+
+    final bool compatibleRoad =
+        cleanNativeRoad == null ||
+        cleanOsmRoad == null ||
+        _roadsAreCompatible(cleanNativeRoad, cleanOsmRoad);
+    final bool veryClosePin =
+        osmDistanceMeters != null && osmDistanceMeters <= 25.0;
+    if (!compatibleRoad && !veryClosePin) {
+      return null;
+    }
+
+    final segments = nativeFormatted
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (segments.isEmpty) return null;
+
+    if (cleanNativeRoad != null &&
+        segments.first.toLowerCase().contains(cleanNativeRoad.toLowerCase())) {
+      if (segments.first.toLowerCase().startsWith(cleanOsmHouse.toLowerCase())) {
+        return null;
+      }
+      segments[0] = '$cleanOsmHouse ${segments.first}';
+      return (
+        formatted: segments.join(', '),
+        houseNumber: cleanOsmHouse,
+        road: cleanNativeRoad,
+      );
+    }
+
+    final mergedStreet = cleanOsmRoad != null
+        ? '$cleanOsmHouse $cleanOsmRoad'
+        : (cleanNativeRoad != null
+            ? '$cleanOsmHouse $cleanNativeRoad'
+            : cleanOsmHouse);
+    return (
+      formatted: '$mergedStreet, ${segments.join(', ')}',
+      houseNumber: cleanOsmHouse,
+      road: cleanOsmRoad ?? cleanNativeRoad,
+    );
+  }
 
   Future<String?> resolveAddress(
     double latitude,
@@ -4103,7 +4216,9 @@ class LocationService {
     bool force = false,
   }) async {
     if (!latitude.isFinite || !longitude.isFinite) return _currentAddress;
-    _applyInstantOfflineAddress(latitude, longitude, force: force);
+    if (!force) {
+      _applyInstantOfflineAddress(latitude, longitude, force: false);
+    }
 
     final double? movedSinceOnlineM =
         (_lastOnlineGeocodeLat != null && _lastOnlineGeocodeLng != null)
@@ -4115,40 +4230,57 @@ class LocationService {
               )
             : null;
 
+    final now = DateTime.now();
+    final int secondsSinceLastOnline = _lastOnlineGeocodeAt != null
+        ? now.difference(_lastOnlineGeocodeAt!).inSeconds
+        : 9999;
+
     final bool accuracySignificantlyImproved = accuracy != null &&
         accuracy.isFinite &&
         accuracy > 0 &&
         accuracy <= 20.0 &&
         (_lastOnlineGeocodeAccuracy == null ||
-            _lastOnlineGeocodeAccuracy! > 40.0) &&
-        (movedSinceOnlineM == null || movedSinceOnlineM >= 8.0);
+            _lastOnlineGeocodeAccuracy! > 30.0 ||
+            (!_lastOnlineGeocodeHadHouseNumber &&
+                accuracy <= _lastOnlineGeocodeAccuracy! * 0.72)) &&
+        ((movedSinceOnlineM == null || movedSinceOnlineM >= 5.0) ||
+            (!_lastOnlineGeocodeHadHouseNumber && secondsSinceLastOnline >= 8));
 
-    // Keep stationary house number steady within 25m GPS jitter, refreshing
-    // immediately whenever user moves >= 25m or accuracy sharpens significantly.
+    // Keep stationary house number steady within 12m GPS jitter, refreshing
+    // immediately whenever user moves >= 12m or accuracy sharpens significantly.
     if (!force &&
         !accuracySignificantlyImproved &&
         _currentAddress != null &&
         _currentAddress!.trim().isNotEmpty &&
         movedSinceOnlineM != null &&
-        movedSinceOnlineM < 25.0) {
+        movedSinceOnlineM < 12.0) {
       return _currentAddress;
     }
     if (_isOnlineGeocoding) {
       _queuedGeocodeLat = latitude;
       _queuedGeocodeLng = longitude;
       _queuedGeocodeAccuracy = accuracy;
+      if (force) _queuedGeocodeForce = true;
       return _currentAddress;
     }
-    if (!await _isDeviceOnline()) return _currentAddress;
+    if (!await _isDeviceOnline(forceRefresh: force)) {
+      if (force) {
+        _applyInstantOfflineAddress(latitude, longitude, force: true);
+      }
+      return _currentAddress;
+    }
     _isOnlineGeocoding = true;
     _queuedGeocodeLat = null;
     _queuedGeocodeLng = null;
     _queuedGeocodeAccuracy = null;
+    _queuedGeocodeForce = false;
 
     try {
       String? detailed;
       String? sourceUsed;
       Map<String, dynamic>? nativeMap;
+      String? enrichedHouseNumber;
+      String? enrichedRoad;
       if (Platform.isAndroid || Platform.isIOS) {
         try {
           nativeMap = await _geocoderChannel
@@ -4168,8 +4300,54 @@ class LocationService {
           _nativeGeocodeConsecutiveFailures++;
         }
       }
+
+      // Enrich missing house number via OSM Nominatim / Photon when Apple CLGeocoder
+      // (especially in Vietnam) or Android Geocoder returns only a street name.
+      if (detailed != null) {
+        final nativeHouse =
+            _CachedAddressEntry._cleanOpt(nativeMap?['houseNumber']);
+        final nativeRoad = _CachedAddressEntry._cleanOpt(nativeMap?['road']);
+        final parsedNative = _parseAddressComponents(detailed);
+        final hasNativeHouse =
+            (nativeHouse != null && nativeHouse.isNotEmpty) ||
+            (parsedNative.houseNumber != null &&
+                parsedNative.houseNumber!.isNotEmpty);
+        final bool goodAccuracyForHouse =
+            force || accuracy == null || !accuracy.isFinite || accuracy <= 45.0;
+        final bool inOsmCooldown = !force &&
+            _lastNominatimFailureTime != null &&
+            DateTime.now().difference(_lastNominatimFailureTime!) <
+                _nominatimFailureCooldown;
+        if (!hasNativeHouse &&
+            goodAccuracyForHouse &&
+            !inOsmCooldown &&
+            await _isDeviceOnline()) {
+          final osm = await _fetchOsmStructuredForEnrichment(
+            latitude,
+            longitude,
+          );
+          if (osm != null &&
+              osm.houseNumber != null &&
+              osm.houseNumber!.isNotEmpty) {
+            final merged = mergeHouseNumberIntoNativeAddress(
+              nativeFormatted: detailed,
+              nativeHouseNumber: nativeHouse,
+              nativeRoad: nativeRoad,
+              osmHouseNumber: osm.houseNumber,
+              osmRoad: osm.road,
+              osmDistanceMeters: osm.distanceMeters,
+            );
+            if (merged != null) {
+              detailed = merged.formatted;
+              enrichedHouseNumber = merged.houseNumber;
+              enrichedRoad = merged.road;
+            }
+          }
+        }
+      }
+
       if (detailed == null) {
-        // Avoid flickering between Android Geocoder and OSM Nominatim street
+        // Avoid flickering between native Geocoder and OSM Nominatim street
         // names when stationary or after a single transient native hiccup.
         final bool keepRecentNative = !force &&
             _lastAddressSource == 'native' &&
@@ -4178,16 +4356,23 @@ class LocationService {
             movedSinceOnlineM != null &&
             movedSinceOnlineM < 80.0 &&
             _nativeGeocodeConsecutiveFailures < 2;
-        final now = DateTime.now();
         final inNominatimCooldown = !force &&
             _lastNominatimFailureTime != null &&
-            now.difference(_lastNominatimFailureTime!) <
+            DateTime.now().difference(_lastNominatimFailureTime!) <
                 _nominatimFailureCooldown;
-        if (!keepRecentNative && !inNominatimCooldown && await _isDeviceOnline()) {
-          final nominatimAddr =
-              await _fetchNominatimAddress(latitude, longitude);
-          if (nominatimAddr != null && nominatimAddr.isNotEmpty) {
-            detailed = nominatimAddr;
+        if (!keepRecentNative &&
+            !inNominatimCooldown &&
+            await _isDeviceOnline(forceRefresh: force)) {
+          final osm = await _fetchOsmStructuredForEnrichment(
+            latitude,
+            longitude,
+          );
+          if (osm != null &&
+              osm.formatted != null &&
+              osm.formatted!.isNotEmpty) {
+            detailed = osm.formatted;
+            enrichedHouseNumber = osm.houseNumber;
+            enrichedRoad = osm.road;
             sourceUsed = 'nominatim';
             _lastNominatimFailureTime = null;
           } else {
@@ -4199,15 +4384,17 @@ class LocationService {
         _lastOnlineGeocodeLat = latitude;
         _lastOnlineGeocodeLng = longitude;
         _lastOnlineGeocodeAccuracy = accuracy;
+        _lastOnlineGeocodeAt = DateTime.now();
         if (sourceUsed != null) {
           _lastAddressSource = sourceUsed;
         }
         _setAddressAndNotify(detailed, latitude, longitude);
 
         final parsed = _parseAddressComponents(detailed);
-        final nativeHouse =
+        final nativeHouse = enrichedHouseNumber ??
             _CachedAddressEntry._cleanOpt(nativeMap?['houseNumber']);
-        final nativeRoad = _CachedAddressEntry._cleanOpt(nativeMap?['road']);
+        final nativeRoad = enrichedRoad ??
+            _CachedAddressEntry._cleanOpt(nativeMap?['road']);
         final nativeWard =
             _CachedAddressEntry._cleanOpt(nativeMap?['subLocality']);
         final nativeProvince =
@@ -4238,6 +4425,8 @@ class LocationService {
             ((resolvedRoad != null && resolvedRoad == parsed.road)
                 ? parsed.houseNumber
                 : null);
+        _lastOnlineGeocodeHadHouseNumber =
+            resolvedHouse != null && resolvedHouse.isNotEmpty;
 
         unawaited(
           _saveAddressToLru(
@@ -4259,20 +4448,55 @@ class LocationService {
       final qLat = _queuedGeocodeLat;
       final qLng = _queuedGeocodeLng;
       final qAcc = _queuedGeocodeAccuracy;
+      final qForce = _queuedGeocodeForce;
       _queuedGeocodeLat = null;
       _queuedGeocodeLng = null;
       _queuedGeocodeAccuracy = null;
+      _queuedGeocodeForce = false;
       if (qLat != null && qLng != null) {
         final distM = Geolocator.distanceBetween(latitude, longitude, qLat, qLng);
-        if (distM >= 25.0) {
-          unawaited(resolveAddress(qLat, qLng, accuracy: qAcc));
+        if (qForce || distM >= 12.0) {
+          unawaited(
+            resolveAddress(qLat, qLng, accuracy: qAcc, force: qForce),
+          );
         }
       }
     }
     return _currentAddress;
   }
 
-  Future<String?> _fetchNominatimAddress(
+  Future<
+      ({
+        String? houseNumber,
+        String? road,
+        String? formatted,
+        double? distanceMeters,
+      })?> _fetchOsmStructuredForEnrichment(
+    double latitude,
+    double longitude,
+  ) async {
+    final nom = await _fetchNominatimStructured(latitude, longitude);
+    if (nom != null &&
+        nom.houseNumber != null &&
+        nom.houseNumber!.isNotEmpty) {
+      return nom;
+    }
+    final photon = await _fetchPhotonStructured(latitude, longitude);
+    if (photon != null &&
+        photon.houseNumber != null &&
+        photon.houseNumber!.isNotEmpty) {
+      return photon;
+    }
+    return nom ?? photon;
+  }
+
+  Future<
+      ({
+        String? houseNumber,
+        String? road,
+        String? formatted,
+        double? distanceMeters,
+      })?> _fetchNominatimStructured(
     double latitude,
     double longitude,
   ) async {
@@ -4286,7 +4510,7 @@ class LocationService {
         'lon': longitude.toStringAsFixed(6),
         'zoom': '18',
         'addressdetails': '1',
-        'accept-language': 'vi',
+        'accept-language': AppStrings.isVietnamese ? 'vi' : AppStrings.resolvedLangCode,
       });
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 3));
       req.headers.set(HttpHeaders.userAgentHeader, 'FulookFieldCamera/1.0');
@@ -4304,6 +4528,17 @@ class LocationService {
           .timeout(const Duration(seconds: 3));
       final decoded = jsonDecode(body);
       if (decoded is! Map<String, dynamic>) return null;
+
+      double? distM;
+      final resLat = double.tryParse('${decoded['lat'] ?? ''}');
+      final resLon = double.tryParse('${decoded['lon'] ?? ''}');
+      if (resLat != null &&
+          resLon != null &&
+          resLat.isFinite &&
+          resLon.isFinite) {
+        distM = Geolocator.distanceBetween(latitude, longitude, resLat, resLon);
+      }
+
       final addr = decoded['address'];
       if (addr is Map<String, dynamic>) {
         String pick(List<String> keys) {
@@ -4338,7 +4573,12 @@ class LocationService {
           parts.add(p);
         }
         if (parts.isNotEmpty) {
-          return parts.join(', ');
+          return (
+            houseNumber: house.isNotEmpty ? house : null,
+            road: road.isNotEmpty ? road : null,
+            formatted: parts.join(', '),
+            distanceMeters: distM,
+          );
         }
       }
       final display = decoded['display_name'];
@@ -4349,8 +4589,133 @@ class LocationService {
             .where((e) => e.isNotEmpty)
             .take(4)
             .toList();
-        if (segments.isNotEmpty) return segments.join(', ');
+        if (segments.isNotEmpty) {
+          return (
+            houseNumber: null,
+            road: null,
+            formatted: segments.join(', '),
+            distanceMeters: distM,
+          );
+        }
       }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<
+      ({
+        String? houseNumber,
+        String? road,
+        String? formatted,
+        double? distanceMeters,
+      })?> _fetchPhotonStructured(
+    double latitude,
+    double longitude,
+  ) async {
+    if (!await _isDeviceOnline()) return null;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final uri = Uri.https('photon.komoot.io', '/reverse', {
+        'lat': latitude.toStringAsFixed(6),
+        'lon': longitude.toStringAsFixed(6),
+        'limit': '3',
+      });
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 3));
+      req.headers.set(HttpHeaders.userAgentHeader, 'FulookFieldCamera/1.0');
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final res = await req.close().timeout(const Duration(seconds: 3));
+      if (res.statusCode != HttpStatus.ok) {
+        await res.drain<void>().timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        );
+        return null;
+      }
+      final body = await utf8
+          .decodeStream(res)
+          .timeout(const Duration(seconds: 3));
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+      final features = decoded['features'];
+      if (features is! List || features.isEmpty) return null;
+
+      ({
+        String? houseNumber,
+        String? road,
+        String? formatted,
+        double? distanceMeters,
+      })? bestHouse;
+      ({
+        String? houseNumber,
+        String? road,
+        String? formatted,
+        double? distanceMeters,
+      })? bestFallback;
+
+      for (final rawFeat in features) {
+        if (rawFeat is! Map<String, dynamic>) continue;
+        final props = rawFeat['properties'];
+        if (props is! Map<String, dynamic>) continue;
+
+        double? distM;
+        final geom = rawFeat['geometry'];
+        if (geom is Map<String, dynamic>) {
+          final coords = geom['coordinates'];
+          if (coords is List && coords.length >= 2) {
+            final fLon = (coords[0] as num?)?.toDouble();
+            final fLat = (coords[1] as num?)?.toDouble();
+            if (fLat != null && fLon != null && fLat.isFinite && fLon.isFinite) {
+              distM = Geolocator.distanceBetween(latitude, longitude, fLat, fLon);
+            }
+          }
+        }
+        if (distM != null && distM > 60.0) continue;
+
+        String pickStr(String key) {
+          final v = props[key];
+          return v is String ? v.trim() : '';
+        }
+
+        final house = pickStr('housenumber');
+        final road = pickStr('street');
+        final district = pickStr('district');
+        final locality = pickStr('locality');
+        final city = pickStr('city');
+        final state = pickStr('state');
+        final streetLine = [
+          if (house.isNotEmpty) house,
+          if (road.isNotEmpty) road,
+        ].join(' ');
+        final formatted = _joinUniqueAddressParts([
+          streetLine.isNotEmpty ? streetLine : null,
+          locality.isNotEmpty ? locality : null,
+          district.isNotEmpty ? district : null,
+          city.isNotEmpty ? city : null,
+          state.isNotEmpty ? state : null,
+        ]);
+
+        final candidate = (
+          houseNumber: house.isNotEmpty ? house : null,
+          road: road.isNotEmpty ? road : null,
+          formatted: formatted,
+          distanceMeters: distM,
+        );
+        if (house.isNotEmpty && (distM == null || distM <= 45.0)) {
+          if (bestHouse == null ||
+              ((distM ?? 999) < (bestHouse.distanceMeters ?? 999))) {
+            bestHouse = candidate;
+          }
+        } else if (bestFallback == null && formatted != null) {
+          bestFallback = candidate;
+        }
+      }
+      return bestHouse ?? bestFallback;
+    } catch (_) {
       return null;
     } finally {
       client.close(force: true);
@@ -4483,19 +4848,22 @@ class LocationService {
       if (activePos != null &&
           activePos.latitude.isFinite &&
           activePos.longitude.isFinite) {
-        _applyInstantOfflineAddress(
-          activePos.latitude,
-          activePos.longitude,
-          force: true,
-        );
-        if (await _isDeviceOnline()) {
-          unawaited(
-            resolveAddress(
-              activePos.latitude,
-              activePos.longitude,
-              accuracy: activePos.accuracy,
-              force: true,
-            ),
+        final online = await _isDeviceOnline(forceRefresh: true);
+        if (online) {
+          await resolveAddress(
+            activePos.latitude,
+            activePos.longitude,
+            accuracy: activePos.accuracy,
+            force: true,
+          ).timeout(
+            const Duration(seconds: 6),
+            onTimeout: () => _currentAddress,
+          );
+        } else {
+          _applyInstantOfflineAddress(
+            activePos.latitude,
+            activePos.longitude,
+            force: true,
           );
         }
       }

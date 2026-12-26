@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import BackgroundTasks
+import Contacts
 import CoreImage
 import CoreLocation
 import CoreMotion
@@ -97,7 +98,6 @@ import UserNotifications
   private var screenCaptureShieldView: UIView?
   private var screenCaptureObserver: NSObjectProtocol?
   private var screenOrientationObserver: NSObjectProtocol?
-  private let geocoder = CLGeocoder()
   private let integrityLocationManager = CLLocationManager()
   private lazy var srgbCiContext: CIContext = {
     let srgb = CGColorSpaceCreateDeviceRGB()
@@ -2044,14 +2044,7 @@ import UserNotifications
           result(nil)
           return
         }
-        guard self.isNetworkOnline else {
-          result(nil)
-          return
-        }
         let loc = CLLocation(latitude: lat, longitude: lng)
-        if self.geocoder.isGeocoding {
-          self.geocoder.cancelGeocode()
-        }
         let resolvedLang = UserDefaults.standard.string(forKey: "flutter.fulook_resolved_lang_v1") ?? ""
         let localeIdByLang: [String: String] = [
           "vi": "vi_VN",
@@ -2063,54 +2056,15 @@ import UserNotifications
           "es": "es_ES",
         ]
         let preferredLocale: Locale = localeIdByLang[resolvedLang].map { Locale(identifier: $0) } ?? Locale.current
-        self.geocoder.reverseGeocodeLocation(loc, preferredLocale: preferredLocale) { placemarks, _ in
-          guard let pm = placemarks?.first else {
+        // Use a dedicated CLGeocoder per request so overlapping refreshes never
+        // cancel each other with kCLErrorGeocodeCanceled on iOS.
+        let requestGeocoder = CLGeocoder()
+        requestGeocoder.reverseGeocodeLocation(loc, preferredLocale: preferredLocale) { placemarks, _ in
+          guard let list = placemarks, !list.isEmpty else {
             DispatchQueue.main.async { result(nil) }
             return
           }
-          let houseNumber = pm.subThoroughfare?.trimmingCharacters(in: .whitespacesAndNewlines)
-          let road = pm.thoroughfare?.trimmingCharacters(in: .whitespacesAndNewlines)
-          let subLocality = pm.subLocality?.trimmingCharacters(in: .whitespacesAndNewlines)
-          let locality = pm.locality?.trimmingCharacters(in: .whitespacesAndNewlines)
-          let subAdminArea = pm.subAdministrativeArea?.trimmingCharacters(in: .whitespacesAndNewlines)
-          let adminArea = pm.administrativeArea?.trimmingCharacters(in: .whitespacesAndNewlines)
-          let featureName = pm.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-          var parts: [String] = []
-          let street: String?
-          if let h = houseNumber, !h.isEmpty, let r = road, !r.isEmpty {
-            street = r.lowercased().contains(h.lowercased()) ? r : "\(h) \(r)"
-          } else if let r = road, !r.isEmpty {
-            street = r
-          } else if let h = houseNumber, !h.isEmpty {
-            street = h
-          } else {
-            street = nil
-          }
-          for candidate in [street, subLocality, locality, subAdminArea, adminArea] {
-            if let token = candidate, !token.isEmpty {
-              let lower = token.lowercased()
-              let exists = parts.contains { existing in
-                let ex = existing.lowercased()
-                return ex == lower || (lower.count >= 3 && ex.contains(lower))
-              }
-              if !exists { parts.append(token) }
-            }
-          }
-          if parts.isEmpty, let feat = featureName, !feat.isEmpty {
-            parts.append(feat)
-          }
-          let formatted = parts.isEmpty ? pm.country : parts.joined(separator: ", ")
-          let payload: [String: Any?] = [
-            "houseNumber": houseNumber,
-            "road": road,
-            "subLocality": subLocality,
-            "locality": locality,
-            "subAdminArea": subAdminArea,
-            "adminArea": adminArea,
-            "featureName": featureName,
-            "formatted": formatted,
-          ]
+          let payload = Self.buildBestPlacemarkPayload(list)
           DispatchQueue.main.async { result(payload) }
         }
 
@@ -2135,6 +2089,161 @@ import UserNotifications
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  private static func cleanGeoToken(_ raw: String?) -> String? {
+    guard let raw = raw else { return nil }
+    let trimmed = raw
+      .replacingOccurrences(of: "\\S*\\+\\S*", with: "", options: .regularExpression)
+      .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let lower = trimmed.lowercased()
+    if lower == "unnamed road" || lower == "đường không tên" {
+      return nil
+    }
+    return trimmed
+  }
+
+  private static func extractLeadingHouseNumber(from text: String) -> String? {
+    let pattern = "^(?:Số\\s+)?(\\d+[A-Za-z0-9/\\-–]*)\\b"
+    guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+      return nil
+    }
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    guard let match = regex.firstMatch(in: text, options: [], range: range),
+          match.numberOfRanges >= 2,
+          let numRange = Range(match.range(at: 1), in: text) else {
+      return nil
+    }
+    let token = String(text[numRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+    return token.isEmpty ? nil : token
+  }
+
+  private static func buildBestPlacemarkPayload(_ placemarks: [CLPlacemark]) -> [String: Any?]? {
+    guard !placemarks.isEmpty else { return nil }
+
+    // Prefer a placemark with an explicit house number (subThoroughfare or numbered
+    // postalAddress.street / name), then one with a thoroughfare, else first.
+    let best = placemarks.first(where: { pm in
+      cleanGeoToken(pm.subThoroughfare) != nil && cleanGeoToken(pm.thoroughfare) != nil
+    }) ?? placemarks.first(where: { pm in
+      if let street = cleanGeoToken(pm.postalAddress?.street),
+         extractLeadingHouseNumber(from: street) != nil {
+        return true
+      }
+      if let name = cleanGeoToken(pm.name),
+         extractLeadingHouseNumber(from: name) != nil {
+        return true
+      }
+      return false
+    }) ?? placemarks.first(where: { pm in
+      cleanGeoToken(pm.thoroughfare) != nil
+    }) ?? placemarks.first!
+
+    var houseNumber = cleanGeoToken(best.subThoroughfare)
+    var road = cleanGeoToken(best.thoroughfare)
+    let subLocality = cleanGeoToken(best.subLocality)
+    let locality = cleanGeoToken(best.locality)
+    let subAdminArea = cleanGeoToken(best.subAdministrativeArea)
+    let adminArea = cleanGeoToken(best.administrativeArea)
+    let featureName = cleanGeoToken(best.name)
+    let postalCode = cleanGeoToken(best.postalCode)
+    let postalStreet = cleanGeoToken(best.postalAddress?.street)
+
+    // Apple Maps in Vietnam often places the house number inside `postalAddress.street`
+    // (e.g. "42 Phố Vĩnh Phúc") or `pm.name` while leaving `subThoroughfare == nil`.
+    if houseNumber == nil, let pStreet = postalStreet {
+      let firstLine = pStreet.components(separatedBy: CharacterSet.newlines).first?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? pStreet
+      if let extracted = extractLeadingHouseNumber(from: firstLine) {
+        houseNumber = extracted
+        if road == nil {
+          let remainder = firstLine
+            .replacingOccurrences(
+              of: "^(?:Số\\s+)?\\d+[A-Za-z0-9/\\-–]*\\s*",
+              with: "",
+              options: [.regularExpression, .caseInsensitive]
+            )
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ,"))
+          if let cleanRem = cleanGeoToken(remainder), !cleanRem.isEmpty {
+            road = cleanRem
+          }
+        }
+      } else if road == nil {
+        road = cleanGeoToken(firstLine)
+      }
+    }
+
+    if houseNumber == nil, let feat = featureName {
+      let matchesOther = [road, subLocality, locality, subAdminArea, adminArea, postalCode]
+        .compactMap { $0?.lowercased() }
+        .contains(feat.lowercased())
+      if !matchesOther, feat.count <= 48, let extracted = extractLeadingHouseNumber(from: feat) {
+        houseNumber = extracted
+      }
+    }
+
+    var parts: [String] = []
+    func addUniquePart(_ raw: String?) {
+      guard let cleaned = cleanGeoToken(raw) else { return }
+      for rawSeg in cleaned.split(separator: ",") {
+        let token = String(rawSeg).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { continue }
+        let lower = token.lowercased()
+        if lower == "unnamed road" || lower == "đường không tên" { continue }
+        let dup = parts.contains { existing in
+          let ex = existing.lowercased()
+          return ex == lower ||
+            (lower.count >= 3 && ex.contains(lower)) ||
+            (ex.count >= 3 && lower.contains(ex))
+        }
+        if !dup { parts.append(token) }
+      }
+    }
+
+    let street: String?
+    if let h = houseNumber, !h.isEmpty, let r = road, !r.isEmpty {
+      street = r.lowercased().contains(h.lowercased()) ? r : "\(h) \(r)"
+    } else if let r = road, !r.isEmpty {
+      street = r
+    } else if let h = houseNumber, !h.isEmpty {
+      street = h
+    } else {
+      street = nil
+    }
+
+    addUniquePart(street)
+    addUniquePart(subLocality)
+    addUniquePart(locality)
+    addUniquePart(subAdminArea)
+    addUniquePart(adminArea)
+    if parts.isEmpty, let feat = featureName {
+      addUniquePart(feat)
+    }
+
+    let hasAdmin = subLocality != nil || locality != nil || subAdminArea != nil || adminArea != nil
+    let filtered = (hasAdmin || parts.count >= 2)
+      ? parts.filter {
+          let l = $0.lowercased()
+          return l != "việt nam" && l != "viet nam" && l != "vietnam"
+        }
+      : parts
+
+    let formatted = filtered.isEmpty ? cleanGeoToken(best.country) : filtered.joined(separator: ", ")
+    guard formatted != nil || houseNumber != nil || road != nil || subLocality != nil || locality != nil else {
+      return nil
+    }
+    return [
+      "houseNumber": houseNumber,
+      "road": road,
+      "subLocality": subLocality,
+      "locality": locality,
+      "subAdminArea": subAdminArea,
+      "adminArea": adminArea,
+      "featureName": featureName,
+      "formatted": formatted,
+    ]
   }
 
   private func registerIapEntitlementChannel(messenger: FlutterBinaryMessenger) {
