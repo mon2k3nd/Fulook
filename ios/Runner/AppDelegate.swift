@@ -87,14 +87,19 @@ import UserNotifications
   private static var iconAlertSuppressResetWorkItem: DispatchWorkItem?
 
   /// Screenshot / screen-recording protection state (enabled for Free users).
+  ///
+  /// IMPORTANT: NEVER reparent `UIWindow.layer` into a private `UITextField`
+  /// internal sublayer (`_UITextLayoutCanvasView`) — on iOS 17/18/26 with
+  /// `UIScene` + Flutter Impeller (`CAMetalLayer`) that creates a cyclic
+  /// view/layer hierarchy and turns the entire app pitch black on launch.
+  /// Use strictly official UIKit APIs (`UIScreen.capturedDidChangeNotification`
+  /// + `isCaptured` shield for screen recording/mirroring) so normal rendering
+  /// is 100% untouched and can never turn black.
   private var isGlobalScreenGuardEnabled: Bool = false
   private var isLocalScreenSecureEnabled: Bool = false
   private var effectiveScreenGuardEnabled: Bool {
     isGlobalScreenGuardEnabled || isLocalScreenSecureEnabled
   }
-  private weak var guardedWindow: UIWindow?
-  private var secureGuardField: UITextField?
-  private weak var secureGuardHostLayer: CALayer?
   private var screenCaptureShieldView: UIView?
   private var screenCaptureObserver: NSObjectProtocol?
   private var screenOrientationObserver: NSObjectProtocol?
@@ -150,15 +155,8 @@ import UserNotifications
   }
 
   private func syncSecureGuardLayerBounds() {
-    guard let window = guardedWindow ?? activeKeyWindow() else { return }
-    let fullBounds = CGRect(origin: .zero, size: window.bounds.size)
-    if let field = secureGuardField {
-      field.frame = fullBounds
-      field.layer.frame = fullBounds
-      field.leftView?.frame = fullBounds
-      secureGuardHostLayer?.frame = fullBounds
-    }
-    screenCaptureShieldView?.frame = fullBounds
+    guard let window = activeKeyWindow() else { return }
+    screenCaptureShieldView?.frame = CGRect(origin: .zero, size: window.bounds.size)
   }
 
   private func activeKeyWindow() -> UIWindow? {
@@ -187,63 +185,8 @@ import UserNotifications
   }
 
   private func applyEffectiveScreenGuard() {
-    let enabled = effectiveScreenGuardEnabled
-    guard let window = activeKeyWindow() else { return }
-
-    if enabled {
-      if secureGuardField == nil || guardedWindow !== window {
-        guard let superlayer = window.layer.superlayer else {
-          // WindowServer has not attached window.layer yet on early cold boot;
-          // SceneDelegate.sceneDidBecomeActive will retry automatically.
-          updateScreenCaptureShield()
-          return
-        }
-        let fullBounds = CGRect(origin: .zero, size: window.bounds.size)
-        let field = UITextField(frame: fullBounds)
-        field.isSecureTextEntry = true
-        field.isUserInteractionEnabled = false
-        field.backgroundColor = .clear
-        field.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        field.layer.masksToBounds = false
-        // Proven iOS 17/18 fix: assigning an explicit leftView ensures UIKit
-        // materializes the secure canvas container layer cleanly before reparenting.
-        let spacer = UIView(frame: fullBounds)
-        spacer.isUserInteractionEnabled = false
-        spacer.backgroundColor = .clear
-        field.leftView = spacer
-        field.leftViewMode = .always
-        window.addSubview(field)
-        field.layoutIfNeeded()
-
-        // CRITICAL iOS 17/18 fix: target `_UITextLayoutCanvasView` or `.last`
-        // sublayer (NEVER `.first`, which causes a black screen during normal use).
-        let secureCanvasLayer: CALayer? =
-          field.subviews.first(where: { sub in
-            String(describing: type(of: sub)).contains("TextLayoutCanvas")
-          })?.layer ?? field.layer.sublayers?.last
-        if let hostLayer = secureCanvasLayer {
-          field.layer.frame = fullBounds
-          hostLayer.frame = fullBounds
-          hostLayer.masksToBounds = false
-          if field.layer.superlayer !== superlayer {
-            superlayer.addSublayer(field.layer)
-          }
-          if window.layer.superlayer !== hostLayer {
-            hostLayer.addSublayer(window.layer)
-          }
-          secureGuardField = field
-          secureGuardHostLayer = hostLayer
-          guardedWindow = window
-        } else {
-          field.removeFromSuperview()
-        }
-      } else {
-        syncSecureGuardLayerBounds()
-      }
-      secureGuardField?.isSecureTextEntry = true
-    } else {
-      secureGuardField?.isSecureTextEntry = false
-    }
+    // Only engage the official UIKit screen-recording/mirroring shield when
+    // iOS reports `screen.isCaptured == true`. Never mutate `window.layer`.
     updateScreenCaptureShield()
   }
 
@@ -2917,13 +2860,13 @@ private extension UIViewController {
     completion: (() -> Void)? = nil
   ) {
     // Public-API silent suppression of iOS's built-in "You have changed the icon"
-    // confirmation UIAlertController (title == nil && message == nil) ONLY while
-    // AppDelegate is actively performing a seasonal alternate-icon update.
+    // confirmation UIAlertController ONLY while AppDelegate is actively performing
+    // a seasonal alternate-icon update (so Fulook can display its own richer
+    // celebratory in-app banner instead of Apple's plain OK-only alert).
     if AppDelegate.isSuppressingAlternateIconAlert,
        let alert = viewControllerToPresent as? UIAlertController,
        alert.preferredStyle == .alert,
-       alert.title == nil,
-       alert.message == nil,
+       (alert.title == nil || alert.title?.isEmpty == true),
        alert.actions.count <= 1 {
       completion?()
       return

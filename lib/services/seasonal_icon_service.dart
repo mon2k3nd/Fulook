@@ -485,6 +485,78 @@ class SeasonalIconConfig {
   }
 }
 
+/// Announcement payload emitted once whenever the launcher icon transitions
+/// to a new seasonal variant (driving Fulook's rich in-app celebratory banner).
+@immutable
+class SeasonalIconAnnouncement {
+  final int id;
+  final SeasonalIconId icon;
+  final String? occasionName;
+
+  const SeasonalIconAnnouncement({
+    required this.id,
+    required this.icon,
+    this.occasionName,
+  });
+
+  String get badgeLabel => switch (icon) {
+        SeasonalIconId.tet => AppStrings.t('TẾT NGUYÊN ĐÁN', 'LUNAR NEW YEAR'),
+        SeasonalIconId.midAutumn => AppStrings.t('TẾT TRUNG THU', 'MID-AUTUMN'),
+        SeasonalIconId.vietnam =>
+          (occasionName != null && occasionName!.trim().isNotEmpty)
+              ? occasionName!.trim().toUpperCase()
+              : AppStrings.t('NGÀY LỄ VIỆT NAM', 'VIETNAM CELEBRATION'),
+        SeasonalIconId.christmas => AppStrings.t('GIÁNG SINH', 'CHRISTMAS'),
+        SeasonalIconId.defaultIcon => AppStrings.t('BIỂU TƯỢNG MỚI', 'APP ICON'),
+      };
+
+  String get title => switch (icon) {
+        SeasonalIconId.tet => AppStrings.t(
+            'Chúc Mừng Năm Mới · Áo Mai Vàng',
+            'Happy Lunar New Year · New Icon',
+          ),
+        SeasonalIconId.midAutumn => AppStrings.t(
+            'Đêm Trăng Đoàn Viên · Biểu tượng Trung Thu',
+            'Happy Mid-Autumn · Festive Icon',
+          ),
+        SeasonalIconId.vietnam => AppStrings.t(
+            'Tự hào Việt Nam · Biểu tượng Lễ Hội',
+            'Vietnam Pride · Commemorative Icon',
+          ),
+        SeasonalIconId.christmas => AppStrings.t(
+            'Giáng Sinh An Lành · Biểu tượng Mới',
+            'Merry Christmas · Festive Icon',
+          ),
+        SeasonalIconId.defaultIcon => AppStrings.t(
+            'Fulook trở về Biểu tượng Nguyên bản',
+            'Fulook Classic Icon Restored',
+          ),
+      };
+
+  String get subtitle => switch (icon) {
+        SeasonalIconId.tet => AppStrings.t(
+            'Fulook đã đổi biểu tượng Tết trên màn hình chính. Chúc bạn năm mới vạn sự hanh thông!',
+            'Fulook updated its Home Screen icon for Lunar New Year. Wishing you a joyful, prosperous year!',
+          ),
+        SeasonalIconId.midAutumn => AppStrings.t(
+            'Fulook khoác sắc trăng rằm trên màn hình chính — chúc bạn mùa Trung Thu ấm áp bên gia đình.',
+            'Fulook dressed up for Mid-Autumn on your Home Screen — wishing you a warm celebration.',
+          ),
+        SeasonalIconId.vietnam => AppStrings.t(
+            'Fulook tự hào khoác sắc đỏ sao vàng cùng bạn ghi lại những khoảnh khắc ý nghĩa.',
+            'Fulook proudly celebrates with the commemorative Vietnam icon on your Home Screen.',
+          ),
+        SeasonalIconId.christmas => AppStrings.t(
+            'Fulook vừa đổi biểu tượng Giáng Sinh trên màn hình chính — chúc bạn mùa lễ hội an lành!',
+            'Fulook switched to its Christmas Home Screen icon — wishing you a warm holiday season!',
+          ),
+        SeasonalIconId.defaultIcon => AppStrings.t(
+            'Mùa lễ hội đã khép lại — biểu tượng Fulook quen thuộc đã sẵn sàng trên màn hình chính.',
+            'The festive season wrapped up — the signature Fulook icon is back on your Home Screen.',
+          ),
+      };
+}
+
 /// Manages automatic seasonal launcher & in-app icon switching with offline
 /// Vietnamese solar/lunar defaults + optional remote override from PHD Developer.
 class SeasonalIconService {
@@ -508,6 +580,7 @@ class SeasonalIconService {
   String? _activeOccasionName;
   bool _syncInFlight = false;
   int _iosSyncGeneration = 0;
+  int _announcementSeq = 0;
 
   @visibleForTesting
   bool? debugForcePlatformIsIos;
@@ -518,6 +591,29 @@ class SeasonalIconService {
   /// Reactive notifier for the active seasonal icon (drives in-app logo UI).
   final ValueNotifier<SeasonalIconId> activeIconNotifier =
       ValueNotifier<SeasonalIconId>(SeasonalIconId.defaultIcon);
+
+  /// Emits a rich celebratory announcement whenever the launcher icon transitions
+  /// to a different seasonal icon (replacing Apple's plain OK-only alert on iOS).
+  final ValueNotifier<SeasonalIconAnnouncement?> latestAnnouncementNotifier =
+      ValueNotifier<SeasonalIconAnnouncement?>(null);
+
+  void dismissAnnouncement() {
+    if (latestAnnouncementNotifier.value != null) {
+      latestAnnouncementNotifier.value = null;
+    }
+  }
+
+  @visibleForTesting
+  void debugEmitAnnouncement(
+    SeasonalIconId icon, {
+    String? occasionName,
+  }) {
+    latestAnnouncementNotifier.value = SeasonalIconAnnouncement(
+      id: ++_announcementSeq,
+      icon: icon,
+      occasionName: occasionName,
+    );
+  }
 
   SeasonalIconConfig get config => _config;
   bool get userAutoEnabled => _userAutoEnabled;
@@ -650,6 +746,11 @@ class SeasonalIconService {
         if (ok == true) {
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString(_prefLastIosAppliedKey, target.key);
+          latestAnnouncementNotifier.value = SeasonalIconAnnouncement(
+            id: ++_announcementSeq,
+            icon: target,
+            occasionName: _activeOccasionName,
+          );
         }
         return;
       }
@@ -739,8 +840,10 @@ class SeasonalIconService {
     _activeOccasionName = null;
     _syncInFlight = false;
     _iosSyncGeneration = 0;
+    _announcementSeq = 0;
     debugForcePlatformIsIos = null;
     debugIosReadyDelay = null;
     activeIconNotifier.value = SeasonalIconId.defaultIcon;
+    latestAnnouncementNotifier.value = null;
   }
 }

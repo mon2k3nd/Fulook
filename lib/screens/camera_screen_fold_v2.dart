@@ -97,7 +97,148 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
         );
       }
     }
+    // Keep TRƯỚC-SAU (Before/After) automatically synced whenever Căn lại is
+    // toggled on a real saved photo (including from FullScreenMediaViewer).
+    if (_sessionReviewStore.ghostEnabled) {
+      final ref = _sessionReviewStore.pinnedItem;
+      final path = ref?.filePath;
+      if (ref != null &&
+          !ref.isVideo &&
+          path != null &&
+          path.isNotEmpty &&
+          (_cameraMode != CameraMode.compare || _ghostPhotoPath != path)) {
+        _activateCompareForReferencePath(path);
+        return;
+      }
+    }
     _updateDeckState(() {});
+  }
+
+  /// Directly enters `TRƯỚC-SAU` (`CameraMode.compare`) pre-loaded with [path]
+  /// so tapping `Căn lại` on any photo immediately starts Before/After shooting
+  /// for that exact photo (and persists seamlessly when folding to outer cover!).
+  void _activateCompareForReferencePath(String path) {
+    if (_isRecordingVideo) return;
+    _closeQuickTools();
+    _closeFoldOverlayBars();
+    _updateDeckState(() {
+      _cameraMode = CameraMode.compare;
+      _ghostEnabled = true;
+      _ghostPhotoPath = path;
+      _ghostMeasuredPath = null;
+      _ghostMeasuredSize = null;
+      _ghostOpacity = _sessionReviewStore.ghostOpacity.clamp(0.15, 0.70);
+      _isComparePickerOpen = false;
+      _compareSplitMode = false;
+    });
+    _modeSwitchAnim.forward(from: 0.0);
+    _showMicroToast(
+      AppStrings.t(
+        'Đã chuyển sang Trước-Sau với ảnh đã chọn',
+        'Switched to Before-After with selected photo',
+      ),
+    );
+  }
+
+  void _toggleFoldV2AlignCompare(SessionMediaItem item) {
+    if (_isRecordingVideo || item.isVideo) return;
+    final wasGhostOnSame =
+        _sessionReviewStore.ghostEnabled && _sessionReviewStore.pinnedId == item.id;
+    _sessionReviewStore.toggleGhost(item.id);
+    if (wasGhostOnSame || !_sessionReviewStore.ghostEnabled) {
+      if (_cameraMode == CameraMode.compare &&
+          _ghostPhotoPath != null &&
+          _ghostPhotoPath == item.filePath) {
+        unawaited(_switchCameraMode(CameraMode.photo));
+      }
+      return;
+    }
+    final path = item.filePath;
+    if (path != null && path.isNotEmpty) {
+      _activateCompareForReferencePath(path);
+    }
+  }
+
+  /// Compact translucent pinned-photo chip shown on the closed outer cover
+  /// screen whenever the user pinned a photo while unfolded, so pinned
+  /// references never vanish when switching to the outer cover screen.
+  Widget _buildCoverPinnedReferenceChip(
+    FulookColors colors,
+    SessionMediaItem pinned,
+  ) {
+    final isComparingPinned = _cameraMode == CameraMode.compare &&
+        pinned.filePath != null &&
+        _ghostPhotoPath == pinned.filePath;
+    return GestureDetector(
+      key: const ValueKey('fold_v2_cover_pinned_chip'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _toggleFoldV2AlignCompare(pinned);
+      },
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(5, 4, 9, 4),
+        decoration: BoxDecoration(
+          color: isComparingPinned
+              ? const Color(0xD914533C)
+              : Colors.black.withValues(alpha: 0.62),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.24),
+            width: 0.8,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: (pinned.filePath != null && pinned.filePath!.isNotEmpty)
+                    ? Image.file(
+                        File(pinned.filePath!),
+                        fit: BoxFit.cover,
+                        cacheWidth: 72,
+                        errorBuilder: (_, _, _) => const ColoredBox(
+                          color: Color(0xFF1F2937),
+                          child: Icon(
+                            Icons.push_pin_rounded,
+                            size: 12,
+                            color: Colors.white,
+                          ),
+                        ),
+                      )
+                    : (pinned.previewBytes != null
+                        ? Image.memory(pinned.previewBytes!, fit: BoxFit.cover)
+                        : const ColoredBox(
+                            color: Color(0xFF1F2937),
+                            child: Icon(
+                              Icons.push_pin_rounded,
+                              size: 12,
+                              color: Colors.white,
+                            ),
+                          )),
+              ),
+            ),
+            const SizedBox(width: 6),
+            const Icon(Icons.push_pin_rounded, size: 12, color: Colors.white),
+            const SizedBox(width: 4),
+            Text(
+              isComparingPinned
+                  ? AppStrings.t('Đang căn', 'Aligning')
+                  : AppStrings.t('Đã ghim', 'Pinned'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   List<FoldFeatureData> _mergedFoldingFeatures(BuildContext context) {
@@ -255,31 +396,6 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
       _isFlashBarOpen = false;
       _isFilterBarOpen = false;
       _isFoldOuterModeBarOpen = false;
-    });
-  }
-
-  void _toggleFoldOuterModeBar() {
-    if (_isRecordingVideo) return;
-    final ext = _externalCoordinator;
-    final hasDual = ext.canShowDualPreviewControl;
-    final hasSelfie = ext.canShowRearSelfieControl;
-    if (!hasDual && !hasSelfie) return;
-    if (hasDual && !hasSelfie) {
-      unawaited(_toggleFoldV2DualPreview());
-      return;
-    }
-    if (!hasDual && hasSelfie) {
-      unawaited(_toggleFoldV2RearSelfie());
-      return;
-    }
-    HapticFeedback.selectionClick();
-    _updateDeckState(() {
-      _isFoldOuterModeBarOpen = !_isFoldOuterModeBarOpen;
-      if (_isFoldOuterModeBarOpen) {
-        _isRatioBarOpen = false;
-        _isFlashBarOpen = false;
-        _isFilterBarOpen = false;
-      }
     });
   }
 
@@ -627,8 +743,7 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
     bool vertical = false,
   }) {
     final ext = _externalCoordinator;
-    final canOuterAny =
-        ext.canShowDualPreviewControl || ext.canShowRearSelfieControl;
+    final canDual = ext.canShowDualPreviewControl;
     final quickTabActive = !decision.panelCollapsed &&
         _sessionReviewStore.activeTab == FoldSidePanelTab.quickSettings &&
         decision.isSideBySide;
@@ -744,38 +859,54 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
       ),
       toolBtn(
         key: const ValueKey('fold_v2_top_ratio_btn'),
-        tooltip: AppStrings.t('Tỷ lệ khung hình', 'Aspect ratio'),
+        tooltip: AppStrings.t('Tỷ lệ & hướng ảnh', 'Aspect ratio & orientation'),
         active: _isRatioBarOpen ||
-            settings.aspectRatio != CameraAspectRatio.ratio4_3,
+            settings.aspectRatio != CameraAspectRatio.ratio4_3 ||
+            _foldCaptureLandscapeOverride != null,
         onTap: _isRecordingVideo ? null : _toggleRatioBar,
-        child: Text(
-          ratioLabel,
-          style: TextStyle(
-            color: (_isRatioBarOpen ||
-                    settings.aspectRatio != CameraAspectRatio.ratio4_3)
-                ? sageInk
-                : colors.ink,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w800,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              settings.aspectRatio == CameraAspectRatio.ratio1_1
+                  ? Icons.crop_square_rounded
+                  : (isLand
+                      ? Icons.crop_landscape_rounded
+                      : Icons.crop_portrait_rounded),
+              size: 16,
+              color: (_isRatioBarOpen ||
+                      settings.aspectRatio != CameraAspectRatio.ratio4_3 ||
+                      _foldCaptureLandscapeOverride != null)
+                  ? sageInk
+                  : colors.ink,
+            ),
+            Text(
+              ratioLabel,
+              style: TextStyle(
+                color: (_isRatioBarOpen ||
+                        settings.aspectRatio != CameraAspectRatio.ratio4_3 ||
+                        _foldCaptureLandscapeOverride != null)
+                    ? sageInk
+                    : colors.ink,
+                fontSize: 9.5,
+                height: 1.05,
+                fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
         ),
       ),
-      if (canOuterAny)
+      if (canDual)
         toolBtn(
           key: const ValueKey('fold_v2_top_dual_btn'),
-          tooltip: AppStrings.t(
-            'Chế độ màn hình ngoài (2 kiểu)',
-            'Outer screen modes',
-          ),
-          active: ext.isDualPreviewActive || _isFoldOuterModeBarOpen,
-          onTap: _toggleFoldOuterModeBar,
+          tooltip: AppStrings.t('Xem trước màn hình ngoài', 'Outer screen preview'),
+          active: ext.isDualPreviewActive,
+          onTap: () => unawaited(_toggleFoldV2DualPreview()),
           child: Icon(
             Icons.devices_fold_outlined,
             size: 21,
-            color: (ext.isDualPreviewActive || _isFoldOuterModeBarOpen)
-                ? sageInk
-                : colors.ink,
+            color: ext.isDualPreviewActive ? sageInk : colors.ink,
           ),
         ),
       toolBtn(
@@ -785,6 +916,14 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
         onTap: _isRecordingVideo ? null : () => unawaited(_openSettings()),
         child: Icon(Icons.settings_outlined, size: 21, color: colors.ink),
       ),
+      if (decision.isSideBySide && !decision.isBookMode && !decision.panelCollapsed)
+        toolBtn(
+          key: const ValueKey('fold_v2_toggle_collapse_btn'),
+          tooltip: AppStrings.t('Thu gọn bảng bên', 'Collapse side panel'),
+          active: false,
+          onTap: () => _setFoldV2PanelCollapsed(true),
+          child: Icon(Icons.fullscreen_rounded, size: 20, color: colors.ink2),
+        ),
     ];
 
     if (vertical) {
@@ -799,264 +938,15 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
     );
   }
 
-  Widget _buildFoldV2OrientationBadge(
-    FulookColors colors,
-    SettingsModel settings,
-    FoldLayoutDecision decision,
-  ) {
-    final isSquare = settings.aspectRatio == CameraAspectRatio.ratio1_1;
-    final isLand = _effectiveFoldCaptureIsLandscape(decision);
-    final aspectText = _foldOrientationAspectLabel(settings, isLand);
-    final sageBg =
-        colors.isDark ? const Color(0x2E10B981) : const Color(0xFFDCECE2);
-    final sageInk =
-        colors.isDark ? const Color(0xFF6EE7B7) : const Color(0xFF14533C);
-    final String label = isSquare
-        ? AppStrings.t('Ảnh vuông · 1:1', 'Square · 1:1')
-        : (isLand
-            ? AppStrings.t('Ảnh ngang · $aspectText', 'Landscape · $aspectText')
-            : AppStrings.t('Ảnh dọc · $aspectText', 'Portrait · $aspectText'));
-    final IconData icon = isSquare
-        ? Icons.crop_square_rounded
-        : (isLand ? Icons.crop_landscape_rounded : Icons.crop_portrait_rounded);
-
-    return Tooltip(
-      message: isSquare
-          ? AppStrings.t('Đang chụp khung vuông 1:1', 'Square 1:1 frame')
-          : AppStrings.t(
-              'Chạm để đổi hướng Ảnh ngang / Ảnh dọc',
-              'Tap to toggle Landscape / Portrait capture',
-            ),
-      child: Semantics(
-        button: !isSquare,
-        label: label,
-        child: GestureDetector(
-          key: const ValueKey('fold_v2_orient_toggle_btn'),
-          behavior: HitTestBehavior.opaque,
-          onTap: (isSquare || _isRecordingVideo)
-              ? null
-              : () => _toggleFoldCaptureOrientation(decision),
-          child: Container(
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: sageBg,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: sageInk.withValues(alpha: 0.25),
-                width: 0.9,
-              ),
-            ),
-            child: MediaQuery.withClampedTextScaling(
-              maxScaleFactor: 1.2,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(icon, size: 15, color: sageInk),
-                  const SizedBox(width: 5),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: sageInk,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                  if (!isSquare) ...[
-                    const SizedBox(width: 5),
-                    Icon(
-                      Icons.screen_rotation_alt_rounded,
-                      size: 13.5,
-                      color: sageInk,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFoldV2OuterModePopover(
-    FulookColors colors,
-    SettingsModel settings,
-  ) {
-    final ext = _externalCoordinator;
-    final sageBg =
-        colors.isDark ? const Color(0x2E10B981) : const Color(0xFFDCECE2);
-    final sageInk =
-        colors.isDark ? const Color(0xFF6EE7B7) : const Color(0xFF14533C);
-
-    Widget modeTile({
-      required Key key,
-      required IconData icon,
-      required String title,
-      required String subtitle,
-      required bool active,
-      required VoidCallback onTap,
-    }) {
-      return GestureDetector(
-        key: key,
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-          decoration: BoxDecoration(
-            color: active ? sageBg : colors.bgControl,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: active ? sageInk.withValues(alpha: 0.45) : colors.hairline,
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: active ? sageInk : colors.bgCard,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  icon,
-                  size: 18,
-                  color: active ? Colors.white : colors.ink,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: active ? sageInk : colors.ink,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: colors.ink2,
-                        fontSize: 11,
-                        height: 1.2,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (active)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: sageInk,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    AppStrings.t('Đang bật', 'On'),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Column(
-      key: const ValueKey('fold_v2_outer_mode_popover'),
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          AppStrings.t(
-            'Chọn kiểu chụp màn hình ngoài',
-            'Choose outer screen camera mode',
-          ),
-          style: TextStyle(
-            color: colors.ink2,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 8),
-        if (ext.canShowDualPreviewControl)
-          modeTile(
-            key: const ValueKey('fold_v2_outer_mode_dual_btn'),
-            icon: Icons.devices_fold_outlined,
-            title: AppStrings.t(
-              'Chụp màn trong · Màn ngoài xem trước',
-              'Shoot inside · Outer preview',
-            ),
-            subtitle: AppStrings.t(
-              'Bạn căn & chụp ở màn trong, người mẫu xem khung ở màn ngoài',
-              'Frame & shoot on inner screen while subject previews outside',
-            ),
-            active: ext.isDualPreviewActive,
-            onTap: () {
-              _closeFoldOverlayBars();
-              unawaited(_toggleFoldV2DualPreview());
-            },
-          ),
-        if (ext.canShowDualPreviewControl && ext.canShowRearSelfieControl)
-          const SizedBox(height: 8),
-        if (ext.canShowRearSelfieControl)
-          modeTile(
-            key: const ValueKey('fold_v2_outer_mode_selfie_btn'),
-            icon: Icons.cameraswitch_outlined,
-            title: AppStrings.t(
-              'Chụp trực tiếp bằng màn ngoài',
-              'Shoot directly on outer screen',
-            ),
-            subtitle: AppStrings.t(
-              'Chuyển nút chụp sang màn ngoài để tự chụp bằng camera chính',
-              'Move shutter to cover display for high-res rear camera selfie',
-            ),
-            active: ext.isRearSelfieActive,
-            onTap: () {
-              _closeFoldOverlayBars();
-              unawaited(_toggleFoldV2RearSelfie());
-            },
-          ),
-      ],
-    );
-  }
-
   /// Floating elevated popover rendered inside a Stack so opening Ratio, Flash,
-  /// Filter, or Outer-Screen 2-Mode selector NEVER shifts or shrinks the live
-  /// camera preview by even a single pixel.
+  /// or Filter NEVER shifts or shrinks the live camera preview.
   Widget? _buildFoldV2FloatingPickerCard(
     FulookColors colors,
     SettingsModel settings,
     FoldLayoutDecision decision,
   ) {
     if (_isRecordingVideo) return null;
-    final bool hasAny = _isRatioBarOpen ||
-        _isFlashBarOpen ||
-        _isFilterBarOpen ||
-        _isFoldOuterModeBarOpen;
+    final bool hasAny = _isRatioBarOpen || _isFlashBarOpen || _isFilterBarOpen;
     if (!hasAny) return null;
 
     final sageBg =
@@ -1066,9 +956,7 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
     final isLand = _effectiveFoldCaptureIsLandscape(decision);
 
     Widget content;
-    if (_isFoldOuterModeBarOpen) {
-      content = _buildFoldV2OuterModePopover(colors, settings);
-    } else if (_isRatioBarOpen) {
+    if (_isRatioBarOpen) {
       content = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1079,6 +967,7 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
               children: [
                 Expanded(
                   child: GestureDetector(
+                    key: const ValueKey('fold_v2_ratio_orient_land'),
                     behavior: HitTestBehavior.opaque,
                     onTap: () => _setFoldCaptureLandscape(true),
                     child: Container(
@@ -1118,6 +1007,7 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                 const SizedBox(width: 8),
                 Expanded(
                   child: GestureDetector(
+                    key: const ValueKey('fold_v2_ratio_orient_port'),
                     behavior: HitTestBehavior.opaque,
                     onTap: () => _setFoldCaptureLandscape(false),
                     child: Container(
@@ -1443,33 +1333,21 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                       children: [
                         Expanded(
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 8, 8, 10),
+                            padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
                             child: Column(
                               children: [
-                                SizedBox(
-                                  height: 38,
-                                  child: Row(
-                                    children: [
-                                      Flexible(
-                                        child: _buildFoldV2OrientationBadge(
-                                          colors,
-                                          settings,
-                                          decision,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        flex: 2,
-                                        child: _buildFoldV2TopToolBar(
-                                          colors,
-                                          settings,
-                                          decision,
-                                        ),
-                                      ),
-                                    ],
+                                MediaQuery.withClampedTextScaling(
+                                  maxScaleFactor: 1.15,
+                                  child: SizedBox(
+                                    height: 40,
+                                    child: _buildFoldV2TopToolBar(
+                                      colors,
+                                      settings,
+                                      decision,
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(height: 6),
+                                const SizedBox(height: 4),
                                 Expanded(
                                   child: LayoutBuilder(
                                     builder: (_, slotC) {
@@ -1484,7 +1362,7 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                                           aspectRatio: vfRatio.clamp(0.45, 2.2),
                                           child: ClipRRect(
                                             borderRadius:
-                                                BorderRadius.circular(20),
+                                                BorderRadius.circular(18),
                                             child: _buildViewfinderStage(
                                               colors: colors,
                                               settings: settings,
@@ -1498,17 +1376,17 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                                     },
                                   ),
                                 ),
-                                const SizedBox(height: 6),
+                                const SizedBox(height: 4),
                                 RepaintBoundary(
                                   child: _buildZoomDialRow(
                                     colors,
                                     0.0,
-                                    height: 34.0,
+                                    height: 32.0,
                                     overlayT: 0.0,
                                     geo: paneGeo,
                                   ),
                                 ),
-                                _buildModeSwitcherRow(colors, height: 28.0),
+                                _buildModeSwitcherRow(colors, height: 26.0),
                               ],
                             ),
                           ),
@@ -1602,29 +1480,12 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                     ],
                   ],
                 )
-              // Expanded side-by-side mode: PURE fixed-size Camera Preview stage!
-              // Zero pickers or shutter rows ever push or shrink this viewfinder.
+              // Expanded side-by-side mode: MAXIMIZED full-height Camera Preview!
+              // Zero wasted top header bar, zero pickers pushing this viewfinder.
               : Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
+                  padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
                   child: Column(
                     children: [
-                      SizedBox(
-                        height: 36,
-                        child: Row(
-                          children: [
-                            Flexible(
-                              child: _buildFoldV2OrientationBadge(
-                                colors,
-                                settings,
-                                decision,
-                              ),
-                            ),
-                            const Spacer(),
-                            if (showCollapseExpandBtn) buildCollapseButton(),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 6),
                       Expanded(
                         child: LayoutBuilder(
                           builder: (_, slotC) {
@@ -1637,7 +1498,7 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                               child: AspectRatio(
                                 aspectRatio: vfRatio.clamp(0.45, 2.2),
                                 child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(20),
+                                  borderRadius: BorderRadius.circular(18),
                                   child: _buildViewfinderStage(
                                     colors: colors,
                                     settings: settings,
@@ -1651,12 +1512,12 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                           },
                         ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       RepaintBoundary(
                         child: _buildZoomDialRow(
                           colors,
                           0.0,
-                          height: 36.0,
+                          height: 32.0,
                           overlayT: 0.0,
                           geo: paneGeo,
                         ),
@@ -1735,6 +1596,7 @@ extension _CameraScreenFoldV2 on _CameraScreenState {
                               unawaited(_pickFoldV2ExternalReference()),
                           onOpenPendingScanReview: () =>
                               unawaited(_openPendingScanBatchReview()),
+                          onToggleAlignCompare: _toggleFoldV2AlignCompare,
                           videoThumbCache: _videoThumbCache,
                         ),
                       ),

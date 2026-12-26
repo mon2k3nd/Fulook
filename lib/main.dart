@@ -26,6 +26,7 @@ import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/fulook_intro_overlay.dart';
+import 'package:fulook/widgets/fulook_seasonal_icon_banner.dart';
 
 /// Route observer that notifies [RouteAware] pages only when another full
 /// [PageRoute] is pushed/popped over them — ignoring transient dialogs and
@@ -446,6 +447,9 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
           _themeMode == FulookThemeMode.dark ? ThemeMode.dark : ThemeMode.light,
       theme: _themeData,
       darkTheme: _themeData,
+      builder: (context, child) => FulookSeasonalIconBannerHost(
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: FulookIntroOverlay(
         themeMode: _themeMode,
         child: const CameraScreen(),

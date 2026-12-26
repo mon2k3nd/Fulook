@@ -263,12 +263,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.byKey(const ValueKey('fold_v2_unseen_new_pill')), findsOneWidget);
 
-      // 4. Switch to Quick Settings tab ("Chỉnh nhanh") -> shows real Dual + Rear Selfie tiles
+      // 4. Switch to Quick Settings tab ("Chỉnh nhanh") -> shows Dual Preview + Stamp (Rear Selfie removed)
       await tester.tap(find.byKey(const ValueKey('fold_v2_tab_quick')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byKey(const ValueKey('fold_v2_quick_grid_view')), findsOneWidget);
       expect(find.byKey(const ValueKey('fold_v2_quick_dual_preview')), findsOneWidget);
-      expect(find.byKey(const ValueKey('fold_v2_quick_rear_selfie')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fold_v2_quick_rear_selfie')), findsNothing);
+      expect(find.byKey(const ValueKey('fold_v2_quick_stamp_studio')), findsOneWidget);
 
       // 5. Toggle Dual Preview -> shows active pill on viewfinder
       await tester.tap(find.byKey(const ValueKey('fold_v2_quick_dual_preview')));
@@ -287,17 +288,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byKey(const ValueKey('fold_v2_side_panel')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('fold_v2_toggle_collapse_btn')));
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(find.byKey(const ValueKey('fold_v2_side_panel')), findsOneWidget);
-
-      // 8. Start Rear Selfie -> automatically closes Dual Preview and switches to Rear Selfie Shell
-      await tester.tap(find.byKey(const ValueKey('fold_v2_quick_rear_selfie')));
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(find.byKey(const ValueKey('fold_v2_rear_selfie_shell')), findsOneWidget);
-      expect(bridge.externalCoordinator?.isDualPreviewActive, isFalse);
-
-      // Close Rear Selfie -> returns cleanly to unfolded side-by-side
-      await tester.tap(find.byKey(const ValueKey('fold_v2_rear_selfie_close_btn')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byKey(const ValueKey('fold_v2_side_panel')), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -508,8 +498,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(fakeAdapter.lastPresentationState?.aspectRatio, closeTo(1.0, 0.01));
 
-      // 2. Tap expand fullscreen -> blanks outer preview immediately & opens FoldFullScreenMediaViewer
-      await tester.tap(find.byKey(const ValueKey('fold_v2_expand_fullscreen_btn')));
+      // 2. Tap directly on the review preview image -> blanks outer preview & opens FoldFullScreenMediaViewer
+      expect(find.byKey(const ValueKey('fold_v2_expand_fullscreen_btn')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('fold_v2_review_preview')));
       await tester.pumpAndSettle();
       expect(fakeAdapter.isBlanked, isTrue);
       expect(bridge.externalCoordinator?.isDualPreviewActive, isFalse);
@@ -525,7 +516,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Round 2 fixes: Rear Selfie switches VIDEO->PHOTO->VIDEO + tap-focus layer, TRƯỚC-SAU picker in Fold V2, and inactive lifecycle blanks outer preview', (tester) async {
+    testWidgets('Round 2 & V2.2 fixes: inactive lifecycle blanks outer preview, TRƯỚC-SAU auto-activates on Căn lại, and Fold8 cover screen stays full-width with pinned chip', (tester) async {
       _setViewport(tester, const Size(816, 616));
       final fakeAdapter = FakeExternalDisplayAdapter(
         initialCapabilities: const WindowAreaCapabilities(
@@ -534,7 +525,21 @@ void main() {
           hasRearDisplayArea: true,
         ),
       );
+      final tmpDir = Directory.systemTemp.createTempSync('fulook_v22_test_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+      final savedPhotoFile = File('${tmpDir.path}/ref_shot.png');
+      savedPhotoFile.writeAsBytesSync(samplePhoto1);
+
       final store = SessionReviewStore(sessionId: 'round2_checks');
+      store.beginCapture(
+        capturedAt: DateTime(2026, 12, 26, 11, 0),
+        tempFilePath: savedPhotoFile.path,
+        previewBytes: samplePhoto1,
+        initialStatus: SessionMediaStatus.saved,
+        locationTitle: 'Ba Đình',
+      );
       late CameraScreenDebugBridge bridge;
       await tester.pumpWidget(
         MaterialApp(
@@ -568,36 +573,32 @@ void main() {
       await bridge.externalCoordinator?.stopDualPreview();
       await tester.pump(const Duration(milliseconds: 60));
 
-      // 2. TRƯỚC-SAU mode renders compare picker strip cleanly inside Fold V2 Side-by-Side
-      await tester.tap(find.text('TRƯỚC-SAU'));
+      // 2. Tapping "Căn lại" on a real saved photo directly enters TRƯỚC-SAU with that exact photo!
+      await tester.tap(find.byKey(const ValueKey('fold_v2_ghost_btn')));
       await tester.pump(const Duration(milliseconds: 180));
-      expect(find.byKey(const ValueKey('compare_recent_picker_strip')), findsOneWidget);
+      expect(store.pinnedId, isNotNull);
+      expect(store.ghostEnabled, isTrue);
+      // Compare picker strip should NOT show because the reference photo is already pre-selected!
+      expect(find.byKey(const ValueKey('compare_recent_picker_strip')), findsNothing);
 
-      // 3. Switch to VIDEO, then open Quick Settings -> tap "Tự chụp" (Rear Selfie)
-      await tester.tap(find.text('VIDEO'));
-      await tester.pump(const Duration(milliseconds: 160));
-      await tester.tap(find.byKey(const ValueKey('fold_v2_tab_quick')));
-      await tester.pump(const Duration(milliseconds: 120));
-      await tester.tap(find.byKey(const ValueKey('fold_v2_quick_rear_selfie')));
+      // 3. Fold shut to Fold8 outer cover screen (416x657):
+      //    - Viewfinder spans FULL 416dp width (ZERO side borders!)
+      //    - Pinned reference photo stays visible via fold_v2_cover_pinned_chip!
+      _setViewport(tester, const Size(416, 657));
       await tester.pump(const Duration(milliseconds: 220));
-
-      // Rear Selfie shell mounts with tap-to-focus + pinch gesture layer
-      expect(find.byKey(const ValueKey('fold_v2_rear_selfie_shell')), findsOneWidget);
-      expect(find.byKey(const ValueKey('fold_v2_rear_selfie_gesture_layer')), findsOneWidget);
-
-      // Tapping viewfinder triggers focus cleanly without exception
-      await tester.tap(find.byKey(const ValueKey('fold_v2_rear_selfie_gesture_layer')));
-      await tester.pump(const Duration(milliseconds: 100));
-
-      // Close Rear Selfie -> exits cleanly back to Side-by-Side
-      await tester.tap(find.byKey(const ValueKey('fold_v2_rear_selfie_close_btn')));
-      await tester.pump(const Duration(milliseconds: 220));
-      expect(find.byKey(const ValueKey('fold_v2_rear_selfie_shell')), findsNothing);
-      expect(find.byKey(const ValueKey('fold_v2_side_panel')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fold_v2_side_panel')), findsNothing);
+      expect(find.byKey(const ValueKey('fold_v2_cover_pinned_chip')), findsOneWidget);
+      final coverVf = find.byWidgetPredicate(
+        (w) => w is ColoredBox && w.color == Colors.black && w.key is GlobalKey,
+      );
+      expect(coverVf, findsOneWidget);
+      final coverVfRect = tester.getRect(coverVf);
+      expect(coverVfRect.left, closeTo(0.0, 0.5));
+      expect(coverVfRect.width, closeTo(416.0, 0.5));
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Fold/Tablet UX V2.1: Left preview + Right controls default, ZERO preview shift on Ratio popover, 1-tap Ảnh ngang/Ảnh dọc sync, and 2-mode Outer Screen selector', (tester) async {
+    testWidgets('Fold/Tablet UX V2.2: Maximized Left preview + Right controls, compact Ratio/Orient dropdown (ZERO shift), and direct Outer Preview toggle (no Rear Selfie)', (tester) async {
       _setViewport(tester, const Size(816, 616));
       final fakeAdapter = FakeExternalDisplayAdapter(
         initialCapabilities: const WindowAreaCapabilities(
@@ -606,7 +607,7 @@ void main() {
           hasRearDisplayArea: true,
         ),
       );
-      final store = SessionReviewStore(sessionId: 'v21_ux');
+      final store = SessionReviewStore(sessionId: 'v22_ux');
       late CameraScreenDebugBridge bridge;
       await tester.pumpWidget(
         MaterialApp(
@@ -624,56 +625,49 @@ void main() {
       bridge.enableDemoMode();
       await tester.pump(const Duration(milliseconds: 120));
 
-      // 1. Default Fold8/Tablet layout puts Camera Preview on LEFT and Controls+Panel on RIGHT
+      // 1. Default Fold8/Tablet layout maximizes Left Camera Preview with ZERO AI pill header above it
+      expect(find.byKey(const ValueKey('fold_v2_orient_toggle_btn')), findsNothing);
       final panelRect = tester.getRect(find.byKey(const ValueKey('fold_v2_side_panel')));
-      final orientBtnRect = tester.getRect(find.byKey(const ValueKey('fold_v2_orient_toggle_btn')));
-      expect(orientBtnRect.left, lessThan(panelRect.left));
-      expect(panelRect.right, closeTo(816.0, 2.0));
-
-      // 2. Opening Ratio bar floats inside Right Panel with ZERO movement of Left Camera Preview!
       final vfFinder = find.byType(ClipRRect).first;
       final vfRectBefore = tester.getRect(vfFinder);
+      expect(vfRectBefore.left, lessThan(panelRect.left));
+      expect(panelRect.right, closeTo(816.0, 2.0));
+
+      // 2. Single Ratio/Orientation icon opens floating popover inside Right Panel with ZERO preview shift!
       await tester.tap(find.byKey(const ValueKey('fold_v2_top_ratio_btn')));
       await tester.pump(const Duration(milliseconds: 120));
       expect(find.byKey(const ValueKey('fold_v2_floating_picker_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fold_v2_ratio_orient_land')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fold_v2_ratio_orient_port')), findsOneWidget);
       final vfRectAfter = tester.getRect(vfFinder);
       expect(vfRectAfter, equals(vfRectBefore));
 
-      // Close ratio popover by tapping ratio button again
+      // 3. Tapping Portrait / Landscape inside Ratio popover syncs exact signed ratio to outer preview!
+      await bridge.externalCoordinator?.toggleDualPreview(aspectRatio: 4 / 3);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.tap(find.byKey(const ValueKey('fold_v2_ratio_orient_port')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(fakeAdapter.lastPresentationState?.aspectRatio, closeTo(3 / 4, 0.01));
+      expect(fakeAdapter.lastPresentationState?.headerLabel, contains('DỌC'));
+
+      await tester.tap(find.byKey(const ValueKey('fold_v2_ratio_orient_land')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(fakeAdapter.lastPresentationState?.aspectRatio, closeTo(4 / 3, 0.01));
+      expect(fakeAdapter.lastPresentationState?.headerLabel, contains('NGANG'));
+
+      // Close popover
       await tester.tap(find.byKey(const ValueKey('fold_v2_top_ratio_btn')));
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.byKey(const ValueKey('fold_v2_floating_picker_card')), findsNothing);
 
-      // 3. 1-tap Ảnh ngang <-> Ảnh dọc toggles orientation & syncs exact signed ratio to outer preview!
-      await bridge.externalCoordinator?.toggleDualPreview(aspectRatio: 4 / 3);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('Ảnh ngang · 4:3'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('fold_v2_orient_toggle_btn')));
-      await tester.pump(const Duration(milliseconds: 120));
-      expect(find.text('Ảnh dọc · 3:4'), findsOneWidget);
-      expect(fakeAdapter.lastPresentationState?.aspectRatio, closeTo(3 / 4, 0.01));
-      expect(fakeAdapter.lastPresentationState?.headerLabel, contains('DỌC'));
-
-      // Toggle back to Ảnh ngang
-      await tester.tap(find.byKey(const ValueKey('fold_v2_orient_toggle_btn')));
-      await tester.pump(const Duration(milliseconds: 120));
-      expect(find.text('Ảnh ngang · 4:3'), findsOneWidget);
-      expect(fakeAdapter.lastPresentationState?.aspectRatio, closeTo(4 / 3, 0.01));
-      expect(fakeAdapter.lastPresentationState?.headerLabel, contains('NGANG'));
-
-      // 4. Tapping top Outer Screen button opens clear 2-mode selector popover
+      // 4. Top Outer Screen icon toggles Dual Preview directly (NO Rear Selfie mode / popover)
+      expect(bridge.externalCoordinator?.isDualPreviewActive, isTrue);
       await tester.tap(find.byKey(const ValueKey('fold_v2_top_dual_btn')));
-      await tester.pump(const Duration(milliseconds: 120));
-      expect(find.byKey(const ValueKey('fold_v2_outer_mode_popover')), findsOneWidget);
-      expect(find.byKey(const ValueKey('fold_v2_outer_mode_dual_btn')), findsOneWidget);
-      expect(find.byKey(const ValueKey('fold_v2_outer_mode_selfie_btn')), findsOneWidget);
-
-      // Selecting Mode 2 ("Chụp trực tiếp bằng màn ngoài") launches Rear Selfie with orientation pill
-      await tester.tap(find.byKey(const ValueKey('fold_v2_outer_mode_selfie_btn')));
-      await tester.pump(const Duration(milliseconds: 220));
-      expect(find.byKey(const ValueKey('fold_v2_rear_selfie_shell')), findsOneWidget);
-      expect(find.byKey(const ValueKey('fold_v2_rear_selfie_orient_btn')), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(bridge.externalCoordinator?.isDualPreviewActive, isFalse);
+      expect(find.byKey(const ValueKey('fold_v2_outer_mode_popover')), findsNothing);
+      expect(find.byKey(const ValueKey('fold_v2_rear_selfie_shell')), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

@@ -7,6 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fulook/config/app_links.dart';
 import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/seasonal_icon_service.dart';
+import 'package:fulook/theme/fulook_theme.dart';
+import 'package:fulook/widgets/fulook_seasonal_icon_banner.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -430,6 +433,11 @@ void main() {
       );
       expect(setCalls, ['christmas']);
       expect(nativeCurrentIcon, 'christmas');
+      expect(
+        svc.latestAnnouncementNotifier.value?.icon,
+        SeasonalIconId.christmas,
+      );
+      final firstId = svc.latestAnnouncementNotifier.value!.id;
 
       // Second sync on the same holiday should see getCurrentIcon == christmas and skip.
       await svc.initializeAndSync(
@@ -437,6 +445,7 @@ void main() {
         remoteUrl: 'invalid://skip',
       );
       expect(setCalls, ['christmas']);
+      expect(svc.latestAnnouncementNotifier.value?.id, firstId);
     });
 
     test('reverts iOS Home Screen icon to default when user disables seasonal auto toggle',
@@ -499,5 +508,69 @@ void main() {
       expect(setCalls, ['default']);
       expect(nativeCurrentIcon, 'default');
     });
+
+    testWidgets(
+      'FulookSeasonalIconBannerHost renders celebratory card cleanly across compact/phone/Fold screens and auto-dismisses',
+      (tester) async {
+        for (final size in const [
+          Size(320, 568),
+          Size(396, 858),
+          Size(816, 616),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          SeasonalIconService.instance.debugResetForTest();
+
+          await tester.pumpWidget(
+            MaterialApp(
+              key: UniqueKey(),
+              theme: buildFulookTheme(
+                size.width < 360
+                    ? FulookThemeMode.dark
+                    : FulookThemeMode.soft,
+              ),
+              builder: (context, child) => FulookSeasonalIconBannerHost(
+                displayDuration: const Duration(milliseconds: 600),
+                child: child ?? const SizedBox.shrink(),
+              ),
+              home: const Scaffold(body: Center(child: Text('HOME'))),
+            ),
+          );
+          await tester.pump();
+          expect(
+            find.byKey(const ValueKey('fulook_seasonal_icon_banner')),
+            findsNothing,
+          );
+
+          SeasonalIconService.instance.debugEmitAnnouncement(
+            SeasonalIconId.tet,
+            occasionName: 'Tết Nguyên Đán',
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+
+          expect(
+            find.byKey(const ValueKey('fulook_seasonal_icon_banner')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('fulook_seasonal_banner_icon')),
+            findsOneWidget,
+          );
+          expect(find.textContaining('Chúc Mừng Năm Mới'), findsOneWidget);
+
+          // Auto-dismisses cleanly after displayDuration + fade out
+          await tester.pump(const Duration(milliseconds: 700));
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(
+            find.byKey(const ValueKey('fulook_seasonal_icon_banner')),
+            findsNothing,
+          );
+          expect(tester.takeException(), isNull);
+        }
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      },
+    );
   });
 }

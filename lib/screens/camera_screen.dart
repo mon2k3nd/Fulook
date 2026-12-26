@@ -4578,6 +4578,11 @@ class _CameraScreenState extends State<CameraScreen>
     setState(() {
       _cameraMode = mode;
       _ghostEnabled = mode == CameraMode.compare;
+      if (prevMode == CameraMode.compare &&
+          mode != CameraMode.compare &&
+          _sessionReviewStore.ghostEnabled) {
+        _sessionReviewStore.exitGhost();
+      }
       if (prevMode == CameraMode.compare || mode == CameraMode.compare) {
         _ghostPhotoPath = null;
         _ghostMeasuredPath = null;
@@ -9241,7 +9246,9 @@ class _CameraScreenState extends State<CameraScreen>
                 FoldGhostImageLayer(
                   store: _sessionReviewStore,
                   suppressForCurrentMode:
-                      _cameraMode != CameraMode.photo || _isRecordingVideo,
+                      (_ghostPhotoPath != null && _ghostPhotoPath!.isNotEmpty) ||
+                          _cameraMode != CameraMode.photo ||
+                          _isRecordingVideo,
                 ),
                 if (_cameraMode == CameraMode.scan)
                   _buildScanFramingGuide(geo),
@@ -9298,6 +9305,9 @@ class _CameraScreenState extends State<CameraScreen>
                 if (_externalCoordinator.isDualPreviewActive ||
                     (_sessionReviewStore.ghostEnabled &&
                         _cameraMode == CameraMode.photo &&
+                        !_isRecordingVideo) ||
+                    (_sessionReviewStore.pinnedItem != null &&
+                        !(_lastFoldDecision?.isSideBySide ?? false) &&
                         !_isRecordingVideo))
                   Positioned(
                     top: safeTopInVf,
@@ -9311,15 +9321,24 @@ class _CameraScreenState extends State<CameraScreen>
                             onStop: () =>
                                 unawaited(_externalCoordinator.stopDualPreview()),
                           ),
-                          if (_sessionReviewStore.ghostEnabled &&
-                              _cameraMode == CameraMode.photo &&
-                              !_isRecordingVideo)
+                          if ((_sessionReviewStore.ghostEnabled &&
+                                  _cameraMode == CameraMode.photo &&
+                                  !_isRecordingVideo) ||
+                              (_sessionReviewStore.pinnedItem != null &&
+                                  !(_lastFoldDecision?.isSideBySide ?? false)))
                             const SizedBox(height: 6),
                         ],
                         if (_sessionReviewStore.ghostEnabled &&
                             _cameraMode == CameraMode.photo &&
                             !_isRecordingVideo)
                           FoldGhostControlPill(store: _sessionReviewStore),
+                        if (_sessionReviewStore.pinnedItem != null &&
+                            !(_lastFoldDecision?.isSideBySide ?? false) &&
+                            !_isRecordingVideo)
+                          _buildCoverPinnedReferenceChip(
+                            colors,
+                            _sessionReviewStore.pinnedItem!,
+                          ),
                       ],
                     ),
                   ),

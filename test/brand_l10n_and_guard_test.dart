@@ -122,11 +122,12 @@ void main() {
         'packages/camera_avfoundation/darwin/camera_avfoundation/Sources/camera_avfoundation/DefaultCamera.swift',
       ).readAsStringSync();
 
-      // iOS 17/18 secure screen guard must use full-frame bounds, leftView, and TextLayoutCanvas/.last (never .first)
+      // iOS screen guard must strictly use official UIKit APIs (NEVER reparent UIWindow.layer into UITextField)
       expect(appDelegate, contains('isLocalScreenSecureEnabled'));
-      expect(appDelegate, contains('TextLayoutCanvas'));
-      expect(appDelegate, contains('field.layer.sublayers?.last'));
-      expect(appDelegate.contains('field.layer.sublayers?.first'), isFalse);
+      expect(appDelegate, contains('capturedDidChangeNotification'));
+      expect(appDelegate, contains('screen.isCaptured'));
+      expect(appDelegate.contains('addSublayer(window.layer)'), isFalse);
+      expect(appDelegate.contains('field.layer.sublayers'), isFalse);
       expect(appDelegate, contains('alert.preferredStyle == .alert'));
 
       // iOS hardware CoreMotion orientation channel (works even when iOS Portrait Lock is ON)
@@ -270,6 +271,14 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));
+    });
+
+    test('iOS AppDelegate never reparents UIWindow.layer into UITextField (prevents iOS 17/18/26 black screen)', () {
+      final swift = File('ios/Runner/AppDelegate.swift').readAsStringSync();
+      expect(swift, isNot(contains('addSublayer(window.layer)')));
+      expect(swift, isNot(contains('window.layer.superlayer')));
+      expect(swift, contains('capturedDidChangeNotification'));
+      expect(swift, contains('screen.isCaptured'));
     });
   });
 }

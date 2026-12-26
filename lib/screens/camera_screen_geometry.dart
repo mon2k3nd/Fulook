@@ -477,6 +477,15 @@ class _CameraGeometry {
           final vfH = math.min(rawH, middleH);
           final vfTop = topChromeEnd + (middleH - vfH) / 2.0;
           vfRect = Rect.fromLTWH(0.0, vfTop, screenW, vfH);
+        } else if (aspectRatio != CameraAspectRatio.ratio1_1 &&
+            flexHinge == null &&
+            rawH <= screenH + 1.0) {
+          // Short, wider cover screens (e.g. Fold8 outer 416×657): keep the
+          // live viewfinder 100% edge-to-edge full width with ZERO side borders,
+          // letting translucent top/bottom chrome float cleanly over the edges.
+          final vfH = math.min(rawH, screenH);
+          final vfTop = math.min(topChromeEnd, math.max(0.0, screenH - vfH));
+          vfRect = Rect.fromLTWH(0.0, vfTop, screenW, vfH);
         } else {
           final vfH = middleH;
           final vfW = math.min(screenW, middleH * portraitRatio);

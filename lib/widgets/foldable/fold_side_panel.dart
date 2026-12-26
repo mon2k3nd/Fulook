@@ -73,6 +73,7 @@ class FoldSidePanel extends StatefulWidget {
     required this.onDeleteItem,
     required this.onPickExternalReference,
     required this.onOpenPendingScanReview,
+    this.onToggleAlignCompare,
     this.videoThumbCache = const {},
   });
 
@@ -97,6 +98,7 @@ class FoldSidePanel extends StatefulWidget {
   final ValueChanged<SessionMediaItem> onDeleteItem;
   final VoidCallback onPickExternalReference;
   final VoidCallback onOpenPendingScanReview;
+  final ValueChanged<SessionMediaItem>? onToggleAlignCompare;
   final Map<String, Uint8List> videoThumbCache;
 
   @override
@@ -104,35 +106,7 @@ class FoldSidePanel extends StatefulWidget {
 }
 
 class _FoldSidePanelState extends State<FoldSidePanel> {
-  final TransformationController _zoomController = TransformationController();
-  bool _isZoomedIn = false;
   bool _showEvSubSlider = false;
-  String? _lastZoomItemId;
-
-  @override
-  void dispose() {
-    _zoomController.dispose();
-    super.dispose();
-  }
-
-  void _resetZoomIfItemChanged(String? itemId) {
-    if (_lastZoomItemId != itemId) {
-      _lastZoomItemId = itemId;
-      _zoomController.value = Matrix4.identity();
-      _isZoomedIn = false;
-    }
-  }
-
-  void _toggleDoubleTapZoom() {
-    HapticFeedback.selectionClick();
-    if (_isZoomedIn) {
-      _zoomController.value = Matrix4.identity();
-      setState(() => _isZoomedIn = false);
-    } else {
-      _zoomController.value = Matrix4.diagonal3Values(2.2, 2.2, 1.0);
-      setState(() => _isZoomedIn = true);
-    }
-  }
 
   Color _panelBg(FulookColors c) {
     if (c.isDark) return c.bgElevated;
@@ -167,12 +141,12 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _buildSegmentedTabHeader(colors, activeTab),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
             Expanded(
               child: activeTab == FoldSidePanelTab.recent
                   ? _buildRecentReviewTab(colors)
@@ -209,8 +183,8 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 160),
               curve: Curves.easeOutCubic,
-              constraints: const BoxConstraints(minHeight: 38),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              constraints: const BoxConstraints(minHeight: 32),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
               decoration: BoxDecoration(
                 color: active ? colors.bgElevated : Colors.transparent,
                 borderRadius: BorderRadius.circular(999),
@@ -271,7 +245,6 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
   Widget _buildRecentReviewTab(FulookColors colors) {
     final store = widget.store;
     final selected = store.selectedItem;
-    _resetZoomIfItemChanged(selected?.id);
 
     if (widget.isRecordingVideo) {
       return _buildRecordingStatusPanel(colors);
@@ -313,60 +286,19 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
                 else
                   GestureDetector(
                     key: const ValueKey('fold_v2_review_preview'),
-                    onDoubleTap: selected.isVideo ? null : _toggleDoubleTapZoom,
-                    child: InteractiveViewer(
-                      transformationController: _zoomController,
-                      panEnabled: !selected.isVideo && _isZoomedIn,
-                      scaleEnabled: !selected.isVideo,
-                      minScale: 1.0,
-                      maxScale: 3.5,
-                      onInteractionEnd: (_) {
-                        final s = _zoomController.value.getMaxScaleOnAxis();
-                        final nowZoomed = s > 1.05;
-                        if (nowZoomed != _isZoomedIn) {
-                          setState(() => _isZoomedIn = nowZoomed);
-                        }
-                      },
-                      child: _buildMediaVisual(colors, selected, highRes: true),
-                    ),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      widget.onOpenFullScreenItem(selected);
+                    },
+                    child: _buildMediaVisual(colors, selected, highRes: true),
                   ),
 
                 // Top-left status badge (Pending / Failed / Pinned / Saved)
                 Positioned(
-                  top: 10,
-                  left: 10,
+                  top: 8,
+                  left: 8,
                   child: _buildStatusPill(colors, selected, isPinned),
-                ),
-
-                // Top-right expand fullscreen button (44x44 accessible hit target)
-                Positioned(
-                  top: 6,
-                  right: 6,
-                  child: Semantics(
-                    button: true,
-                    label: AppStrings.t('Xem toàn màn hình', 'Open full screen'),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        key: const ValueKey('fold_v2_expand_fullscreen_btn'),
-                        onTap: () => widget.onOpenFullScreenItem(selected),
-                        borderRadius: BorderRadius.circular(999),
-                        child: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: colors.bgElevated.withValues(alpha: 0.90),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            Icons.fullscreen_rounded,
-                            size: 20,
-                            color: colors.ink,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
                 ),
 
                 // Bottom-right "+N ảnh mới" pill when pinned / viewing older shot
@@ -435,16 +367,16 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
             ),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
 
-        // Horizontal 3-5 thumbnail strip (current session items)
+        // Horizontal thumbnail strip (current session items)
         SizedBox(
-          height: 58,
+          height: 48,
           child: ListView.separated(
             key: const ValueKey('fold_v2_thumb_strip'),
             scrollDirection: Axis.horizontal,
             itemCount: thumbItems.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            separatorBuilder: (_, _) => const SizedBox(width: 6),
             itemBuilder: (_, idx) {
               final item = thumbItems[idx];
               final isSelected = item.id == selected.id;
@@ -456,8 +388,8 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
                   store.selectItem(item.id);
                 },
                 child: Container(
-                  width: 58,
-                  height: 58,
+                  width: 48,
+                  height: 48,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
@@ -526,7 +458,7 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
             },
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
 
         // Selected item's OWN location & timestamp metadata + overflow actions
         Row(
@@ -587,15 +519,12 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
                 color: colors.bgCard,
                 onSelected: (value) => _handleOverflowAction(value, selected),
                 itemBuilder: (_) => <PopupMenuEntry<String>>[
-                  if (!selected.isVideo)
-                    PopupMenuItem(
-                      value: 'zoom',
-                      child: Text(
-                        _isZoomedIn
-                            ? AppStrings.t('Thu về vừa khung', 'Fit to frame')
-                            : AppStrings.t('Phóng to 1:1', 'Zoom 1:1'),
-                      ),
+                  PopupMenuItem(
+                    value: 'fullscreen',
+                    child: Text(
+                      AppStrings.t('Xem toàn màn hình', 'View full screen'),
                     ),
+                  ),
                   if (store.canCompareInPanel)
                     PopupMenuItem(
                       value: 'compare',
@@ -644,9 +573,9 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
             ),
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
 
-        // Bottom 2-pill actions: [Ghim / Bỏ ghim] & [Căn lại]
+        // Bottom 2-pill actions: [Ghim / Bỏ ghim] & [Căn lại (Trước-Sau)]
         Row(
           children: [
             Expanded(
@@ -674,7 +603,7 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
               child: _buildActionPill(
                 key: const ValueKey('fold_v2_ghost_btn'),
                 colors: colors,
-                icon: Icons.layers_outlined,
+                icon: Icons.compare_rounded,
                 label: AppStrings.t('Căn lại', 'Align'),
                 active: isGhostActive,
                 activeBg: sageBg,
@@ -682,7 +611,11 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
                 enabled: selected.canPin || store.pinnedItem != null,
                 onTap: () {
                   HapticFeedback.selectionClick();
-                  store.toggleGhost(selected.id);
+                  if (widget.onToggleAlignCompare != null) {
+                    widget.onToggleAlignCompare!(selected);
+                  } else {
+                    store.toggleGhost(selected.id);
+                  }
                 },
               ),
             ),
@@ -694,8 +627,8 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
 
   void _handleOverflowAction(String action, SessionMediaItem selected) {
     switch (action) {
-      case 'zoom':
-        _toggleDoubleTapZoom();
+      case 'fullscreen':
+        widget.onOpenFullScreenItem(selected);
         break;
       case 'compare':
         widget.store.toggleInPanelCompare();
@@ -1153,7 +1086,6 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
     final s = widget.settings;
     final ext = widget.externalCoordinator;
     final canDual = ext.canShowDualPreviewControl;
-    final canSelfie = ext.canShowRearSelfieControl;
     final cols = widget.decision.quickPanelColumns;
 
     final timerLabel = s.timerSeconds > 0
@@ -1257,27 +1189,14 @@ class _FoldSidePanelState extends State<FoldSidePanel> {
           active: s.colorFilter != CameraFilterPreset.none,
           onTap: widget.callbacks.onCycleFilter,
         ),
-      if (canSelfie)
-        _QuickSettingTileSpec(
-          key: const ValueKey('fold_v2_quick_rear_selfie'),
-          icon: Icons.portrait_rounded,
-          title: AppStrings.t('Tự chụp', 'Rear selfie'),
-          subtitle: ext.isRearSelfieActive
-              ? AppStrings.t('Đang bật', 'Active')
-              : AppStrings.t('Camera sau', 'Rear camera'),
-          active: ext.isRearSelfieActive,
-          enabled: !widget.isRecordingVideo,
-          onTap: widget.callbacks.onToggleRearSelfie,
-        )
-      else
-        _QuickSettingTileSpec(
-          key: const ValueKey('fold_v2_quick_stamp_studio'),
-          icon: Icons.style_outlined,
-          title: AppStrings.t('Mẫu dấu', 'Stamp'),
-          subtitle: AppStrings.t('Tùy chỉnh', 'Customize'),
-          active: false,
-          onTap: widget.callbacks.onOpenStampStudio,
-        ),
+      _QuickSettingTileSpec(
+        key: const ValueKey('fold_v2_quick_stamp_studio'),
+        icon: Icons.style_outlined,
+        title: AppStrings.t('Mẫu dấu', 'Stamp'),
+        subtitle: AppStrings.t('Tùy chỉnh', 'Customize'),
+        active: false,
+        onTap: widget.callbacks.onOpenStampStudio,
+      ),
     ];
 
     return Column(
