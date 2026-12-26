@@ -20,6 +20,13 @@
 # Keep CameraX (camera_android_camerax) classes
 -keep class androidx.camera.** { *; }
 
+# Keep Jetpack WindowManager & OEM WindowExtensions reflection classes (Fulook Fold V2)
+-keep class androidx.window.layout.** { *; }
+-keep class androidx.window.area.** { *; }
+-keep class androidx.window.core.** { *; }
+-keep class androidx.window.extensions.** { *; }
+-dontwarn androidx.window.extensions.**
+
 # Keep Media3 Transformer / Effect / ExoPlayer classes (video watermark burn-in & video_player_android)
 -keep class androidx.media3.transformer.** { *; }
 -keep class androidx.media3.effect.** { *; }

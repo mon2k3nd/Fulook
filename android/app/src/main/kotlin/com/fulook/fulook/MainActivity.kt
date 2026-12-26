@@ -253,6 +253,7 @@ class MainActivity : FlutterActivity() {
     private var pendingLaunchMode: String? = null
     private var cameraLensChannel: MethodChannel? = null
     private var integrityBridge: IntegrityBridge? = null
+    private var foldableWindowBridge: FoldableWindowBridge? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -625,6 +626,9 @@ class MainActivity : FlutterActivity() {
         // 13. Hardware-Backed Android Keystore HMAC-SHA256 & Anti-Tamper Integrity Channel
         integrityBridge = IntegrityBridge(this).also { it.register(messenger) }
 
+        // 13b. Jetpack WindowManager FoldingFeature & WindowAreaController Bridge (Fulook Fold V2)
+        foldableWindowBridge = FoldableWindowBridge(this).also { it.register(messenger) }
+
         // 14. Daily 21:00 Reminder AlarmManager & Permission MethodChannel
         MethodChannel(messenger, DAILY_REMINDER_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -879,6 +883,7 @@ class MainActivity : FlutterActivity() {
         if (envSink != null && !envActive) {
             startEnvListener()
         }
+        foldableWindowBridge?.onStart()
     }
 
     private var secureScreenDesired = false
@@ -1266,6 +1271,7 @@ class MainActivity : FlutterActivity() {
         pauseGnssListener()
         pauseLevelListener()
         pauseEnvListener()
+        foldableWindowBridge?.onStop(isChangingConfigurations)
         // Never switch launcher <activity-alias> during configuration changes,
         // active system pickers/dialogs, or video watermark burn jobs, because
         // some Android OEM launchers terminate the task when the active alias
@@ -1319,6 +1325,8 @@ class MainActivity : FlutterActivity() {
         cancelAllTransformers()
         integrityBridge?.dispose()
         integrityBridge = null
+        foldableWindowBridge?.dispose()
+        foldableWindowBridge = null
         cameraLensChannel = null
         appUpdateChannel = null
         installStateListener?.let { listener ->
@@ -2888,6 +2896,7 @@ class MainActivity : FlutterActivity() {
 
     private fun stopEnvListener() {
         pauseEnvListener()
+        foldableWindowBridge?.onStop(isChangingConfigurations)
         envSink = null
         latestEnvPressureHpa = null
         latestEnvAmbientTempC = null
@@ -2971,6 +2980,8 @@ class MainActivity : FlutterActivity() {
         val quarterTurns = call.argument<Int>("quarterTurns") ?: 0
         val mirror = call.argument<Boolean>("mirror") ?: false
         val targetRatio = call.argument<Double>("targetRatio")
+        val exactOutputAspectRatio = call.argument<Double>("exactOutputAspectRatio")
+            ?.takeIf { it.isFinite() && it in 0.25..4.0 }
         val colorMatrixList = call.argument<List<Double>>("colorMatrix")
         val quality = (call.argument<Int>("quality") ?: 92).coerceIn(50, 100)
         val gpsLat = call.argument<Double>("gpsLatitude")
@@ -3092,16 +3103,22 @@ class MainActivity : FlutterActivity() {
                 var cropW = bw
                 var cropH = bh
 
-                if (targetRatio != null && targetRatio > 0.0) {
-                    val isLandscapePhoto = bw > bh
-                    val effectiveRatio = if (isLandscapePhoto) 1.0 / targetRatio else targetRatio
+                val effectiveRatio: Double? = when {
+                    exactOutputAspectRatio != null -> exactOutputAspectRatio
+                    targetRatio != null && targetRatio > 0.0 -> {
+                        val isLandscapePhoto = bw > bh
+                        if (isLandscapePhoto) 1.0 / targetRatio else targetRatio
+                    }
+                    else -> null
+                }
+                if (effectiveRatio != null && effectiveRatio > 0.0) {
                     val curRatio = bw.toDouble() / bh.toDouble()
                     if (kotlin.math.abs(curRatio - effectiveRatio) > 0.01) {
                         if (curRatio > effectiveRatio) {
                             cropW = (bh * effectiveRatio).toInt().coerceIn(1, bw)
                             cropLeft = ((bw - cropW) / 2).coerceAtLeast(0)
                         } else {
-                            cropH = (bw / effectiveRatio).toInt().coerceIn(1, bh)
+                            cropH = (bw / effectiveRatio).toInt().coerceAtLeast(1).coerceAtMost(bh)
                             cropTop = ((bh - cropH) / 2).coerceAtLeast(0)
                         }
                     }

@@ -12,8 +12,12 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fulook/foldable/external_preview_coordinator.dart';
+import 'package:fulook/foldable/fold_layout_policy.dart';
+import 'package:fulook/foldable/session_review_store.dart';
 import 'package:fulook/l10n/app_strings.dart';
 import 'package:fulook/main.dart';
 import 'package:fulook/models/settings_model.dart';
@@ -34,6 +38,12 @@ import 'package:fulook/services/watermark_service.dart';
 import 'package:fulook/theme/fulook_theme.dart';
 import 'package:fulook/widgets/camera/camera_hud_widgets.dart';
 import 'package:fulook/widgets/camera/camera_picker_bars.dart';
+import 'package:fulook/widgets/foldable/fold_fullscreen_viewer.dart';
+import 'package:fulook/widgets/foldable/fold_ghost_overlay.dart';
+import 'package:fulook/widgets/foldable/fold_rear_selfie_shell.dart';
+import 'package:fulook/widgets/foldable/fold_side_panel.dart';
+import 'package:fulook/widgets/foldable/fold_split_divider.dart';
+import 'package:fulook/widgets/foldable/fold_tabletop_bottom_deck.dart';
 import 'package:fulook/widgets/fulook_coach_marks.dart';
 import 'package:fulook/widgets/fulook_feedback.dart';
 import 'package:fulook/widgets/fulook_intro_overlay.dart';
@@ -41,6 +51,7 @@ import 'package:fulook/widgets/fulook_watermark_widget.dart';
 
 part 'camera_screen_geometry.dart';
 part 'camera_screen_deck.dart';
+part 'camera_screen_fold_v2.dart';
 
 enum CameraMode { photo, video, compare, scan }
 
@@ -106,6 +117,12 @@ class CameraScreenDebugBridge {
   final List<ResolutionPreset> Function() getPhotoResolutionFallbacks;
   final int Function() getFlyingThumbCount;
   final void Function(String path)? loadCompareReferenceForTest;
+  final SessionReviewStore? sessionReviewStore;
+  final ExternalPreviewCoordinator? externalCoordinator;
+  final FoldLayoutDecision? Function()? getLastFoldDecision;
+  final void Function(List<FoldFeatureData>? features)? setDebugFoldFeatures;
+  final void Function(bool? isLeftHold)? setDebugLandscapeLeftHold;
+  final void Function(FoldPanelSide side)? setFoldPanelSideForTest;
 
   const CameraScreenDebugBridge({
     required this.enableDemoMode,
@@ -119,14 +136,35 @@ class CameraScreenDebugBridge {
     required this.getPhotoResolutionFallbacks,
     required this.getFlyingThumbCount,
     this.loadCompareReferenceForTest,
+    this.sessionReviewStore,
+    this.externalCoordinator,
+    this.getLastFoldDecision,
+    this.setDebugFoldFeatures,
+    this.setDebugLandscapeLeftHold,
+    this.setFoldPanelSideForTest,
   });
 }
 
 /// Minimalist, flagship field-camera screen for FULOOK.
 class CameraScreen extends StatefulWidget {
   final void Function(CameraScreenDebugBridge bridge)? debugBridgeCallback;
+  @visibleForTesting
+  final ExternalDisplayAdapter? externalDisplayAdapter;
+  @visibleForTesting
+  final SessionReviewStore? sessionReviewStore;
+  @visibleForTesting
+  final List<FoldFeatureData>? debugFoldFeatures;
+  @visibleForTesting
+  final bool? debugLandscapeLeftHold;
 
-  const CameraScreen({super.key, this.debugBridgeCallback});
+  const CameraScreen({
+    super.key,
+    this.debugBridgeCallback,
+    this.externalDisplayAdapter,
+    this.sessionReviewStore,
+    this.debugFoldFeatures,
+    this.debugLandscapeLeftHold,
+  });
 
   @override
   State<CameraScreen> createState() => _CameraScreenState();
@@ -207,7 +245,18 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isComparePickerOpen = false;
   List<File> _compareRecentPhotos = const [];
   bool _isLoadingCompareRecent = false;
-  bool _foldRecentPaneExpanded = true;
+  late final SessionReviewStore _sessionReviewStore;
+  bool _ownsSessionReviewStore = false;
+  late final ExternalPreviewCoordinator _externalCoordinator;
+  FoldPanelSide _foldPanelSide = FoldPanelSide.right;
+  bool _foldPanelCollapsed = false;
+  bool _wasFoldWideSplitActive = false;
+  bool? _foldCaptureLandscapeOverride;
+  bool _isFoldOuterModeBarOpen = false;
+  final Map<String, double> _foldSplitFractionsByClass = {};
+  FoldLayoutDecision? _lastFoldDecision;
+  List<FoldFeatureData>? _debugFoldFeaturesOverride;
+  bool? _debugLandscapeLeftHoldOverride;
   final Map<String, Uint8List> _videoThumbCache = {};
   final Set<String> _videoThumbLoading = {};
   bool _compareSplitMode = false;
@@ -427,6 +476,7 @@ class _CameraScreenState extends State<CameraScreen>
   int _sessionUnseenCaptures = 0;
 
   final GlobalKey _stageStackKey = GlobalKey();
+  final GlobalKey _viewfinderStageKey = GlobalKey();
   final GlobalKey _galleryThumbKey = GlobalKey();
   final List<_FlyingThumbFlight> _flyingThumbs = [];
   Future<void> _photoSaveQueue = Future<void>.value();
@@ -489,6 +539,9 @@ class _CameraScreenState extends State<CameraScreen>
   Timer? _focusHideTimer;
   Timer? _zoomCollapseTimer;
   Timer? _countdownTimer;
+  Stopwatch? _countdownStopwatch;
+  int _countdownTotalSeconds = 0;
+  int _countdownTicks = 0;
   Timer? _toastTimer;
 
   bool get _hasHardwareZoom =>
@@ -638,7 +691,11 @@ class _CameraScreenState extends State<CameraScreen>
         shortestLogical = view.physicalSize.shortestSide / view.devicePixelRatio;
       }
     }
-    final isUnfoldedWide = shortestLogical != null && shortestLogical >= 600.0;
+    final hasFoldHardware = _externalCoordinator.capabilities.hasRearDisplayArea ||
+        _externalCoordinator.nativeFoldingFeatures.isNotEmpty ||
+        (_debugFoldFeaturesOverride?.isNotEmpty ?? false);
+    final isUnfoldedWide =
+        (shortestLogical != null && shortestLogical >= 600.0) || hasFoldHardware;
     _lastUnfoldedWide = isUnfoldedWide;
     return isUnfoldedWide
         ? _unlockOrientations()
@@ -806,6 +863,22 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   void initState() {
     super.initState();
+    _debugFoldFeaturesOverride = widget.debugFoldFeatures;
+    _debugLandscapeLeftHoldOverride = widget.debugLandscapeLeftHold;
+    if (widget.sessionReviewStore != null) {
+      _sessionReviewStore = widget.sessionReviewStore!;
+      _ownsSessionReviewStore = false;
+    } else {
+      _sessionReviewStore = SessionReviewStore();
+      _ownsSessionReviewStore = true;
+    }
+    _sessionReviewStore.addListener(_handleFoldV2SessionStoreChanged);
+    _externalCoordinator = ExternalPreviewCoordinator(
+      adapter: widget.externalDisplayAdapter,
+    );
+    _externalCoordinator.addListener(_handleFoldV2ExternalStateChanged);
+    unawaited(_externalCoordinator.initialize());
+    unawaited(_loadFoldV2Preferences());
     _zoomGlideAnim.addListener(_onZoomGlideTick);
     _zoomGlideAnim.addStatusListener(_onZoomGlideStatus);
     _zoomFlingAnim.addListener(_onZoomFlingTick);
@@ -883,6 +956,21 @@ class _CameraScreenState extends State<CameraScreen>
           },
           simulateSavedCapture: ({String? path, bool isVideo = false}) {
             if (!mounted) return;
+            final now = DateTime.now();
+            _sessionReviewStore.beginCapture(
+              capturedAt: now,
+              tempFilePath: path,
+              isVideo: isVideo,
+              isDemo: path == null,
+              initialStatus: SessionMediaStatus.saved,
+              locationTitle: _extractFoldLocationTitle(
+                _currentAddress ?? LocationService.instance.currentAddress,
+              ),
+              locationSubtitle: _extractFoldLocationSubtitle(
+                _currentAddress ?? LocationService.instance.currentAddress,
+                now,
+              ),
+            );
             setState(() {
               if (path != null && path.isNotEmpty) {
                 _latestThumbnailPath = path;
@@ -909,6 +997,21 @@ class _CameraScreenState extends State<CameraScreen>
           getFlyingThumbCount: () => _flyingThumbs.length,
           loadCompareReferenceForTest: (path) =>
               unawaited(_selectCompareReferencePhoto(path)),
+          sessionReviewStore: _sessionReviewStore,
+          externalCoordinator: _externalCoordinator,
+          getLastFoldDecision: () => _lastFoldDecision,
+          setDebugFoldFeatures: (features) {
+            if (!mounted) return;
+            setState(() => _debugFoldFeaturesOverride = features);
+          },
+          setDebugLandscapeLeftHold: (isLeftHold) {
+            if (!mounted) return;
+            setState(() => _debugLandscapeLeftHoldOverride = isLeftHold);
+          },
+          setFoldPanelSideForTest: (side) {
+            if (!mounted) return;
+            setState(() => _foldPanelSide = side);
+          },
         ),
       );
     }
@@ -963,6 +1066,7 @@ class _CameraScreenState extends State<CameraScreen>
     _isFilterBarOpen = false;
     _isRatioBarOpen = false;
     _isFlashBarOpen = false;
+    _isFoldOuterModeBarOpen = false;
     _isZoomDialExpanded = false;
     _zoomCollapseTimer?.cancel();
     _cancelNativeZoomAnimation();
@@ -1207,6 +1311,7 @@ class _CameraScreenState extends State<CameraScreen>
       _aspectAnim.forward(from: 0.0);
     }
     _lastAspectRatio = nextAspect;
+    _syncDualPreviewLiveState();
     _syncHardwareSensors();
     unawaited(_syncVolumeShutter());
 
@@ -2434,6 +2539,11 @@ class _CameraScreenState extends State<CameraScreen>
       }
     } else if (state == AppLifecycleState.inactive) {
       unawaited(_syncVolumeShutter(forceEnabled: false, keepScreenOn: false));
+      if (_externalCoordinator.isDualPreviewActive) {
+        unawaited(
+          _externalCoordinator.updateDualPreviewState(privacyBlanked: true),
+        );
+      }
     } else if (state == AppLifecycleState.resumed) {
       _handleAppResumed();
     }
@@ -2459,6 +2569,7 @@ class _CameraScreenState extends State<CameraScreen>
     _isFilterBarOpen = false;
     _isRatioBarOpen = false;
     _isFlashBarOpen = false;
+    _isFoldOuterModeBarOpen = false;
     _isZoomDialExpanded = false;
     _isDraggingZoomDial = false;
     _isPinchZooming = false;
@@ -2470,6 +2581,7 @@ class _CameraScreenState extends State<CameraScreen>
     _quickToolsDrawerAnim.value = 0.0;
     unawaited(_syncVolumeShutter(forceEnabled: false, keepScreenOn: false));
     unawaited(_setCameraScreenSecure(false));
+    unawaited(_externalCoordinator.enterPrivacyCurtain());
     if (_countdownRemaining > 0) _cancelCountdown();
     if (_isRecordingVideo) await _quietly(_stopVideoRecording);
     LocationService.instance.approximateLocationNotifier
@@ -2572,6 +2684,11 @@ class _CameraScreenState extends State<CameraScreen>
     if (_subscribedRoute?.isCurrent ?? true) _lockPortrait();
     _syncHardwareSensors();
     unawaited(_syncVolumeShutter(keepScreenOn: true));
+    if (!_isRoutePaused && _externalCoordinator.isDualPreviewActive) {
+      unawaited(
+        _externalCoordinator.updateDualPreviewState(privacyBlanked: false),
+      );
+    }
     if (_currentAddress == null || _currentPosition == null) {
       final loc = LocationService.instance;
       _currentPosition ??= loc.currentPosition;
@@ -2615,8 +2732,17 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  void _handleFoldV2SessionStoreChanged() => _onFoldV2SessionStoreChanged();
+  void _handleFoldV2ExternalStateChanged() => _onFoldV2ExternalStateChanged();
+
   @override
   void dispose() {
+    _sessionReviewStore.removeListener(_handleFoldV2SessionStoreChanged);
+    if (_ownsSessionReviewStore) {
+      _sessionReviewStore.dispose();
+    }
+    _externalCoordinator.removeListener(_handleFoldV2ExternalStateChanged);
+    _externalCoordinator.dispose();
     _deferredPauseDisposeTimer?.cancel();
     _deferredPauseDisposeTimer = null;
     _deferredUpdateTimer?.cancel();
@@ -2787,6 +2913,7 @@ class _CameraScreenState extends State<CameraScreen>
       if (_isRatioBarOpen) {
         _isFilterBarOpen = false;
         _isFlashBarOpen = false;
+        _isFoldOuterModeBarOpen = false;
         _isBottomQuickMenuOpen = false;
         _bottomQuickMenuAnim.reverse();
         _isQuickToolsOpen = false;
@@ -2858,6 +2985,7 @@ class _CameraScreenState extends State<CameraScreen>
       if (_isFilterBarOpen) {
         _isRatioBarOpen = false;
         _isFlashBarOpen = false;
+        _isFoldOuterModeBarOpen = false;
         _isBottomQuickMenuOpen = false;
         _bottomQuickMenuAnim.reverse();
         _isQuickToolsOpen = false;
@@ -3295,6 +3423,7 @@ class _CameraScreenState extends State<CameraScreen>
     _isPushingRoute = true;
     if (_countdownRemaining > 0) _cancelCountdown();
     _closeQuickTools();
+    await _externalCoordinator.enterPrivacyCurtain();
     HapticFeedback.lightImpact();
 
     _pauseCameraSensorsForRoute();
@@ -5032,26 +5161,51 @@ class _CameraScreenState extends State<CameraScreen>
 
   void _startCountdown(int seconds) {
     _closeQuickTools();
-    setState(() => _countdownRemaining = seconds);
+    final total = seconds.clamp(1, 30);
+    _countdownTotalSeconds = total;
+    _countdownTicks = 0;
+    _countdownStopwatch = Stopwatch()..start();
+    setState(() => _countdownRemaining = total);
+    _syncDualPreviewLiveState();
     _playTickAudio();
     _countdownTimer?.cancel();
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+    _countdownTimer = Timer.periodic(const Duration(milliseconds: 100), (t) {
       if (!mounted) {
         t.cancel();
+        _countdownStopwatch?.stop();
+        _countdownStopwatch = null;
         return;
       }
-      if (_countdownRemaining <= 1) {
+      final sw = _countdownStopwatch;
+      if (sw == null) {
         t.cancel();
         _countdownTimer = null;
+        return;
+      }
+      _countdownTicks++;
+      // Combine monotonic wall-clock elapsed time (zero drift across fold,
+      // unfold, or rotation transitions) with timer ticks for test determinism.
+      final elapsedMs = math.max(sw.elapsedMilliseconds, _countdownTicks * 100);
+      final remaining = (_countdownTotalSeconds - (elapsedMs ~/ 1000))
+          .clamp(0, _countdownTotalSeconds);
+      if (remaining <= 0) {
+        t.cancel();
+        _countdownTimer = null;
+        _countdownStopwatch?.stop();
+        _countdownStopwatch = null;
+        _countdownTotalSeconds = 0;
+        _countdownTicks = 0;
         setState(() => _countdownRemaining = 0);
+        _syncDualPreviewLiveState();
         if (!_isAppPaused &&
             !_isRoutePaused &&
             _cameraMode != CameraMode.video &&
             !_isRecordingVideo) {
           unawaited(_executePhotoCapture());
         }
-      } else {
-        setState(() => _countdownRemaining--);
+      } else if (remaining != _countdownRemaining) {
+        setState(() => _countdownRemaining = remaining);
+        _syncDualPreviewLiveState();
         _playTickAudio();
       }
     });
@@ -5328,6 +5482,17 @@ class _CameraScreenState extends State<CameraScreen>
         break;
       case ScanReviewOutcome.savedImages:
         final savedCount = scanResult.savedFiles.length;
+        final scanSavedAt = DateTime.now();
+        final scanAddr = _currentAddress ?? LocationService.instance.currentAddress;
+        for (final savedScanFile in scanResult.savedFiles) {
+          _sessionReviewStore.beginCapture(
+            capturedAt: scanSavedAt,
+            tempFilePath: savedScanFile.path,
+            initialStatus: SessionMediaStatus.saved,
+            locationTitle: _extractFoldLocationTitle(scanAddr),
+            locationSubtitle: _extractFoldLocationSubtitle(scanAddr, scanSavedAt),
+          );
+        }
         setState(() {
           _pendingScanPages.clear();
           if (savedCount > 0) {
@@ -5498,8 +5663,13 @@ class _CameraScreenState extends State<CameraScreen>
   void _cancelCountdown() {
     _countdownTimer?.cancel();
     _countdownTimer = null;
+    _countdownStopwatch?.stop();
+    _countdownStopwatch = null;
+    _countdownTotalSeconds = 0;
+    _countdownTicks = 0;
     if (mounted && _countdownRemaining != 0) {
       setState(() => _countdownRemaining = 0);
+      _syncDualPreviewLiveState();
       HapticFeedback.lightImpact();
       _showMicroToast(AppStrings.t('Đã hủy hẹn giờ', 'Timer cancelled'));
     }
@@ -5579,7 +5749,20 @@ class _CameraScreenState extends State<CameraScreen>
   }) {
     if (!mounted) return;
     final geo = _aspectTargetGeo;
-    final vf = geo?.vfRect ?? const Rect.fromLTWH(20, 120, 280, 360);
+    Rect vf = geo?.vfRect ?? const Rect.fromLTWH(20, 120, 280, 360);
+    final stackBox =
+        _stageStackKey.currentContext?.findRenderObject() as RenderBox?;
+    final vfBox =
+        _viewfinderStageKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stackBox != null &&
+        vfBox != null &&
+        stackBox.hasSize &&
+        vfBox.hasSize) {
+      final vfTopLeft = stackBox.globalToLocal(
+        vfBox.localToGlobal(Offset.zero),
+      );
+      vf = vfTopLeft & vfBox.size;
+    }
     final startSide = math.min(96.0, vf.width * 0.28).clamp(56.0, 96.0);
     final startRect = Rect.fromCenter(
       center: vf.center,
@@ -5593,8 +5776,6 @@ class _CameraScreenState extends State<CameraScreen>
       46.0,
       46.0,
     );
-    final stackBox =
-        _stageStackKey.currentContext?.findRenderObject() as RenderBox?;
     final thumbBox =
         _galleryThumbKey.currentContext?.findRenderObject() as RenderBox?;
     if (stackBox != null &&
@@ -5647,6 +5828,19 @@ class _CameraScreenState extends State<CameraScreen>
       HapticFeedback.heavyImpact();
       unawaited(_playShutterAudio());
       _shutterFlashAnim.forward(from: 0.0);
+      final now = DateTime.now();
+      _sessionReviewStore.beginCapture(
+        capturedAt: now,
+        isDemo: true,
+        initialStatus: SessionMediaStatus.saved,
+        locationTitle: _extractFoldLocationTitle(
+          _currentAddress ?? LocationService.instance.currentAddress,
+        ),
+        locationSubtitle: _extractFoldLocationSubtitle(
+          _currentAddress ?? LocationService.instance.currentAddress,
+          now,
+        ),
+      );
       _launchFlyToGalleryAnimation(isDemo: true);
       if (showDemoToast) _showMicroToast(AppStrings.t('Đã chụp (Demo)', 'Captured (Demo)'));
       return true;
@@ -5685,8 +5879,12 @@ class _CameraScreenState extends State<CameraScreen>
         }
       }
       _lastTakePictureAt = DateTime.now();
-      final captureQuarterTurns =
-          _effectiveQuarterTurnsFor(_aspectTargetGeo?.isLandscape ?? false);
+      final bool isWideFoldCapture =
+          (_lastFoldDecision?.usesFoldV2Shell ?? false) &&
+              !(_lastFoldDecision?.isRearSelfieOuter ?? false);
+      final captureQuarterTurns = isWideFoldCapture
+          ? 0
+          : _effectiveQuarterTurnsFor(_aspectTargetGeo?.isLandscape ?? false);
       final isFront = _isFrontCameraActive;
       final bool needFrontScreenFlash =
           isFront &&
@@ -5751,16 +5949,34 @@ class _CameraScreenState extends State<CameraScreen>
       final zoomLevel = _currentZoomLevel;
       final seq = ++_captureSeq;
       final shouldMirror = isFront && settings.mirrorFrontCamera;
-      final Size fullRefSize = _aspectTargetGeo?.vfRect.size ??
-          (mounted ? MediaQuery.sizeOf(context) : const Size(390, 844));
+      final vfRenderBox =
+          _viewfinderStageKey.currentContext?.findRenderObject() as RenderBox?;
+      final Size fullRefSize = (vfRenderBox != null &&
+              vfRenderBox.hasSize &&
+              !vfRenderBox.size.isEmpty)
+          ? vfRenderBox.size
+          : (_aspectTargetGeo?.vfRect.size ??
+              (mounted ? MediaQuery.sizeOf(context) : const Size(390, 844)));
       final double? fullScreenPortraitRatio =
           settings.aspectRatio == CameraAspectRatio.ratioFull
               ? (fullRefSize.shortestSide / math.max(1.0, fullRefSize.longestSide))
               : null;
+      final double? exactOutputAspectRatio =
+          _computeExactFoldOutputAspectRatio(settings, fullRefSize);
       final String? beforePhotoPath =
           (_cameraMode == CameraMode.compare || _ghostEnabled)
               ? _ghostPhotoPath
               : null;
+      final sessionItem = _sessionReviewStore.beginCapture(
+        capturedAt: timestamp,
+        tempFilePath: rawFile.path,
+        initialStatus: SessionMediaStatus.pending,
+        locationTitle: _extractFoldLocationTitle(address),
+        locationSubtitle: _extractFoldLocationSubtitle(address, timestamp),
+        latitude: position?.latitude,
+        longitude: position?.longitude,
+        accuracyMeters: position?.accuracy,
+      );
 
       if (mounted) {
         setState(() {
@@ -5781,6 +5997,7 @@ class _CameraScreenState extends State<CameraScreen>
         await Future<void>.delayed(const Duration(milliseconds: 16));
         await _processAndSavePhotoInBackground(
           seq: seq,
+          sessionItemId: sessionItem.id,
           rawFilePath: rawFile.path,
           settings: settings,
           position: position,
@@ -5794,6 +6011,7 @@ class _CameraScreenState extends State<CameraScreen>
           mirrorPhoto: shouldMirror,
           captureQuarterTurns: captureQuarterTurns,
           fullScreenPortraitRatio: fullScreenPortraitRatio,
+          exactOutputAspectRatio: exactOutputAspectRatio,
           beforePhotoPath: beforePhotoPath,
         );
       });
@@ -5890,8 +6108,9 @@ class _CameraScreenState extends State<CameraScreen>
     } catch (_) {}
   }
 
-  Future<void> _processAndSavePhotoInBackground({
+  Future<bool> _processAndSavePhotoInBackground({
     required int seq,
+    String? sessionItemId,
     required String rawFilePath,
     required SettingsModel settings,
     Position? position,
@@ -5905,11 +6124,13 @@ class _CameraScreenState extends State<CameraScreen>
     required bool mirrorPhoto,
     int captureQuarterTurns = 0,
     double? fullScreenPortraitRatio,
+    double? exactOutputAspectRatio,
     String? beforePhotoPath,
   }) async {
     final rawFile = File(rawFilePath);
     File? stampedTempFile;
     File? compareTempFile;
+    bool shouldDeleteRawFile = true;
     final pendingMeta = _buildMediaMetadata(
       timestamp: timestamp,
       settings: settings,
@@ -5928,6 +6149,7 @@ class _CameraScreenState extends State<CameraScreen>
         'mirrorPhoto': mirrorPhoto,
         'captureQuarterTurns': captureQuarterTurns,
         'fullScreenPortraitRatio': ?fullScreenPortraitRatio,
+        'exactOutputAspectRatio': ?exactOutputAspectRatio,
       }),
     );
     try {
@@ -5937,6 +6159,9 @@ class _CameraScreenState extends State<CameraScreen>
       ]);
       final isCompliant = results[0] as bool;
       if (!isCompliant) {
+        if (sessionItemId != null) {
+          _sessionReviewStore.removeById(sessionItemId);
+        }
         if (mounted && _latestThumbnailPath == rawFilePath) {
           setState(() {
             _latestThumbnailPath = null;
@@ -5944,7 +6169,7 @@ class _CameraScreenState extends State<CameraScreen>
           });
           unawaited(_loadMediaSummary());
         }
-        return;
+        return false;
       }
       final rawBytes = results[1] as Uint8List;
       final previewHash = (settings.showWatermark && settings.showHash)
@@ -5965,6 +6190,7 @@ class _CameraScreenState extends State<CameraScreen>
         mirrorPhoto: mirrorPhoto,
         captureQuarterTurns: captureQuarterTurns,
         fullScreenPortraitRatio: fullScreenPortraitRatio,
+        exactOutputAspectRatio: exactOutputAspectRatio,
       );
 
       final File fileToSave;
@@ -6004,6 +6230,12 @@ class _CameraScreenState extends State<CameraScreen>
 
       var latestSavedPath = savedFile.path;
       var savedCount = 1;
+      if (sessionItemId != null) {
+        _sessionReviewStore.markSaved(
+          sessionItemId,
+          finalFilePath: savedFile.path,
+        );
+      }
 
       if (beforePhotoPath != null && beforePhotoPath != savedFile.path) {
         final beforeFile = File(beforePhotoPath);
@@ -6068,8 +6300,40 @@ class _CameraScreenState extends State<CameraScreen>
           _showMicroToast(AppStrings.t('Đã đặt làm ảnh Trước — chụp ảnh Sau để đối chiếu', 'Set as Before photo — capture After photo to compare'));
         }
       }
+      return true;
     } catch (e) {
       debugPrint('Background photo save failed: $e');
+      if (sessionItemId != null) {
+        final rawStillExists = await rawFile.exists().catchError((_) => false);
+        if (rawStillExists) {
+          shouldDeleteRawFile = false;
+        }
+        _sessionReviewStore.markFailed(
+          sessionItemId,
+          errorMessage: e.toString(),
+          retryCallback: rawStillExists
+              ? () => _processAndSavePhotoInBackground(
+                    seq: seq,
+                    sessionItemId: sessionItemId,
+                    rawFilePath: rawFilePath,
+                    settings: settings,
+                    position: position,
+                    address: address,
+                    compassHeading: compassHeading,
+                    gnss: gnss,
+                    env: env,
+                    securityVerifyFuture: Future<bool>.value(true),
+                    timestamp: timestamp,
+                    zoomLevel: zoomLevel,
+                    mirrorPhoto: mirrorPhoto,
+                    captureQuarterTurns: captureQuarterTurns,
+                    fullScreenPortraitRatio: fullScreenPortraitRatio,
+                    exactOutputAspectRatio: exactOutputAspectRatio,
+                    beforePhotoPath: beforePhotoPath,
+                  )
+              : null,
+        );
+      }
       if (mounted) {
         if (_latestThumbnailPath == rawFilePath) {
           setState(() {
@@ -6085,11 +6349,14 @@ class _CameraScreenState extends State<CameraScreen>
           ),
         );
       }
+      return false;
     } finally {
-      unawaited(StorageService.instance.dequeuePendingCapture(rawFilePath));
+      if (shouldDeleteRawFile) {
+        unawaited(StorageService.instance.dequeuePendingCapture(rawFilePath));
+        await _deleteQuietly(rawFile);
+      }
       await _deleteQuietly(compareTempFile);
       await _deleteQuietly(stampedTempFile);
-      await _deleteQuietly(rawFile);
     }
   }
 
@@ -6483,11 +6750,25 @@ class _CameraScreenState extends State<CameraScreen>
     final snap = _videoStart;
     _videoStart = null;
     final pos = snap?.position ?? _currentPosition ?? loc.currentPosition;
+    final vidAddr = snap?.address ?? _currentAddress ?? loc.currentAddress;
+    final vidTs = snap?.timestamp ?? DateTime.now();
+    final vidSessionItem = _sessionReviewStore.beginCapture(
+      capturedAt: vidTs,
+      tempFilePath: recordedFile.path,
+      isVideo: true,
+      initialStatus: SessionMediaStatus.pending,
+      locationTitle: _extractFoldLocationTitle(vidAddr),
+      locationSubtitle: _extractFoldLocationSubtitle(vidAddr, vidTs),
+      latitude: pos?.latitude,
+      longitude: pos?.longitude,
+      accuracyMeters: pos?.accuracy,
+    );
     unawaited(_processAndSaveVideoInBackground(
+      sessionItemId: vidSessionItem.id,
       rawVideoPath: recordedFile.path,
       settings: snap?.settings ?? SettingsController.instance.settings,
       position: pos,
-      address: snap?.address ?? _currentAddress ?? loc.currentAddress,
+      address: vidAddr,
       compassHeading: snap?.heading ??
           _compassHeadingNotifier.value ??
           loc.effectiveHeading(pos),
@@ -6497,7 +6778,7 @@ class _CameraScreenState extends State<CameraScreen>
           : (loc.currentEnvironment.hasData
               ? loc.currentEnvironment
               : _currentEnv),
-      timestamp: snap?.timestamp ?? DateTime.now(),
+      timestamp: vidTs,
       zoomLevel: snap?.zoom ?? _currentZoomLevel,
       targetAspectRatio: snap?.targetAspectRatio,
       quarterTurns: snap?.quarterTurns ?? 0,
@@ -6508,6 +6789,7 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _processAndSaveVideoInBackground({
+    String? sessionItemId,
     required String rawVideoPath,
     required SettingsModel settings,
     Position? position,
@@ -6594,6 +6876,12 @@ class _CameraScreenState extends State<CameraScreen>
         await _deleteQuietly(burnedTempFile);
       }
       unawaited(StorageService.instance.clearPendingVideoDraftMetadata());
+      if (sessionItemId != null) {
+        _sessionReviewStore.markSaved(
+          sessionItemId,
+          finalFilePath: savedVideo.path,
+        );
+      }
 
       if (mounted) {
         setState(() {
@@ -6617,6 +6905,12 @@ class _CameraScreenState extends State<CameraScreen>
       }
       HapticFeedback.mediumImpact();
     } catch (e) {
+      if (sessionItemId != null) {
+        _sessionReviewStore.markFailed(
+          sessionItemId,
+          errorMessage: e.toString(),
+        );
+      }
       if (mounted) {
         _showMicroToast(
           FulookFeedback.friendlyError(
@@ -6659,7 +6953,8 @@ class _CameraScreenState extends State<CameraScreen>
     final bool wantTopAd = !ProService.instance.isPro &&
         settings.aspectRatio != CameraAspectRatio.ratioFull &&
         !_isRecordingVideo &&
-        !_isDemoMode;
+        !_isDemoMode &&
+        !_externalCoordinator.isRearSelfieActive;
     final bool topAdActive = wantTopAd && _isTopAdShowing;
     final bool isDarkStage =
         settings.aspectRatio == CameraAspectRatio.ratio16_9 ||
@@ -6711,11 +7006,25 @@ class _CameraScreenState extends State<CameraScreen>
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
+                final effectivePadding = topAdActive
+                    ? mediaPadding.copyWith(top: 0)
+                    : mediaPadding;
+                final double topFeatureOffsetY = topAdActive
+                    ? math.max(
+                        0.0,
+                        MediaQuery.sizeOf(context).height -
+                            constraints.maxHeight,
+                      )
+                    : 0.0;
+                final foldDecision = _computeFoldV2Decision(
+                  context,
+                  Size(constraints.maxWidth, constraints.maxHeight),
+                  effectivePadding,
+                  featureOffsetY: topFeatureOffsetY,
+                );
                 final targetGeo = _CameraGeometry.compute(
                   constraints: constraints,
-                  padding: topAdActive
-                      ? mediaPadding.copyWith(top: 0)
-                      : mediaPadding,
+                  padding: effectivePadding,
                   aspectRatio: settings.aspectRatio,
                   displayFeatures: MediaQuery.displayFeaturesOf(context),
                 );
@@ -6742,8 +7051,11 @@ class _CameraScreenState extends State<CameraScreen>
                   : targetGeo;
               final quarterTurns = _effectiveQuarterTurnsFor(geo.isLandscape);
               final iconTurns = geo.isLandscape ? 0.0 : _animatedRotationTurns;
-              final statusOverDark = isDarkStage ||
-                  (geo.isLandscape ? geo.vfRect.top < geo.safeTop : geo.anyOver);
+              final statusOverDark = !foldDecision.usesFoldV2Shell &&
+                  (isDarkStage ||
+                      (geo.isLandscape
+                          ? geo.vfRect.top < geo.safeTop
+                          : geo.anyOver));
               final overlayStyle = statusOverDark
                   ? baseOverlay.copyWith(
                       statusBarIconBrightness: Brightness.light,
@@ -6760,7 +7072,34 @@ class _CameraScreenState extends State<CameraScreen>
                   ? (geo.screenW * 0.48).clamp(260.0, 360.0)
                   : (geo.screenW * 0.75).clamp(236.0, 340.0);
 
-              final Widget mainCameraCanvas = Stack(
+              final Widget mainCameraCanvas = foldDecision.isRearSelfieOuter
+                  ? _buildFoldV2RearSelfieShell(
+                      colors: colors,
+                      settings: settings,
+                      safePadding: effectivePadding,
+                      baseGeo: geo,
+                      decision: foldDecision,
+                    )
+                  : foldDecision.isTabletopMode
+                      ? _buildFoldV2TabletopShell(
+                          colors: colors,
+                          settings: settings,
+                          decision: foldDecision,
+                        )
+                      : foldDecision.isSideBySide
+                          ? _buildFoldV2SideBySideShell(
+                              colors: colors,
+                              settings: settings,
+                              decision: foldDecision,
+                            )
+                          : foldDecision.kind ==
+                                  FoldLayoutKind.coverLandscapeLeft
+                              ? _buildCoverLandscapeLeftShell(
+                                  colors: colors,
+                                  settings: settings,
+                                  geo: geo,
+                                )
+                              : Stack(
                 key: _stageStackKey,
                 fit: StackFit.expand,
                 children: [
@@ -6836,17 +7175,6 @@ class _CameraScreenState extends State<CameraScreen>
                         right: geo.rightRailTotalW,
                         bottom: geo.bottomDeckTotalH,
                         child: _buildComparePhotoPickerStrip(colors, geo),
-                      ),
-                    if (_shouldShowFoldRecentPane(context, geo))
-                      Positioned(
-                        left: geo.leftChromeEnd + 8.0,
-                        top: geo.safeTop + 10.0,
-                        bottom: geo.bottomDeckTotalH + 10.0,
-                        child: _buildFoldRecentPreviewPane(
-                          colors,
-                          geo,
-                          vertical: true,
-                        ),
                       ),
                     Positioned(
                       top: 0,
@@ -6929,7 +7257,9 @@ class _CameraScreenState extends State<CameraScreen>
                   _isFlashBarOpen ||
                   _isBottomQuickMenuOpen ||
                   _countdownRemaining > 0 ||
-                  _isRecordingVideo;
+                  _isRecordingVideo ||
+                  _externalCoordinator.isRearSelfieActive ||
+                  _externalCoordinator.isDualPreviewActive;
 
               final bool shouldBuildDrawer =
                   _isQuickToolsOpen || _quickToolsDrawerAnim.value > 0.001;
@@ -6950,7 +7280,11 @@ class _CameraScreenState extends State<CameraScreen>
                   canPop: !(blockBackBase || isZoomDialExpanded),
                   onPopInvokedWithResult: (didPop, _) {
                     if (didPop) return;
-                    if (_isQuickToolsOpen) {
+                    if (_externalCoordinator.isRearSelfieActive) {
+                      unawaited(_exitFoldV2RearSelfie());
+                    } else if (_externalCoordinator.isDualPreviewActive) {
+                      unawaited(_externalCoordinator.stopDualPreview());
+                    } else if (_isQuickToolsOpen) {
                       _closeQuickTools();
                     } else if (_isBottomQuickMenuOpen) {
                       _closeBottomQuickMenu();
@@ -8734,6 +9068,7 @@ class _CameraScreenState extends State<CameraScreen>
     final safeSideRight = math.max(10.0, geo.vfInsetRight - 4.0);
 
     return ColoredBox(
+      key: _viewfinderStageKey,
       color: Colors.black,
       child: ClipRect(
         child: LayoutBuilder(
@@ -8903,6 +9238,11 @@ class _CameraScreenState extends State<CameraScreen>
                   _buildSelfieFillLightOverlay(),
                 if (_ghostEnabled || _cameraMode == CameraMode.compare)
                   _buildGhostOverlayImage(colors, vfSize, geo),
+                FoldGhostImageLayer(
+                  store: _sessionReviewStore,
+                  suppressForCurrentMode:
+                      _cameraMode != CameraMode.photo || _isRecordingVideo,
+                ),
                 if (_cameraMode == CameraMode.scan)
                   _buildScanFramingGuide(geo),
                 if (settings.gridType == GridOverlayType.thirds)
@@ -8955,6 +9295,34 @@ class _CameraScreenState extends State<CameraScreen>
                     _compareSplitMode &&
                     _ghostPhotoPath != null)
                   _buildSplitCurtainHandle(colors, vfSize, geo),
+                if (_externalCoordinator.isDualPreviewActive ||
+                    (_sessionReviewStore.ghostEnabled &&
+                        _cameraMode == CameraMode.photo &&
+                        !_isRecordingVideo))
+                  Positioned(
+                    top: safeTopInVf,
+                    left: safeSideLeft + 4.0,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_externalCoordinator.isDualPreviewActive) ...[
+                          FoldDualPreviewActivePill(
+                            onStop: () =>
+                                unawaited(_externalCoordinator.stopDualPreview()),
+                          ),
+                          if (_sessionReviewStore.ghostEnabled &&
+                              _cameraMode == CameraMode.photo &&
+                              !_isRecordingVideo)
+                            const SizedBox(height: 6),
+                        ],
+                        if (_sessionReviewStore.ghostEnabled &&
+                            _cameraMode == CameraMode.photo &&
+                            !_isRecordingVideo)
+                          FoldGhostControlPill(store: _sessionReviewStore),
+                      ],
+                    ),
+                  ),
                 if (wmActive)
                   _buildLiveWatermarkOverlay(
                     settings,
@@ -10280,26 +10648,6 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  bool _shouldShowFoldRecentPane(BuildContext context, _CameraGeometry geo) {
-    if (_isRecordingVideo ||
-        _isQuickToolsOpen ||
-        _cameraMode == CameraMode.compare ||
-        geo.isFlexHalfOpened) {
-      return false;
-    }
-    final shortest = MediaQuery.sizeOf(context).shortestSide;
-    return shortest >= 600.0 && geo.screenW >= 600.0;
-  }
-
-  double _foldRecentPaneLeftInset(BuildContext context, _CameraGeometry geo) {
-    if (!geo.isLandscape ||
-        !_foldRecentPaneExpanded ||
-        !_shouldShowFoldRecentPane(context, geo)) {
-      return 0.0;
-    }
-    return geo.screenW >= 820.0 ? 196.0 : 156.0;
-  }
-
   Future<void> _ensureVideoThumbCached(String videoPath) async {
     if (videoPath.isEmpty ||
         _videoThumbCache.containsKey(videoPath) ||
@@ -10327,292 +10675,6 @@ class _CameraScreenState extends State<CameraScreen>
     } finally {
       _videoThumbLoading.remove(videoPath);
     }
-  }
-
-  List<String> _recentFoldPhotoPaths() {
-    final seen = <String>{};
-    final out = <String>[];
-    void addPath(String? p) {
-      if (p == null || p.isEmpty) return;
-      if (seen.add(p)) out.add(p);
-    }
-
-    addPath(_latestThumbnailPath);
-    addPath(_latestPhotoOnlyPath);
-    for (final f
-        in StorageService.instance.peekCachedPhotos ?? const <File>[]) {
-      addPath(f.path);
-      if (out.length >= 10) break;
-    }
-    return out;
-  }
-
-  Widget _buildFoldRecentPreviewPane(
-    FulookColors colors,
-    _CameraGeometry geo, {
-    required bool vertical,
-  }) {
-    final paths = _recentFoldPhotoPaths();
-    final isUltra = geo.screenW >= 820.0;
-    if (!_foldRecentPaneExpanded) {
-      return Align(
-        alignment: vertical ? Alignment.topLeft : Alignment.center,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: vertical ? 0.0 : 6.0),
-          child: GestureDetector(
-            key: const ValueKey('fold_recent_expand_pill'),
-            onTap: () {
-              HapticFeedback.selectionClick();
-              setState(() => _foldRecentPaneExpanded = true);
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.58),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.22),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.photo_library_outlined,
-                    size: 14,
-                    color: colors.sky,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    paths.isEmpty ? AppStrings.t('Chưa có ảnh', 'No photos yet') : AppStrings.t('Ảnh vừa chụp (${paths.length})', 'Recent photos (${paths.length})'),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    Widget thumbTile(String path, int idx, {double w = 58, double h = 58}) {
-      final isVid = StorageService.isVideo(path);
-      final vidBytes = isVid ? _videoThumbCache[path] : null;
-      if (isVid && vidBytes == null) {
-        unawaited(_ensureVideoThumbCached(path));
-      }
-      return GestureDetector(
-        key: ValueKey('fold_recent_thumb_$idx'),
-        onTap: () => unawaited(_openGallery()),
-        child: Container(
-          width: w,
-          height: h,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: idx == 0
-                  ? colors.sky
-                  : Colors.white.withValues(alpha: 0.22),
-              width: idx == 0 ? 1.8 : 1.0,
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: isVid
-              ? Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (vidBytes != null)
-                      Image.memory(
-                        vidBytes,
-                        fit: BoxFit.cover,
-                        cacheWidth: 320,
-                        gaplessPlayback: true,
-                      )
-                    else
-                      const ColoredBox(color: Color(0xFF1B2633)),
-                    Center(
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.52),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.play_arrow_rounded,
-                          size: 18,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                )
-              : Image.file(
-                  File(path),
-                  fit: BoxFit.cover,
-                  cacheWidth: 320,
-                  errorBuilder: (_, _, _) => const ColoredBox(
-                    color: Color(0xFF1E293B),
-                    child: Icon(
-                      Icons.broken_image_outlined,
-                          size: 18,
-                          color: Colors.white54,
-                        ),
-                      ),
-                    ),
-        ),
-      );
-    }
-
-    if (vertical) {
-      final paneW = isUltra ? 188.0 : 148.0;
-      return MediaQuery.withNoTextScaling(
-        child: Container(
-          key: const ValueKey('fold_recent_preview_pane'),
-          width: paneW,
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.62),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.16),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      AppStrings.t('Ảnh vừa chụp', 'Recent photos'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  GestureDetector(
-                    key: const ValueKey('fold_recent_collapse_btn'),
-                    onTap: () => setState(() => _foldRecentPaneExpanded = false),
-                    child: const Icon(
-                      Icons.chevron_left_rounded,
-                      size: 18,
-                      color: Colors.white70,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (paths.isEmpty)
-                Expanded(
-                  child: Center(
-                    child: Text(
-                      AppStrings.t('Chụp ảnh để xem trước tại đây', 'Take a photo to preview it here'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.65),
-                        fontSize: 11,
-                      ),
-                    ),
-                  ),
-                )
-              else ...[
-                thumbTile(paths.first, 0, w: double.infinity, h: isUltra ? 132 : 98),
-                if (paths.length > 1) ...[
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: GridView.builder(
-                      itemCount: paths.length - 1,
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        crossAxisSpacing: 6,
-                        mainAxisSpacing: 6,
-                      ),
-                      itemBuilder: (_, i) => thumbTile(paths[i + 1], i + 1),
-                    ),
-                  ),
-                ],
-              ],
-            ],
-          ),
-        ),
-      );
-    }
-
-    return MediaQuery.withNoTextScaling(
-      child: Container(
-        key: const ValueKey('fold_recent_preview_strip'),
-        margin: const EdgeInsets.only(bottom: 6),
-        padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.58),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.photo_library_outlined, size: 13, color: colors.sky),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    AppStrings.t('Ảnh vừa chụp', 'Recent photos'),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                GestureDetector(
-                  key: const ValueKey('fold_recent_collapse_btn'),
-                  onTap: () => setState(() => _foldRecentPaneExpanded = false),
-                  child: const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 18,
-                    color: Colors.white70,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              height: isUltra ? 64 : 52,
-              child: paths.isEmpty
-                  ? Center(
-                      child: Text(
-                        AppStrings.t('Chụp ảnh để xem nhanh tại đây', 'Take a photo to quick-view here'),
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.65),
-                          fontSize: 11,
-                        ),
-                      ),
-                    )
-                  : ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: paths.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (_, i) => thumbTile(
-                        paths[i],
-                        i,
-                        w: isUltra ? 64 : 52,
-                        h: isUltra ? 64 : 52,
-                      ),
-                    ),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   bool get _isComparePickingActive {
@@ -11325,7 +11387,7 @@ class _CameraScreenState extends State<CameraScreen>
     // away from the frame edge behind the translucent chrome).
     final double insetTop = margin;
     final double insetBottom = margin;
-    final double insetLeft = _foldRecentPaneLeftInset(context, geo) + margin;
+    final double insetLeft = margin;
     final double insetRight = margin;
 
     final top = isTop ? insetTop : null;
@@ -11451,7 +11513,7 @@ class _CameraScreenState extends State<CameraScreen>
       shortEdge: shortEdge,
       sizePercent: settings.miniMapSizePercent,
     );
-    final double insetLeft = _foldRecentPaneLeftInset(context, geo) + margin;
+    final double insetLeft = margin;
     return Positioned(
       left: isLeft ? insetLeft : null,
       right: isLeft ? null : margin,

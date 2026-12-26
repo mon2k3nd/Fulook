@@ -51,6 +51,18 @@ class FulookIntroOverlay extends StatefulWidget {
         FulookThemeMode.dark => 'assets/videos/intro_dark.mp4',
       };
 
+  /// The bundled MP4 intro assets are 9:16 portrait (`1080×1920`). Playing a
+  /// narrow portrait video inside a wide/near-square Fold inner screen or
+  /// tablet produces vertical pillarbox seams ("kẻ dọc") or severe cropping.
+  /// Only use the portrait MP4 on portrait phone / narrow cover screens;
+  /// unfolded Fold inner screens, tablets, and landscape viewports render the
+  /// seamless full-canvas emblem & aperture halo animation instead.
+  static bool shouldUseVideoForViewport(Size viewportSize) {
+    if (viewportSize.width <= 0 || viewportSize.height <= 0) return false;
+    final aspect = viewportSize.width / viewportSize.height;
+    return viewportSize.shortestSide < 560.0 && aspect <= 0.72;
+  }
+
   /// Resolves the effective [FulookThemeMode] from [explicit] or [context.fulook].
   static FulookThemeMode resolveThemeMode(
     BuildContext context, [
@@ -153,7 +165,11 @@ class _FulookIntroOverlayState extends State<FulookIntroOverlay>
     if (_started) return;
     _started = true;
 
+    final viewportSize = MediaQuery.sizeOf(context);
+    final viewportSupportsPortraitVideo =
+        FulookIntroOverlay.shouldUseVideoForViewport(viewportSize);
     final canUseVideo = widget.enableVideo &&
+        viewportSupportsPortraitVideo &&
         (widget.videoControllerFactory != null ||
             (!kIsWeb && (Platform.isAndroid || Platform.isIOS)));
     if (canUseVideo) {
@@ -376,8 +392,17 @@ class _FulookIntroOverlayState extends State<FulookIntroOverlay>
         final vw = videoSize.width > 0 ? videoSize.width : 1080.0;
         final vh = videoSize.height > 0 ? videoSize.height : 1920.0;
         final screenSize = MediaQuery.sizeOf(context);
-        final isPortrait = screenSize.height >= screenSize.width;
-        final fit = isPortrait ? BoxFit.cover : BoxFit.contain;
+        if (!FulookIntroOverlay.shouldUseVideoForViewport(screenSize)) {
+          // If the user unfolded or rotated to landscape mid-intro, transition
+          // cleanly to the seamless emblem animation so no vertical pillarbox
+          // stripe ever flashes on screen.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _usingVideo && !_finished) {
+              _startFallbackAnimation();
+            }
+          });
+          return ColoredBox(color: c.bgChrome);
+        }
 
         return IgnorePointer(
           ignoring: _isFadingOut,
@@ -393,16 +418,22 @@ class _FulookIntroOverlayState extends State<FulookIntroOverlay>
                   duration: const Duration(milliseconds: 140),
                   curve: Curves.easeOut,
                   child: isReady
-                      ? SizedBox.expand(
-                          child: FittedBox(
-                            fit: fit,
-                            clipBehavior: Clip.hardEdge,
-                            child: SizedBox(
-                              width: vw,
-                              height: vh,
-                              child: VideoPlayer(
-                                controller,
-                                key: const ValueKey('fulook_intro_video'),
+                      ? ClipRect(
+                          child: Transform.scale(
+                            // 2% overscan removes H.264 macroblock edge seams
+                            scale: 1.02,
+                            child: SizedBox.expand(
+                              child: FittedBox(
+                                fit: BoxFit.cover,
+                                clipBehavior: Clip.hardEdge,
+                                child: SizedBox(
+                                  width: vw,
+                                  height: vh,
+                                  child: VideoPlayer(
+                                    controller,
+                                    key: const ValueKey('fulook_intro_video'),
+                                  ),
+                                ),
                               ),
                             ),
                           ),

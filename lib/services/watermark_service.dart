@@ -728,6 +728,7 @@ class WatermarkService {
     bool mirrorPhoto = false,
     int captureQuarterTurns = 0,
     double? fullScreenPortraitRatio,
+    double? exactOutputAspectRatio,
   }) async {
     final hasCompassBurn =
         settings.showCompassHud &&
@@ -735,6 +736,12 @@ class WatermarkService {
         compassHeading.isFinite;
     final resolvedTargetRatio =
         _resolveTargetPortraitRatio(settings, fullScreenPortraitRatio);
+    final double? validExactAspect = (exactOutputAspectRatio != null &&
+            exactOutputAspectRatio.isFinite &&
+            exactOutputAspectRatio >= 0.25 &&
+            exactOutputAspectRatio <= 4.0)
+        ? exactOutputAspectRatio
+        : null;
 
     // Fast-path when watermark & compass HUD are OFF, no mirror, no rotation, no color filter, no crop target, and input is JPEG
     if (!settings.showWatermark &&
@@ -743,6 +750,7 @@ class WatermarkService {
         captureQuarterTurns == 0 &&
         settings.colorFilter.colorMatrix == null &&
         resolvedTargetRatio == null &&
+        validExactAspect == null &&
         _isJpegBytes(imageBytes)) {
       return imageBytes;
     }
@@ -765,6 +773,7 @@ class WatermarkService {
           mirrorPhoto: mirrorPhoto,
           captureQuarterTurns: captureQuarterTurns,
           fullScreenPortraitRatio: fullScreenPortraitRatio,
+          exactOutputAspectRatio: validExactAspect,
         );
         if (nativeResult != null && nativeResult.isNotEmpty) {
           return nativeResult;
@@ -787,6 +796,7 @@ class WatermarkService {
       mirrorPhoto: mirrorPhoto,
       captureQuarterTurns: captureQuarterTurns,
       fullScreenPortraitRatio: fullScreenPortraitRatio,
+      exactOutputAspectRatio: validExactAspect,
     );
 
     if (rendered.skippedNoOp) {
@@ -874,6 +884,7 @@ class WatermarkService {
     required bool mirrorPhoto,
     required int captureQuarterTurns,
     double? fullScreenPortraitRatio,
+    double? exactOutputAspectRatio,
   }) async {
     final hasCompassBurn =
         settings.showCompassHud &&
@@ -926,15 +937,17 @@ class WatermarkService {
           appliedExtraTurns == 1 || appliedExtraTurns == 3;
       double rawW = extraSwapsDims ? orientedH : orientedW;
       double rawH = extraSwapsDims ? orientedW : orientedH;
-      if (targetRatio != null && targetRatio > 0) {
-        final isLand = rawW > rawH;
-        final eff = isLand ? 1.0 / targetRatio : targetRatio;
+      final double? effectiveRatio = exactOutputAspectRatio ??
+          ((targetRatio != null && targetRatio > 0)
+              ? ((rawW > rawH) ? 1.0 / targetRatio : targetRatio)
+              : null);
+      if (effectiveRatio != null && effectiveRatio > 0) {
         final cur = rawW / math.max(1.0, rawH);
-        if ((cur - eff).abs() > 0.01) {
-          if (cur > eff) {
-            rawW = rawH * eff;
+        if ((cur - effectiveRatio).abs() > 0.01) {
+          if (cur > effectiveRatio) {
+            rawW = rawH * effectiveRatio;
           } else {
-            rawH = rawW / eff;
+            rawH = rawW / effectiveRatio;
           }
         }
       }
@@ -1215,6 +1228,7 @@ class WatermarkService {
         'quarterTurns': appliedExtraTurns,
         'mirror': mirrorPhoto,
         'targetRatio': targetRatio,
+        'exactOutputAspectRatio': ?exactOutputAspectRatio,
         'colorMatrix': filterMatrix,
         'quality': _jpegQuality,
         if (hasGps) 'gpsLatitude': position.latitude,
@@ -1934,6 +1948,7 @@ class WatermarkService {
     bool mirrorPhoto = false,
     int captureQuarterTurns = 0,
     double? fullScreenPortraitRatio,
+    double? exactOutputAspectRatio,
   }) async {
     ui.Codec? codec;
     ui.Image? photo;
@@ -1994,10 +2009,18 @@ class WatermarkService {
       final double baseH =
           swapDims ? photo.width.toDouble() : photo.height.toDouble();
       final isLandscape = baseW > baseH;
-      double? targetRatio =
-          _resolveTargetPortraitRatio(settings, fullScreenPortraitRatio);
-      if (targetRatio != null && isLandscape) {
-        targetRatio = 1.0 / targetRatio;
+      double? targetRatio;
+      if (exactOutputAspectRatio != null &&
+          exactOutputAspectRatio.isFinite &&
+          exactOutputAspectRatio >= 0.25 &&
+          exactOutputAspectRatio <= 4.0) {
+        targetRatio = exactOutputAspectRatio;
+      } else {
+        targetRatio =
+            _resolveTargetPortraitRatio(settings, fullScreenPortraitRatio);
+        if (targetRatio != null && isLandscape) {
+          targetRatio = 1.0 / targetRatio;
+        }
       }
 
       double outputWidth = baseW;

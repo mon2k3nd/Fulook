@@ -29,6 +29,7 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.FocusMeteringAction
@@ -36,7 +37,9 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ZoomState
+import androidx.core.util.Consumer
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -82,7 +85,7 @@ class FulookNativeCameraView(
     messenger: BinaryMessenger
 ) : PlatformView, MethodChannel.MethodCallHandler {
 
-    private companion object {
+    companion object {
         // Pace Camera2 setRepeatingRequest zoom dispatches to <=60Hz (12ms min interval) so
         // 120Hz displays (8.33ms VSync) pace cleanly to 60Hz (16.67ms) without saturating Camera2
         // HAL Binder queues, while 60Hz displays (16.67ms VSync) never skip Frame 1 after a
@@ -97,7 +100,65 @@ class FulookNativeCameraView(
 
         @Volatile
         private var activeChannelOwner: FulookNativeCameraView? = null
+
+        fun attachActiveDualPreviewSurface(
+            surface: Surface,
+            width: Int,
+            height: Int,
+            displayRotationDegrees: Int,
+            mirrored: Boolean,
+            privacyBlanked: Boolean,
+            onError: (String) -> Unit
+        ): Boolean {
+            val owner = activeChannelOwner ?: return false
+            return owner.attachDualPreviewSurface(
+                surface = surface,
+                width = width,
+                height = height,
+                displayRotationDegrees = displayRotationDegrees,
+                mirrored = mirrored,
+                privacyBlanked = privacyBlanked,
+                onError = onError
+            )
+        }
+
+        fun updateActiveDualPreviewOptions(
+            mirrored: Boolean? = null,
+            privacyBlanked: Boolean? = null,
+            width: Int? = null,
+            height: Int? = null,
+            displayRotationDegrees: Int? = null
+        ) {
+            activeChannelOwner?.updateDualPreviewOptions(
+                mirrored = mirrored,
+                privacyBlanked = privacyBlanked,
+                width = width,
+                height = height,
+                displayRotationDegrees = displayRotationDegrees
+            )
+        }
+
+        fun detachActiveDualPreviewSurface() {
+            activeChannelOwner?.detachDualPreviewSurface()
+        }
     }
+
+    private class DualPreviewCameraEffect(
+        processor: DualPreviewGlSurfaceProcessor,
+        onError: (Throwable) -> Unit
+    ) : CameraEffect(
+        PREVIEW,
+        processor.glExecutor,
+        processor,
+        Consumer { err -> onError(err) }
+    )
+
+    private var lastBoundSelector: CameraSelector? = null
+    private var lastSensorOrientationDeg: Int = 90
+    private var lastIsFrontCamera: Boolean = false
+    private var dualPreviewProcessor: DualPreviewGlSurfaceProcessor? = null
+    private var dualPreviewErrorCallback: ((String) -> Unit)? = null
+    private var isDualPreviewEffectBound: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val choreographer: Choreographer by lazy { Choreographer.getInstance() }
@@ -363,7 +424,26 @@ class FulookNativeCameraView(
         else -> 0
     }
 
+    private fun isWideUnlockedDisplay(): Boolean {
+        return try {
+            val dm = activity.resources.displayMetrics
+            val d = if (dm.density > 0f) dm.density else 1f
+            val shortestDp = kotlin.math.min(dm.widthPixels, dm.heightPixels) / d
+            shortestDp >= 580f
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun effectiveCaptureRotation(): Int {
+        // On unfolded Fold / Tablet displays where Activity orientation rotates
+        // freely with the user, trust display.rotation so saved photos ALWAYS
+        // stay upright with the visible viewfinder (never flipped sideways by a
+        // tilted/tabletop accelerometer). On portrait-locked phones, use physical
+        // sensor rotation so sideways captures rotate properly.
+        if (isWideUnlockedDisplay()) {
+            return previewView.display?.rotation ?: physicalSurfaceRotation ?: Surface.ROTATION_0
+        }
         return physicalSurfaceRotation ?: previewView.display?.rotation ?: Surface.ROTATION_0
     }
 
@@ -479,6 +559,11 @@ class FulookNativeCameraView(
         try {
             ioExecutor.shutdownNow()
         } catch (_: Exception) {}
+        try {
+            dualPreviewProcessor?.release()
+        } catch (_: Exception) {}
+        dualPreviewProcessor = null
+        isDualPreviewEffectBound = false
         try {
             cameraProvider?.unbindAll()
         } catch (_: Exception) {}
@@ -936,6 +1021,8 @@ class FulookNativeCameraView(
                         }
                     }
                     .build()
+                lastBoundSelector = selector
+                isDualPreviewEffectBound = false
 
                 val chars = characteristicsCache[cameraId] ?: try {
                     val mgr = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -945,6 +1032,11 @@ class FulookNativeCameraView(
                 } catch (_: Exception) {
                     null
                 }
+                lastSensorOrientationDeg =
+                    chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                lastIsFrontCamera =
+                    chars?.get(CameraCharacteristics.LENS_FACING) ==
+                        CameraCharacteristics.LENS_FACING_FRONT
                 val optimalFpsRange = selectOptimalAeFpsRange(chars, videoMode, videoFps)
 
                 val previewAspectStrategy = if (videoMode) {
@@ -1280,10 +1372,71 @@ class FulookNativeCameraView(
                     }
                     boundCamera = photoBound
                 }
-                camera = boundCamera
+                // Preserve live Dual Screen Preview across lens switches (0.5x/1x/front)
+                // and Photo/Video mode changes without freezing the outer cover display.
+                var effectiveBoundCamera = boundCamera
+                val activeDualProc = dualPreviewProcessor
+                if (activeDualProc != null && activeDualProc.hasSecondarySurface()) {
+                    activeDualProc.updateCameraMetadata(
+                        sensorOrientationDegrees = lastSensorOrientationDeg,
+                        frontCamera = lastIsFrontCamera
+                    )
+                    val curPreview = previewUseCase
+                    if (curPreview != null) {
+                        val curImg = imageCapture
+                        val curVid = videoCapture
+                        try {
+                            val effect = DualPreviewCameraEffect(activeDualProc) { err ->
+                                mainHandler.post {
+                                    dualPreviewErrorCallback?.invoke(
+                                        err.message ?: "CameraEffect rebind error"
+                                    )
+                                }
+                            }
+                            val gb = UseCaseGroup.Builder()
+                                .addUseCase(curPreview)
+                                .addEffect(effect)
+                            if (curImg != null) gb.addUseCase(curImg)
+                            if (curVid != null) gb.addUseCase(curVid)
+                            provider.unbindAll()
+                            effectiveBoundCamera = provider.bindToLifecycle(
+                                activity as LifecycleOwner,
+                                selector,
+                                gb.build()
+                            )
+                            isDualPreviewEffectBound = true
+                        } catch (e: Exception) {
+                            isDualPreviewEffectBound = false
+                            // Restore primary camera cleanly and inform outer preview bridge.
+                            try {
+                                provider.unbindAll()
+                                effectiveBoundCamera = when {
+                                    curVid != null && curImg != null -> provider.bindToLifecycle(
+                                        activity as LifecycleOwner, selector, curPreview, curImg, curVid
+                                    )
+                                    curVid != null -> provider.bindToLifecycle(
+                                        activity as LifecycleOwner, selector, curPreview, curVid
+                                    )
+                                    curImg != null -> provider.bindToLifecycle(
+                                        activity as LifecycleOwner, selector, curPreview, curImg
+                                    )
+                                    else -> provider.bindToLifecycle(
+                                        activity as LifecycleOwner, selector, curPreview
+                                    )
+                                }
+                            } catch (_: Exception) {}
+                            mainHandler.post {
+                                dualPreviewErrorCallback?.invoke(
+                                    e.message ?: "Dual preview unsupported on selected lens/mode"
+                                )
+                            }
+                        }
+                    }
+                }
+                camera = effectiveBoundCamera
                 updateUseCaseTargetRotations()
 
-                val zoomState = boundCamera.cameraInfo.zoomState.value
+                val zoomState = effectiveBoundCamera.cameraInfo.zoomState.value
                 var resolvedMin = zoomState?.minZoomRatio ?: 1.0f
                 var resolvedMax = zoomState?.maxZoomRatio ?: 1.0f
                 // Only fall back to static CameraCharacteristics when CameraX zoomState is not yet
@@ -1311,17 +1464,17 @@ class FulookNativeCameraView(
                 lastDispatchedZoomRatio = Float.NaN
                 lastZoomDispatchNanos = 0L
                 dispatchZoomToCamera(currentZoomRatio, System.nanoTime(), force = true)
-                attachZoomStateObserver(boundCamera)
+                attachZoomStateObserver(effectiveBoundCamera)
                 applyFlashMode(flashModeStr)
 
-                val expState = boundCamera.cameraInfo.exposureState
+                val expState = effectiveBoundCamera.cameraInfo.exposureState
                 val expRange = expState.exposureCompensationRange
                 val expStep = expState.exposureCompensationStep.toDouble()
                 val activePreview = previewUseCase ?: preview
                 val resInfo = activePreview.resolutionInfo?.resolution
                 val pw = resInfo?.width ?: previewTargetSize.width
                 val ph = resInfo?.height ?: previewTargetSize.height
-                val hasFlash = boundCamera.cameraInfo.hasFlashUnit()
+                val hasFlash = effectiveBoundCamera.cameraInfo.hasFlashUnit()
 
                 result.success(
                     mapOf(
@@ -1601,5 +1754,181 @@ class FulookNativeCameraView(
             pendingStopResult = null
             result.error("VIDEO_STOP_ERR", e.message, null)
         }
+    }
+
+    /**
+     * Attaches the outer cover display [Surface] (from Jetpack `WindowAreaSessionPresenter`)
+     * to the single existing CameraX session via a zero-copy GPU [DualPreviewGlSurfaceProcessor].
+     *
+     * Never opens a second camera session and never interrupts an active video recording.
+     */
+    private fun attachDualPreviewSurface(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        displayRotationDegrees: Int,
+        mirrored: Boolean,
+        privacyBlanked: Boolean,
+        onError: (String) -> Unit
+    ): Boolean {
+        if (isDisposed || !surface.isValid) return false
+        dualPreviewErrorCallback = onError
+        val existing = dualPreviewProcessor
+        if (isDualPreviewEffectBound && existing != null) {
+            existing.updateCameraMetadata(
+                sensorOrientationDegrees = lastSensorOrientationDeg,
+                frontCamera = lastIsFrontCamera
+            )
+            existing.setSecondarySurface(
+                surface = surface,
+                width = width,
+                height = height,
+                displayRotationDegrees = displayRotationDegrees,
+                mirrored = mirrored,
+                privacyBlanked = privacyBlanked
+            )
+            return true
+        }
+        // Never interrupt an active video recording to attach a new effect.
+        if (activeRecording != null) {
+            return false
+        }
+        val provider = cameraProvider ?: return false
+        val selector = lastBoundSelector ?: return false
+        val preview = previewUseCase ?: return false
+        val imgCap = imageCapture
+        val vidCap = videoCapture
+        return try {
+            val processor = DualPreviewGlSurfaceProcessor { err ->
+                mainHandler.post { onError(err) }
+            }
+            processor.updateCameraMetadata(
+                sensorOrientationDegrees = lastSensorOrientationDeg,
+                frontCamera = lastIsFrontCamera
+            )
+            processor.setSecondarySurface(
+                surface = surface,
+                width = width,
+                height = height,
+                displayRotationDegrees = displayRotationDegrees,
+                mirrored = mirrored,
+                privacyBlanked = privacyBlanked
+            )
+            val effect = DualPreviewCameraEffect(processor) { err ->
+                mainHandler.post { onError(err.message ?: "CameraEffect error") }
+            }
+            val groupBuilder = UseCaseGroup.Builder()
+                .addUseCase(preview)
+                .addEffect(effect)
+            if (imgCap != null) groupBuilder.addUseCase(imgCap)
+            if (vidCap != null) groupBuilder.addUseCase(vidCap)
+
+            showFreezeOverlayFromPreview()
+            detachZoomStateObserver()
+            provider.unbindAll()
+            val rebound = provider.bindToLifecycle(
+                activity as LifecycleOwner,
+                selector,
+                groupBuilder.build()
+            )
+            dualPreviewProcessor?.release()
+            dualPreviewProcessor = processor
+            isDualPreviewEffectBound = true
+            camera = rebound
+            updateUseCaseTargetRotations()
+            attachZoomStateObserver(rebound)
+            lastDispatchedZoomRatio = Float.NaN
+            dispatchZoomToCamera(currentZoomRatio, System.nanoTime(), force = true)
+            applyFlashMode(flashModeStr)
+            true
+        } catch (e: Exception) {
+            isDualPreviewEffectBound = false
+            try {
+                dualPreviewProcessor?.release()
+            } catch (_: Exception) {}
+            dualPreviewProcessor = null
+            // Restore clean single-screen primary preview so inner camera stays 100% functional.
+            try {
+                provider.unbindAll()
+                val restored = when {
+                    vidCap != null && imgCap != null -> provider.bindToLifecycle(
+                        activity as LifecycleOwner, selector, preview, imgCap, vidCap
+                    )
+                    vidCap != null -> provider.bindToLifecycle(
+                        activity as LifecycleOwner, selector, preview, vidCap
+                    )
+                    imgCap != null -> provider.bindToLifecycle(
+                        activity as LifecycleOwner, selector, preview, imgCap
+                    )
+                    else -> provider.bindToLifecycle(
+                        activity as LifecycleOwner, selector, preview
+                    )
+                }
+                camera = restored
+                updateUseCaseTargetRotations()
+                attachZoomStateObserver(restored)
+                dispatchZoomToCamera(currentZoomRatio, System.nanoTime(), force = true)
+                applyFlashMode(flashModeStr)
+            } catch (_: Exception) {}
+            onError(e.message ?: "Dual preview surface setup failed")
+            false
+        }
+    }
+
+    private fun updateDualPreviewOptions(
+        mirrored: Boolean? = null,
+        privacyBlanked: Boolean? = null,
+        width: Int? = null,
+        height: Int? = null,
+        displayRotationDegrees: Int? = null
+    ) {
+        dualPreviewProcessor?.updateSecondaryOptions(
+            mirrored = mirrored,
+            privacyBlanked = privacyBlanked,
+            width = width,
+            height = height,
+            displayRotationDegrees = displayRotationDegrees
+        )
+    }
+
+    private fun detachDualPreviewSurface() {
+        dualPreviewErrorCallback = null
+        dualPreviewProcessor?.detachSecondarySurface()
+        if (isDisposed || !isDualPreviewEffectBound || activeRecording != null) {
+            return
+        }
+        val provider = cameraProvider ?: return
+        val selector = lastBoundSelector ?: return
+        val preview = previewUseCase ?: return
+        val imgCap = imageCapture
+        val vidCap = videoCapture
+        try {
+            showFreezeOverlayFromPreview()
+            detachZoomStateObserver()
+            provider.unbindAll()
+            dualPreviewProcessor?.release()
+            dualPreviewProcessor = null
+            isDualPreviewEffectBound = false
+            val restored = when {
+                vidCap != null && imgCap != null -> provider.bindToLifecycle(
+                    activity as LifecycleOwner, selector, preview, imgCap, vidCap
+                )
+                vidCap != null -> provider.bindToLifecycle(
+                    activity as LifecycleOwner, selector, preview, vidCap
+                )
+                imgCap != null -> provider.bindToLifecycle(
+                    activity as LifecycleOwner, selector, preview, imgCap
+                )
+                else -> provider.bindToLifecycle(
+                    activity as LifecycleOwner, selector, preview
+                )
+            }
+            camera = restored
+            updateUseCaseTargetRotations()
+            attachZoomStateObserver(restored)
+            lastDispatchedZoomRatio = Float.NaN
+            dispatchZoomToCamera(currentZoomRatio, System.nanoTime(), force = true)
+            applyFlashMode(flashModeStr)
+        } catch (_: Exception) {}
     }
 }

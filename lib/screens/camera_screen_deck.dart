@@ -53,12 +53,6 @@ extension _CameraScreenDeck on _CameraScreenState {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
             children: [
-              if (_shouldShowFoldRecentPane(context, geo))
-                _buildFoldRecentPreviewPane(
-                  colors,
-                  geo,
-                  vertical: false,
-                ),
               if (_isComparePickingActive) ...[
                 SizedBox(
                   height: geo.zoomRowH + geo.shutterRowH,

@@ -1684,6 +1684,7 @@ import UserNotifications
     let quarterTurns = (args["quarterTurns"] as? NSNumber)?.intValue ?? 0
     let mirror = (args["mirror"] as? Bool) ?? false
     let targetRatioRaw = (args["targetRatio"] as? NSNumber)?.doubleValue
+    let exactOutputAspectRaw = (args["exactOutputAspectRatio"] as? NSNumber)?.doubleValue
     let colorMatrixList = (args["colorMatrix"] as? [NSNumber])?.map { $0.doubleValue }
     let quality = min(max((args["quality"] as? NSNumber)?.intValue ?? 92, 50), 100)
     let gpsLat = (args["gpsLatitude"] as? NSNumber)?.doubleValue
@@ -1761,13 +1762,20 @@ import UserNotifications
           }
         }
 
-        // Center crop to targetRatio when requested.
+        // Center crop to exactOutputAspectRatio (Fold/Tablet) or targetRatio when requested.
         let bw = baseCg.width
         let bh = baseCg.height
         var cropRect = CGRect(x: 0, y: 0, width: bw, height: bh)
-        if let tr = targetRatioRaw, tr.isFinite, tr > 0.0 {
+        let resolvedEffectiveRatio: Double?
+        if let exact = exactOutputAspectRaw, exact.isFinite, exact >= 0.25, exact <= 4.0 {
+          resolvedEffectiveRatio = exact
+        } else if let tr = targetRatioRaw, tr.isFinite, tr > 0.0 {
           let isLandscape = bw > bh
-          let effectiveRatio = isLandscape ? (1.0 / tr) : tr
+          resolvedEffectiveRatio = isLandscape ? (1.0 / tr) : tr
+        } else {
+          resolvedEffectiveRatio = nil
+        }
+        if let effectiveRatio = resolvedEffectiveRatio {
           let curRatio = Double(bw) / Double(max(1, bh))
           if abs(curRatio - effectiveRatio) > 0.01 {
             if curRatio > effectiveRatio {

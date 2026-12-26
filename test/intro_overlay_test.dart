@@ -186,5 +186,57 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'skips 9:16 portrait video on unfolded Fold inner screens & tablets so no vertical stripe appears',
+      (tester) async {
+        expect(
+          FulookIntroOverlay.shouldUseVideoForViewport(const Size(396, 858)),
+          isTrue,
+        );
+        expect(
+          FulookIntroOverlay.shouldUseVideoForViewport(const Size(416, 657)),
+          isTrue,
+        );
+        expect(
+          FulookIntroOverlay.shouldUseVideoForViewport(const Size(816, 616)),
+          isFalse,
+        );
+        expect(
+          FulookIntroOverlay.shouldUseVideoForViewport(const Size(616, 816)),
+          isFalse,
+        );
+        expect(
+          FulookIntroOverlay.shouldUseVideoForViewport(const Size(752, 835)),
+          isFalse,
+        );
+        expect(
+          FulookIntroOverlay.shouldUseVideoForViewport(const Size(1024, 768)),
+          isFalse,
+        );
+
+        _setViewport(tester, const Size(816, 616));
+        bool videoRequested = false;
+        await _pumpNoOverflow(
+          tester,
+          FulookIntroOverlay(
+            key: UniqueKey(),
+            videoControllerFactory: (_) {
+              videoRequested = true;
+              throw StateError('Should not request 9:16 portrait video on Fold inner');
+            },
+            child: const Scaffold(body: Center(child: Text('FOLD_READY'))),
+          ),
+          themeMode: FulookThemeMode.soft,
+        );
+        expect(videoRequested, isFalse);
+        expect(find.byKey(const ValueKey('fulook_intro_logo')), findsOneWidget);
+        expect(find.byKey(const ValueKey('fulook_intro_video')), findsNothing);
+        await tester.pump(const Duration(milliseconds: 1050));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('fulook_intro_overlay')), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
