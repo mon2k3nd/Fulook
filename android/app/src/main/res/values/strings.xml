@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name" translatable="false">Fulook</string>
     <string name="shortcut_photo_short">Take Photo</string>
     <string name="shortcut_photo_long">Quick GPS Photo</string>
     <string name="shortcut_video_short">Record Video</string>

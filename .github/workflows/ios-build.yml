@@ -53,10 +53,13 @@ jobs:
         if: ${{ (inputs.build_mode || 'verify_no_codesign') == 'verify_no_codesign' }}
         run: |
           flutter build ios --release --no-codesign --no-pub
-          echo "Verifying PrivacyInfo.xcprivacy & localized InfoPlist.strings inside Runner.app..."
+          echo "Verifying PrivacyInfo.xcprivacy, DisplayName & all 7 localized InfoPlist.strings inside Runner.app..."
           test -f build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
-          test -f build/ios/iphoneos/Runner.app/en.lproj/InfoPlist.strings
-          test -f build/ios/iphoneos/Runner.app/vi.lproj/InfoPlist.strings
+          for lang in en vi zh-Hans ja ko fr es; do
+            test -f "build/ios/iphoneos/Runner.app/${lang}.lproj/InfoPlist.strings"
+          done
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" build/ios/iphoneos/Runner.app/Info.plist)
+          test "$DISPLAY_NAME" = "Fulook"
           rm -rf Payload Fulook-iOS-unsigned.ipa
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/Runner.app

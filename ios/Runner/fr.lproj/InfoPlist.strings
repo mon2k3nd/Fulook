@@ -1,0 +1,9 @@
+"NSCameraUsageDescription" = "Fulook utilise votre appareil photo pour capturer des photos de terrain, des vidéos et numériser des documents.";
+"NSMicrophoneUsageDescription" = "Fulook utilise votre microphone pour enregistrer le son de vos vidéos de terrain.";
+"NSLocationWhenInUseUsageDescription" = "Fulook utilise votre position pour horodater vos photos et vidéos avec des coordonnées GPS, une altitude et une adresse précises.";
+"NSPhotoLibraryUsageDescription" = "Fulook accède à votre photothèque pour vérifier vos photos Fulook, choisir un logo personnalisé ou ajouter un filigrane à une photo existante.";
+"NSPhotoLibraryAddUsageDescription" = "Fulook enregistre vos photos et vidéos de terrain horodatées dans votre photothèque.";
+"NSMotionUsageDescription" = "Fulook utilise les capteurs de mouvement et de pression pour afficher le niveau à bulle et la pression atmosphérique sur votre tampon.";
+"SHORTCUT_PHOTO_TITLE" = "Photo GPS rapide";
+"SHORTCUT_VIDEO_TITLE" = "Vidéo de terrain";
+"SHORTCUT_SCAN_TITLE" = "Scanner un document PDF";

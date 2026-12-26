@@ -138,18 +138,38 @@ extension CameraPlugin: CameraApi {
     captureSessionQueue.async { [weak self] in
       guard let strongSelf = self else { return }
 
+      let virtualWideBack = strongSelf.deviceDiscoverer.discoverySession(
+        withDeviceTypes: [.builtInTripleCamera, .builtInDualWideCamera],
+        mediaType: .video,
+        position: .back
+      ).first
+
       let discoveryDevices: [AVCaptureDevice.DeviceType] = [
         .builtInWideAngleCamera,
         .builtInTelephotoCamera,
         .builtInUltraWideCamera,
       ]
 
-      let devices = strongSelf.deviceDiscoverer.discoverySession(
+      var devices = strongSelf.deviceDiscoverer.discoverySession(
         withDeviceTypes: discoveryDevices,
         mediaType: .video,
         position: .unspecified)
 
       var reply: [PlatformCameraDescription] = []
+
+      if let virtualBack = virtualWideBack {
+        reply.append(
+          PlatformCameraDescription(
+            name: virtualBack.uniqueID,
+            lensDirection: .back,
+            lensType: .wide
+          )
+        )
+        // Prefer Apple's unified virtual multi-camera (0.5x Ultra-Wide + 1x Wide [+ Tele])
+        // so zooming across 0.5x <-> 1x <-> 2x+ switches optics smoothly inside one running
+        // AVCaptureSession without tearing down/reloading the camera controller.
+        devices = devices.filter { $0.position != .back }
+      }
 
       for device in devices {
         let lensFacing = strongSelf.platformLensDirection(for: device)
@@ -187,7 +207,7 @@ extension CameraPlugin: CameraApi {
       return .telephoto
     case .builtInUltraWideCamera:
       return .ultraWide
-    case .builtInDualWideCamera:
+    case .builtInDualWideCamera, .builtInTripleCamera:
       return .wide
     default:
       return .unknown

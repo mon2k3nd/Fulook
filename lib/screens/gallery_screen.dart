@@ -1311,7 +1311,7 @@ class _GalleryScreenState extends State<GalleryScreen>
       await SharePlus.instance.share(
         ShareParams(
           files: files,
-          text: AppStrings.t('${files.length} tệp từ FULOOK', '${files.length} files from FULOOK'),
+          text: AppStrings.t('${files.length} tệp từ Fulook', '${files.length} files from Fulook'),
           sharePositionOrigin: _shareOriginRect(),
         ),
       );

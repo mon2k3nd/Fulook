@@ -1,0 +1,9 @@
+"NSCameraUsageDescription" = "Fulook utiliza la cámara para capturar fotos de campo, grabar videos y escanear documentos.";
+"NSMicrophoneUsageDescription" = "Fulook utiliza el micrófono para grabar audio en tus videos de campo.";
+"NSLocationWhenInUseUsageDescription" = "Fulook utiliza tu ubicación para estampar coordenadas GPS, altitud y dirección precisas en tus fotos y videos.";
+"NSPhotoLibraryUsageDescription" = "Fulook accede a tu fototeca para verificar fotos de Fulook, elegir un logotipo personalizado o estampar fotos existentes.";
+"NSPhotoLibraryAddUsageDescription" = "Fulook guarda tus fotos y videos de campo con marca de agua en tu fototeca.";
+"NSMotionUsageDescription" = "Fulook utiliza sensores de movimiento y barómetro para mostrar el nivel de burbuja y la presión atmosférica en tu sello.";
+"SHORTCUT_PHOTO_TITLE" = "Foto GPS rápida";
+"SHORTCUT_VIDEO_TITLE" = "Grabar video de campo";
+"SHORTCUT_SCAN_TITLE" = "Escanear documento PDF";

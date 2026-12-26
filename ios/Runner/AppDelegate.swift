@@ -80,6 +80,16 @@ import UserNotifications
   private var hasPendingSeasonalIcon: Bool = false
   private var pendingSeasonalIconTarget: String?
   private var seasonalIconActiveObserver: NSObjectProtocol?
+  static var isSuppressingAlternateIconAlert: Bool = false
+  private static var iconAlertSwizzleInstalled: Bool = false
+  private static var iconAlertSuppressResetWorkItem: DispatchWorkItem?
+
+  /// Screenshot / screen-recording protection state (enabled for Free users).
+  private var isGlobalScreenGuardEnabled: Bool = false
+  private weak var guardedWindow: UIWindow?
+  private var secureGuardField: UITextField?
+  private var screenCaptureShieldView: UIView?
+  private var screenCaptureObserver: NSObjectProtocol?
   private let geocoder = CLGeocoder()
   private let integrityLocationManager = CLLocationManager()
   private lazy var srgbCiContext: CIContext = {
@@ -105,7 +115,138 @@ import UserNotifications
     registerBackgroundTasks()
     scheduleDailyReminderBackgroundRefresh()
     registerIdleTimerNotifications()
+    registerScreenCaptureObserver()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  private func registerScreenCaptureObserver() {
+    guard screenCaptureObserver == nil else { return }
+    screenCaptureObserver = NotificationCenter.default.addObserver(
+      forName: UIScreen.capturedDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateScreenCaptureShield()
+    }
+  }
+
+  private func activeKeyWindow() -> UIWindow? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let activeScenes = scenes.filter {
+      $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+    }
+    let pool = activeScenes.isEmpty ? scenes : activeScenes
+    return pool.flatMap { $0.windows }.first(where: { $0.isKeyWindow }) ?? pool.first?.windows.first
+  }
+
+  func reapplyGlobalScreenGuardIfNeeded() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.applyGlobalScreenGuard(enabled: self.isGlobalScreenGuardEnabled)
+    }
+  }
+
+  private func applyGlobalScreenGuard(enabled: Bool) {
+    isGlobalScreenGuardEnabled = enabled
+    guard let window = activeKeyWindow() else { return }
+
+    if enabled {
+      if secureGuardField == nil || guardedWindow !== window {
+        let field = UITextField(frame: window.bounds)
+        field.isSecureTextEntry = true
+        field.isUserInteractionEnabled = false
+        field.backgroundColor = .clear
+        field.translatesAutoresizingMaskIntoConstraints = false
+        window.addSubview(field)
+        NSLayoutConstraint.activate([
+          field.centerXAnchor.constraint(equalTo: window.centerXAnchor),
+          field.centerYAnchor.constraint(equalTo: window.centerYAnchor),
+        ])
+        field.layoutIfNeeded()
+        if let superlayer = window.layer.superlayer {
+          let secureCanvasLayer: CALayer? =
+            field.subviews.first(where: { sub in
+              let name = String(describing: type(of: sub))
+              return name.contains("Canvas") || name.contains("Container")
+            })?.layer ?? field.layer.sublayers?.first ?? field.layer.sublayers?.last
+          if let hostLayer = secureCanvasLayer {
+            superlayer.addSublayer(field.layer)
+            hostLayer.addSublayer(window.layer)
+          }
+        }
+        secureGuardField = field
+        guardedWindow = window
+      }
+      secureGuardField?.isSecureTextEntry = true
+    } else {
+      secureGuardField?.isSecureTextEntry = false
+    }
+    updateScreenCaptureShield()
+  }
+
+  private func updateScreenCaptureShield() {
+    let shouldShield = isGlobalScreenGuardEnabled && UIScreen.main.isCaptured
+    if shouldShield {
+      guard let window = activeKeyWindow() else { return }
+      if screenCaptureShieldView == nil {
+        let shield = UIView(frame: window.bounds)
+        shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shield.backgroundColor = UIColor(red: 0.055, green: 0.078, blue: 0.106, alpha: 1.0)
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = "Fulook"
+        label.textColor = .white
+        label.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        label.textAlignment = .center
+        shield.addSubview(label)
+        NSLayoutConstraint.activate([
+          label.centerXAnchor.constraint(equalTo: shield.centerXAnchor),
+          label.centerYAnchor.constraint(equalTo: shield.centerYAnchor),
+        ])
+        screenCaptureShieldView = shield
+      }
+      if let shield = screenCaptureShieldView, shield.superview !== window {
+        shield.frame = window.bounds
+        window.addSubview(shield)
+      }
+      if let shield = screenCaptureShieldView {
+        window.bringSubviewToFront(shield)
+      }
+    } else {
+      screenCaptureShieldView?.removeFromSuperview()
+    }
+  }
+
+  private static func installIconAlertSuppressorIfNeeded() {
+    guard !iconAlertSwizzleInstalled else { return }
+    iconAlertSwizzleInstalled = true
+    let originalSelector = #selector(UIViewController.present(_:animated:completion:))
+    let swizzledSelector = #selector(UIViewController.fulook_present(_:animated:completion:))
+    guard let originalMethod = class_getInstanceMethod(UIViewController.self, originalSelector),
+          let swizzledMethod = class_getInstanceMethod(UIViewController.self, swizzledSelector) else {
+      return
+    }
+    method_exchangeImplementations(originalMethod, swizzledMethod)
+  }
+
+  private static func beginSuppressingAlternateIconAlert() {
+    installIconAlertSuppressorIfNeeded()
+    iconAlertSuppressResetWorkItem?.cancel()
+    isSuppressingAlternateIconAlert = true
+    let resetWork = DispatchWorkItem {
+      isSuppressingAlternateIconAlert = false
+    }
+    iconAlertSuppressResetWorkItem = resetWork
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: resetWork)
+  }
+
+  private static func endSuppressingAlternateIconAlertSoon() {
+    iconAlertSuppressResetWorkItem?.cancel()
+    let resetWork = DispatchWorkItem {
+      isSuppressingAlternateIconAlert = false
+    }
+    iconAlertSuppressResetWorkItem = resetWork
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: resetWork)
   }
 
   private func registerIdleTimerNotifications() {
@@ -258,8 +399,10 @@ import UserNotifications
       completion?(false)
       return
     }
+    AppDelegate.beginSuppressingAlternateIconAlert()
     UIApplication.shared.setAlternateIconName(targetName) { [weak self] error in
       DispatchQueue.main.async {
+        AppDelegate.endSuppressingAlternateIconAlertSoon()
         guard let self = self else {
           completion?(error == nil)
           return
@@ -1253,6 +1396,12 @@ import UserNotifications
           }
           let isForeground = hasActiveScene || UIApplication.shared.applicationState == .active
           AppDelegate.syncIdleTimer(active: isForeground)
+          result(nil)
+        }
+      case "setGlobalScreenGuard", "setSecureScreen":
+        let secure = ((call.arguments as? [String: Any])?["secure"] as? Bool) ?? false
+        DispatchQueue.main.async { [weak self] in
+          self?.applyGlobalScreenGuard(enabled: secure)
           result(nil)
         }
       case "setWindowBrightness":
@@ -2360,5 +2509,26 @@ private final class FulookEnvStreamHandler: NSObject, FlutterStreamHandler {
     altimeter.stopRelativeAltitudeUpdates()
     sink = nil
     return nil
+  }
+}
+
+private extension UIViewController {
+  @objc func fulook_present(
+    _ viewControllerToPresent: UIViewController,
+    animated flag: Bool,
+    completion: (() -> Void)? = nil
+  ) {
+    // Public-API silent suppression of iOS's built-in "You have changed the icon"
+    // confirmation UIAlertController (title == nil && message == nil) ONLY while
+    // AppDelegate is actively performing a seasonal alternate-icon update.
+    if AppDelegate.isSuppressingAlternateIconAlert,
+       let alert = viewControllerToPresent as? UIAlertController,
+       alert.title == nil,
+       alert.message == nil,
+       alert.actions.count <= 1 {
+      completion?()
+      return
+    }
+    self.fulook_present(viewControllerToPresent, animated: flag, completion: completion)
   }
 }

@@ -4627,7 +4627,9 @@ class _CameraScreenState extends State<CameraScreen>
       }
       return res;
     } finally {
-      _securityCheckingNotifier.value = false;
+      if (mounted) {
+        _securityCheckingNotifier.value = false;
+      }
     }
   }
 

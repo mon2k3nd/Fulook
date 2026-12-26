@@ -34,6 +34,7 @@ class SceneDelegate: FlutterSceneDelegate {
   override func sceneDidBecomeActive(_ scene: UIScene) {
     super.sceneDidBecomeActive(scene)
     AppDelegate.syncIdleTimer(active: true)
+    (UIApplication.shared.delegate as? AppDelegate)?.reapplyGlobalScreenGuardIfNeeded()
   }
 
   override func sceneWillResignActive(_ scene: UIScene) {

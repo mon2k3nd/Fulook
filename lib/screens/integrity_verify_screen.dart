@@ -253,8 +253,8 @@ class _IntegrityVerifyScreenState extends State<IntegrityVerifyScreen> {
             ),
           ],
           text: AppStrings.t(
-            'Chứng thư SHA-256 FULOOK: ${_integrityFileName(file.path)}',
-            'FULOOK SHA-256 Certificate: ${_integrityFileName(file.path)}',
+            'Chứng thư SHA-256 Fulook: ${_integrityFileName(file.path)}',
+            'Fulook SHA-256 Certificate: ${_integrityFileName(file.path)}',
           ),
           sharePositionOrigin: _shareOriginRect(),
         ),

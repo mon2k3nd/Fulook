@@ -21,8 +21,33 @@ final class DefaultCamera: NSObject, Camera {
 
   var minimumExposureOffset: CGFloat { CGFloat(captureDevice.minExposureTargetBias) }
   var maximumExposureOffset: CGFloat { CGFloat(captureDevice.maxExposureTargetBias) }
-  var minimumAvailableZoomFactor: CGFloat { captureDevice.minAvailableVideoZoomFactor }
-  var maximumAvailableZoomFactor: CGFloat { captureDevice.maxAvailableVideoZoomFactor }
+
+  /// On Apple virtual multi-cameras (`.builtInTripleCamera` / `.builtInDualWideCamera`),
+  /// hardware zoom factor `1.0` is 0.5x Ultra-Wide and the first constituent switch-over
+  /// factor (typically `2.0`) is logical 1.0x Wide. Normalizing by `virtualBaseZoomFactor`
+  /// maps Dart zoom directly to `0.5x -> 1.0`, `1.0x -> 2.0`, `2.0x -> 4.0`, matching
+  /// Apple's built-in Camera app with zero-stutter optical switching.
+  private var virtualBaseZoomFactor: CGFloat {
+    guard captureDevice.deviceType == .builtInTripleCamera
+      || captureDevice.deviceType == .builtInDualWideCamera
+    else {
+      return 1.0
+    }
+    if let firstSwitch = captureDevice.avDevice.virtualDeviceSwitchOverVideoZoomFactors.first {
+      let factor = CGFloat(firstSwitch.doubleValue)
+      if factor >= 1.5 && factor <= 4.0 {
+        return factor
+      }
+    }
+    return 2.0
+  }
+
+  var minimumAvailableZoomFactor: CGFloat {
+    captureDevice.minAvailableVideoZoomFactor / virtualBaseZoomFactor
+  }
+  var maximumAvailableZoomFactor: CGFloat {
+    captureDevice.maxAvailableVideoZoomFactor / virtualBaseZoomFactor
+  }
 
   /// The queue on which `latestPixelBuffer` property is accessed.
   /// To avoid unnecessary contention, do not access `latestPixelBuffer` on the `captureSessionQueue`.
@@ -137,6 +162,8 @@ final class DefaultCamera: NSObject, Camera {
 
   private var fileFormat = PlatformImageFileFormat.jpeg
   private var imageQuality: Int64 = 100
+  private var didApplyInitialVirtualZoom = false
+  private var lastPhotoCaptureMediaTime: TimeInterval = 0
 
   /// The zero-shutter-lag state last requested via [setZeroShutterLagEnabled],
   /// if any. Session reconfiguration (e.g. switching cameras) silently resets
@@ -496,6 +523,7 @@ final class DefaultCamera: NSObject, Camera {
     let referencePool = smoothPool.isEmpty ? candidates : smoothPool
     let targetPhotoPixels = referencePool.map { $0.photoPixels }.max() ?? 0
     let minRequiredPhotoPixels = (targetPhotoPixels * 9) / 10
+    let minRequiredZoom = virtualBaseZoomFactor > 1.0 ? (virtualBaseZoomFactor * 2.0) : 1.0
 
     let fastHighResPool = referencePool.filter {
       $0.maxFps >= 29.0
@@ -503,6 +531,7 @@ final class DefaultCamera: NSObject, Camera {
         && $0.shortEdge <= 1440
         && $0.longEdge >= 960
         && $0.photoPixels >= minRequiredPhotoPixels
+        && $0.format.avFormat.videoMaxZoomFactor >= minRequiredZoom
     }
 
     if !fastHighResPool.isEmpty {
@@ -703,6 +732,7 @@ final class DefaultCamera: NSObject, Camera {
 
   func start() {
     configureMaxPhotoDimensions()
+    configureInitialVirtualZoomAndAntiBlurExposure()
 
     videoCaptureSession.startRunning()
     if mediaSettings.enableAudio {
@@ -710,9 +740,49 @@ final class DefaultCamera: NSObject, Camera {
     }
   }
 
-  /// Configures `capturePhotoOutput` to allow capturing at the active format's highest supported
-  /// resolution. Must be called whenever `captureDevice` changes, since the active format's
-  /// supported dimensions can change with it.
+  /// Sets logical 1.0x Wide zoom on virtual multi-cameras at initial start and
+  /// caps handheld auto-exposure duration in Photo mode (1/30s) so quick low-light
+  /// shots boost ISO cleanly instead of producing long-exposure motion streaks.
+  private func configureInitialVirtualZoomAndAntiBlurExposure() {
+    let base = virtualBaseZoomFactor
+    let isPhotoMode = (mediaSettings.resolutionPreset == .max)
+    let avDev = captureDevice.avDevice
+    do {
+      try captureDevice.lockForConfiguration()
+      defer { captureDevice.unlockForConfiguration() }
+
+      if !didApplyInitialVirtualZoom {
+        didApplyInitialVirtualZoom = true
+        if base > 1.0 {
+          let targetHw = min(
+            max(base, captureDevice.minAvailableVideoZoomFactor),
+            captureDevice.maxAvailableVideoZoomFactor
+          )
+          captureDevice.videoZoomFactor = targetHw
+        }
+      }
+
+      if isPhotoMode {
+        let minExp = avDev.activeFormat.minExposureDuration
+        let maxExp = avDev.activeFormat.maxExposureDuration
+        let capExp = CMTime(value: 1, timescale: 30)
+        if CMTimeCompare(minExp, maxExp) <= 0 {
+          let clamped = CMTimeMaximum(minExp, CMTimeMinimum(capExp, maxExp))
+          avDev.activeMaxExposureDuration = clamped
+        }
+        if avDev.isLowLightBoostSupported {
+          avDev.automaticallyEnablesLowLightBoostWhenAvailable = true
+        }
+      } else {
+        avDev.activeMaxExposureDuration = .invalid
+      }
+    } catch {
+      // Ignore if device configuration lock temporarily unavailable.
+    }
+  }
+
+  /// Configures `capturePhotoOutput` for crisp, low-latency, anti-blur capture
+  /// (highest practical photo dimensions + ZSL + Responsive/Fast Capture on iOS 17+).
   private func configureMaxPhotoDimensions() {
     if #available(iOS 16.0, *) {
       // If the active format reports no supported dimensions, `capturePhotoOutput` keeps
@@ -724,6 +794,20 @@ final class DefaultCamera: NSObject, Camera {
       }
     } else {
       capturePhotoOutput.isHighResolutionCaptureEnabled = true
+    }
+
+    let photoOut = capturePhotoOutput.avOutput
+    photoOut.maxPhotoQualityPrioritization = .balanced
+    if #available(iOS 17.0, *) {
+      if zeroShutterLagRequested == nil && capturePhotoOutput.flutterZeroShutterLagSupported {
+        capturePhotoOutput.flutterZeroShutterLagEnabled = true
+      }
+      if photoOut.isResponsiveCaptureSupported {
+        photoOut.isResponsiveCaptureEnabled = true
+      }
+      if photoOut.isFastCapturePrioritizationSupported {
+        photoOut.isFastCapturePrioritizationEnabled = true
+      }
     }
   }
 
@@ -1012,6 +1096,18 @@ final class DefaultCamera: NSObject, Camera {
 
     if flashMode != .torch {
       settings.flashMode = getAVCaptureFlashMode(for: flashMode)
+    }
+
+    // Prioritize crisp, zero-blur instant capture on rapid taps (<1.2s apart)
+    // and balanced ZSL+OIS capture on normal shots.
+    let nowMediaTime = CACurrentMediaTime()
+    let isRapidCapture = (nowMediaTime - lastPhotoCaptureMediaTime) < 1.2
+    lastPhotoCaptureMediaTime = nowMediaTime
+    let maxPrio = capturePhotoOutput.avOutput.maxPhotoQualityPrioritization
+    if isRapidCapture || maxPrio == .speed {
+      settings.photoQualityPrioritization = .speed
+    } else {
+      settings.photoQualityPrioritization = .balanced
     }
 
     let shutterSoundEnabled = UserDefaults.standard.bool(forKey: "flutter.fulook_shutter_sound")
@@ -1352,15 +1448,16 @@ final class DefaultCamera: NSObject, Camera {
   func setZoomLevel(
     _ zoom: CGFloat, withCompletion completion: @escaping (Result<Void, any Error>) -> Void
   ) {
-    if zoom < captureDevice.minAvailableVideoZoomFactor
-      || zoom > captureDevice.maxAvailableVideoZoomFactor
-    {
+    let base = virtualBaseZoomFactor
+    let minLogical = captureDevice.minAvailableVideoZoomFactor / base
+    let maxLogical = captureDevice.maxAvailableVideoZoomFactor / base
+    if zoom < (minLogical - 0.02) || zoom > (maxLogical + 0.02) {
       completion(
         .failure(
           PigeonError(
             code: "ZOOM_ERROR",
             message:
-              "Zoom level out of bounds (zoom level should be between \(captureDevice.minAvailableVideoZoomFactor) and \(captureDevice.maxAvailableVideoZoomFactor).",
+              "Zoom level out of bounds (zoom level should be between \(minLogical) and \(maxLogical).",
             details: nil)))
       return
     }
@@ -1372,7 +1469,11 @@ final class DefaultCamera: NSObject, Camera {
       return
     }
 
-    captureDevice.videoZoomFactor = zoom
+    let hwZoom = min(
+      max(zoom * base, captureDevice.minAvailableVideoZoomFactor),
+      captureDevice.maxAvailableVideoZoomFactor
+    )
+    captureDevice.videoZoomFactor = hwZoom
     captureDevice.unlockForConfiguration()
     completion(.success(()))
   }

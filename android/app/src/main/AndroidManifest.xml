@@ -48,7 +48,7 @@
     <uses-feature android:name="android.hardware.sensor.barometer" android:required="false" />
 
     <application
-        android:label="Fulook"
+        android:label="@string/app_name"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_fulook"
         android:roundIcon="@mipmap/ic_fulook"
@@ -80,7 +80,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_fulook"
             android:roundIcon="@mipmap/ic_fulook"
-            android:label="Fulook"
+            android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -96,7 +96,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_fulook_tet"
             android:roundIcon="@mipmap/ic_fulook_tet"
-            android:label="Fulook"
+            android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -112,7 +112,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_fulook_mid_autumn"
             android:roundIcon="@mipmap/ic_fulook_mid_autumn"
-            android:label="Fulook"
+            android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -128,7 +128,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_fulook_vietnam"
             android:roundIcon="@mipmap/ic_fulook_vietnam"
-            android:label="Fulook"
+            android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -144,7 +144,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_fulook_christmas"
             android:roundIcon="@mipmap/ic_fulook_christmas"
-            android:label="Fulook"
+            android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

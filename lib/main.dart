@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart'
+    show GlobalWidgetsLocalizations;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fulook/l10n/app_strings.dart';
@@ -18,6 +20,7 @@ import 'package:fulook/services/location_service.dart';
 import 'package:fulook/services/map_tile_cache_service.dart';
 import 'package:fulook/services/permission_coordinator.dart';
 import 'package:fulook/services/pro_service.dart';
+import 'package:fulook/services/screen_guard_service.dart';
 import 'package:fulook/services/seasonal_icon_service.dart';
 import 'package:fulook/services/storage_service.dart';
 import 'package:fulook/services/watermark_service.dart';
@@ -297,6 +300,7 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         unawaited(_setAppKeepScreenOn(true));
+        ScreenGuardService.instance.start();
       }
     });
   }
@@ -332,6 +336,7 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.resumed) {
       unawaited(_setAppKeepScreenOn(true));
+      unawaited(ScreenGuardService.instance.syncNow(force: true));
       LocationService.instance.resumeFromBackground();
       unawaited(
         DailyReminderService.instance.refreshAndReschedule().catchError((
@@ -410,7 +415,7 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
       View.of(context).platformDispatcher.locale,
     );
     return MaterialApp(
-      title: 'FULOOK',
+      title: 'Fulook',
       debugShowCheckedModeBanner: false,
       locale: switch (_language) {
         AppLanguage.vi => const Locale('vi'),
@@ -426,12 +431,17 @@ class _FulookAppState extends State<FulookApp> with WidgetsBindingObserver {
         Locale('en'),
         Locale('vi'),
         Locale('zh'),
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
         Locale('ja'),
         Locale('ko'),
         Locale('fr'),
         Locale('es'),
       ],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
       themeMode:
           _themeMode == FulookThemeMode.dark ? ThemeMode.dark : ThemeMode.light,
       theme: _themeData,

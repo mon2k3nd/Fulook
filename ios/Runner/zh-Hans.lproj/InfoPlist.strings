@@ -1,0 +1,9 @@
+"NSCameraUsageDescription" = "Fulook 需要访问您的相机以拍摄现场照片、录制视频和扫描文档。";
+"NSMicrophoneUsageDescription" = "Fulook 需要访问您的麦克风以在录制现场视频时录音。";
+"NSLocationWhenInUseUsageDescription" = "Fulook 需要使用您的位置信息，以便在照片和视频上标注准确的 GPS 坐标、海拔和地址。";
+"NSPhotoLibraryUsageDescription" = "Fulook 需要访问您的相册，以便校验 Fulook 照片、选择自定义水印图标或为已有照片添加水印。";
+"NSPhotoLibraryAddUsageDescription" = "Fulook 需要权限将带水印的现场照片和视频保存到您的相册。";
+"NSMotionUsageDescription" = "Fulook 使用运动和气压传感器在水印上显示水平仪和大气压数据。";
+"SHORTCUT_PHOTO_TITLE" = "快速 GPS 拍照";
+"SHORTCUT_VIDEO_TITLE" = "录制现场视频";
+"SHORTCUT_SCAN_TITLE" = "扫描 PDF 文档";

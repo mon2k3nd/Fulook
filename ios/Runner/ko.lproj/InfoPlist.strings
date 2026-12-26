@@ -1,0 +1,9 @@
+"NSCameraUsageDescription" = "Fulook은 현장 사진 촬영, 동영상 녹화 및 문서 스캔을 위해 카메라 접근 권한이 필요합니다.";
+"NSMicrophoneUsageDescription" = "Fulook은 현장 동영상 녹화 시 오디오 녹음을 위해 마이크 접근 권한이 필요합니다.";
+"NSLocationWhenInUseUsageDescription" = "Fulook은 사진과 동영상에 정확한 GPS 좌표, 고도 및 주소를 기록하기 위해 위치 정보를 사용합니다.";
+"NSPhotoLibraryUsageDescription" = "Fulook은 사진 무결성 확인, 사용자 지정 스탬프 로고 선택 및 기존 사진 스탬프 추가를 위해 사진 보관함에 접근합니다.";
+"NSPhotoLibraryAddUsageDescription" = "Fulook은 스탬프가 기록된 현장 사진과 동영상을 사진 보관함에 저장할 권한이 필요합니다.";
+"NSMotionUsageDescription" = "Fulook은 스탬프에 수평계와 대기압을 표시하기 위해 동작 및 기압 센서를 사용합니다.";
+"SHORTCUT_PHOTO_TITLE" = "빠른 GPS 촬영";
+"SHORTCUT_VIDEO_TITLE" = "현장 동영상 녹화";
+"SHORTCUT_SCAN_TITLE" = "PDF 문서 스캔";

@@ -2012,7 +2012,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
       countText = AppStrings.t('Không đọc được thư mục lưu trữ cục bộ', 'Unable to read local storage folder');
     } else {
       sizeText = _formatStorageSize(totalBytes);
-      countText = AppStrings.t('$photos ảnh • $videos video trong thư mục FULOOK', '$photos photos • $videos videos in FULOOK folder');
+      countText = AppStrings.t('$photos ảnh • $videos video trong thư mục Fulook', '$photos photos • $videos videos in Fulook folder');
     }
 
     return Padding(
@@ -2027,7 +2027,7 @@ class _OfflineHubScreenState extends State<OfflineHubScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      AppStrings.t('Dung lượng tệp FULOOK', 'FULOOK File Storage'),
+                      AppStrings.t('Dung lượng tệp Fulook', 'Fulook File Storage'),
                       style: TextStyle(
                         color: c.ink,
                         fontSize: 14,

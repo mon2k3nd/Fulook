@@ -3675,8 +3675,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     final trimmedNote = note.trim();
     return [
       AppStrings.t(
-        '=== FULOOK PHẢN HỒI & CHẨN ĐOÁN ===',
-        '=== FULOOK FEEDBACK & DIAGNOSTICS ===',
+        '=== Fulook Phản hồi & Chẩn đoán ===',
+        '=== Fulook Feedback & Diagnostics ===',
       ),
       AppStrings.t('Đánh giá: $stars/5 sao', 'Rating: $stars/5 stars'),
       AppStrings.t(

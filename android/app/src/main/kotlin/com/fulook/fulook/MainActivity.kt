@@ -487,13 +487,13 @@ class MainActivity : FlutterActivity() {
                 "setSecureScreen" -> {
                     val secure = call.argument<Boolean>("secure") ?: false
                     secureScreenDesired = secure
-                    runOnUiThread {
-                        if (secure && isActivityInForeground) {
-                            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                        } else {
-                            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                        }
-                    }
+                    runOnUiThread { applySecureScreenFlag() }
+                    result.success(null)
+                }
+                "setGlobalScreenGuard" -> {
+                    val secure = call.argument<Boolean>("secure") ?: false
+                    globalScreenGuardDesired = secure
+                    runOnUiThread { applySecureScreenFlag() }
                     result.success(null)
                 }
                 "moveTaskToBack" -> {
@@ -882,13 +882,21 @@ class MainActivity : FlutterActivity() {
     }
 
     private var secureScreenDesired = false
+    private var globalScreenGuardDesired = false
+
+    private fun applySecureScreenFlag() {
+        val effectiveSecure = globalScreenGuardDesired || (secureScreenDesired && isActivityInForeground)
+        if (effectiveSecure) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     override fun onResume() {
         super.onResume()
         isActivityInForeground = true
-        if (secureScreenDesired) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
+        applySecureScreenFlag()
         // If Flutter subscribed to GNSS before location permission was granted, automatically
         // attach the callback as soon as the user dismisses the permission dialog.
         if (gnssSink != null && gnssCallback == null) {
@@ -1238,7 +1246,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         isActivityInForeground = false
-        window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        applySecureScreenFlag()
         try {
             val lp = window?.attributes
             if (lp != null && lp.screenBrightness >= 0f) {
