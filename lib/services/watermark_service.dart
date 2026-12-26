@@ -807,6 +807,26 @@ class WatermarkService {
     return imageBytes;
   }
 
+  /// Rotates raw JPEG bytes captured from a portrait-locked camera session into
+  /// the true upright physical orientation without cropping or adding overlays.
+  Future<Uint8List> rotateImageBytesQuarterTurns(
+    Uint8List imageBytes,
+    int quarterTurns,
+  ) async {
+    final norm = ((quarterTurns % 4) + 4) % 4;
+    if (norm == 0 || imageBytes.isEmpty) return imageBytes;
+    return applyWatermarkToBytes(
+      imageBytes: imageBytes,
+      settings: const SettingsModel(
+        showWatermark: false,
+        showCompassHud: false,
+        aspectRatio: CameraAspectRatio.ratioFull,
+        colorFilter: CameraFilterPreset.none,
+      ),
+      captureQuarterTurns: norm,
+    );
+  }
+
   static ({int width, int height})? _readJpegDimensions(Uint8List bytes) {
     if (bytes.length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) return null;
     int i = 2;
@@ -3692,7 +3712,8 @@ class WatermarkService {
         overlayPadPx = rendered?.padPx ?? 0.0;
         if ((overlayPng == null || !await overlayPng.exists()) &&
             !wantsCompass &&
-            !wantsCrop) {
+            !wantsCrop &&
+            normQuarterTurns == 0) {
           return false;
         }
         final mapCoords = settings.effectiveMiniMapCoords(

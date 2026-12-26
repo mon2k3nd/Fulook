@@ -128,6 +128,21 @@ void main() {
       expect(appDelegate.contains('field.layer.sublayers?.first'), isFalse);
       expect(appDelegate, contains('alert.preferredStyle == .alert'));
 
+      // iOS hardware CoreMotion orientation channel (works even when iOS Portrait Lock is ON)
+      expect(appDelegate, contains('com.fulook.fulook/orientation'));
+      expect(appDelegate, contains('FulookMotionHub'));
+      expect(appDelegate, contains('FulookOrientationStreamHandler'));
+      expect(appDelegate, contains('updatePhysicalQuarterTurns'));
+
+      // CameraScreen subscribes orientation on both Android & iOS, rotates spirit level, and unlocks ScanReviewScreen
+      final cameraScreen = File('lib/screens/camera_screen.dart').readAsStringSync();
+      expect(
+        cameraScreen,
+        matches(RegExp(r'if \(_isMobile\)\s*\{\s*try\s*\{\s*_subs\.add\(_orientationCh\.receiveBroadcastStream')),
+      );
+      expect(cameraScreen, contains('rotateImageBytesQuarterTurns'));
+      expect(cameraScreen, contains('_buildHorizonSpiritLevel(colors, geo, iconTurns)'));
+
       // DefaultCamera SwiftPM safety & atomic photo config guards
       expect(defaultCamera, contains('ProcessInfo.processInfo.systemUptime'));
       expect(defaultCamera.contains('CACurrentMediaTime()'), isFalse);

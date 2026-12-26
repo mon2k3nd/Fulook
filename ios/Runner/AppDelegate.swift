@@ -29,6 +29,7 @@ import UserNotifications
   private let iapEntitlementChannelName = "com.fulook.fulook/iap_entitlement"
   private let cameraLensChannelName = "com.fulook.fulook/camera_lens"
   private let imageEncodeChannelName = "com.fulook.fulook/image_encode"
+  private let orientationChannelName = "com.fulook.fulook/orientation"
   private let compassChannelName = "com.fulook.fulook/compass"
   static var pendingLaunchMode: String?
   /// Whether the app wants the screen kept awake while active in the foreground.
@@ -106,6 +107,8 @@ import UserNotifications
       .useSoftwareRenderer: false,
     ])
   }()
+  private let motionHub = FulookMotionHub()
+  private var orientationStreamHandler: FulookOrientationStreamHandler?
   private var compassStreamHandler: FulookCompassStreamHandler?
   private var levelStreamHandler: FulookLevelStreamHandler?
   private var envStreamHandler: FulookEnvStreamHandler?
@@ -2359,7 +2362,15 @@ import UserNotifications
     FlutterEventChannel(name: compassChannelName, binaryMessenger: messenger)
       .setStreamHandler(compassHandler)
 
-    let levelHandler = FulookLevelStreamHandler()
+    let orientationHandler = FulookOrientationStreamHandler(motionHub: motionHub)
+    orientationHandler.onQuarterTurnsChanged = { [weak compassHandler] qt in
+      compassHandler?.updatePhysicalQuarterTurns(qt)
+    }
+    self.orientationStreamHandler = orientationHandler
+    FlutterEventChannel(name: orientationChannelName, binaryMessenger: messenger)
+      .setStreamHandler(orientationHandler)
+
+    let levelHandler = FulookLevelStreamHandler(motionHub: motionHub)
     self.levelStreamHandler = levelHandler
     FlutterEventChannel(name: levelChannelName, binaryMessenger: messenger)
       .setStreamHandler(levelHandler)
@@ -2388,12 +2399,192 @@ import UserNotifications
   }
 }
 
+/// Single shared `CMMotionManager` hub (Apple recommends at most one instance
+/// per process) driving both physical hardware orientation (works even when iOS
+/// Portrait Orientation Lock is enabled) and the spirit level, while pausing
+/// automatically when the app backgrounds.
+private final class FulookMotionHub {
+  private let motionManager = CMMotionManager()
+  private var orientationHandler: ((Double, Double, Double) -> Void)?
+  private var levelHandler: ((Double, Double, Double) -> Void)?
+  private var isPausedForBackground = false
+  private var bgObserver: NSObjectProtocol?
+  private var fgObserver: NSObjectProtocol?
+
+  init() {
+    let nc = NotificationCenter.default
+    bgObserver = nc.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.isPausedForBackground = true
+      self?.stopUpdates()
+    }
+    fgObserver = nc.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.isPausedForBackground = false
+      self?.refreshUpdates()
+    }
+  }
+
+  deinit {
+    stopUpdates()
+    if let obs = bgObserver { NotificationCenter.default.removeObserver(obs) }
+    if let obs = fgObserver { NotificationCenter.default.removeObserver(obs) }
+  }
+
+  func setOrientationListener(_ handler: ((Double, Double, Double) -> Void)?) {
+    orientationHandler = handler
+    refreshUpdates()
+  }
+
+  func setLevelListener(_ handler: ((Double, Double, Double) -> Void)?) {
+    levelHandler = handler
+    refreshUpdates()
+  }
+
+  private func stopUpdates() {
+    if motionManager.isDeviceMotionActive {
+      motionManager.stopDeviceMotionUpdates()
+    }
+    if motionManager.isAccelerometerActive {
+      motionManager.stopAccelerometerUpdates()
+    }
+  }
+
+  private func refreshUpdates() {
+    let hasOrientation = orientationHandler != nil
+    let hasLevel = levelHandler != nil
+    guard (hasOrientation || hasLevel) && !isPausedForBackground else {
+      stopUpdates()
+      return
+    }
+    let desiredInterval: TimeInterval = hasLevel ? 0.05 : 0.1
+    if motionManager.isDeviceMotionAvailable {
+      motionManager.deviceMotionUpdateInterval = desiredInterval
+      if !motionManager.isDeviceMotionActive {
+        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+          guard let self = self, let g = motion?.gravity else { return }
+          self.orientationHandler?(g.x, g.y, g.z)
+          self.levelHandler?(g.x, g.y, g.z)
+        }
+      }
+    } else if motionManager.isAccelerometerAvailable {
+      motionManager.accelerometerUpdateInterval = desiredInterval
+      if !motionManager.isAccelerometerActive {
+        motionManager.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+          guard let self = self, let a = data?.acceleration else { return }
+          self.orientationHandler?(a.x, a.y, a.z)
+          self.levelHandler?(a.x, a.y, a.z)
+        }
+      }
+    }
+  }
+}
+
+/// Streams physical device quarter-turns (`0..3`, matching Android's
+/// `com.fulook.fulook/orientation` hysteresis & flat-phone hold) directly from
+/// CoreMotion gravity so landscape shooting works even when iOS Portrait Lock is ON.
+private final class FulookOrientationStreamHandler: NSObject, FlutterStreamHandler {
+  private let motionHub: FulookMotionHub
+  private var sink: FlutterEventSink?
+  private var lastQuarterTurns: Int?
+  var onQuarterTurnsChanged: ((Int) -> Void)?
+
+  init(motionHub: FulookMotionHub) {
+    self.motionHub = motionHub
+    super.init()
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    sink = events
+    if let existing = lastQuarterTurns {
+      events(existing)
+    }
+    motionHub.setOrientationListener { [weak self] gx, gy, _ in
+      self?.handleGravity(gx: gx, gy: gy)
+    }
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    motionHub.setOrientationListener(nil)
+    sink = nil
+    return nil
+  }
+
+  private func handleGravity(gx: Double, gy: Double) {
+    guard let sink = sink else { return }
+    let xyNorm = hypot(gx, gy)
+    if xyNorm < 0.35 {
+      // Hold previous cardinal orientation while held nearly flat (e.g. doc scanning).
+      if lastQuarterTurns == nil {
+        lastQuarterTurns = 0
+        sink(0)
+        onQuarterTurnsChanged?(0)
+      }
+      return
+    }
+    // Maps iOS CoreMotion gravity to Android OrientationEventListener degrees 0..359:
+    // 0° (gx=0, gy=-1) -> 0 (portraitUp)
+    // 90° (gx=+1, gy=0) -> 3 (landscapeRight, notch on RIGHT)
+    // 180° (gx=0, gy=+1) -> 2 (portraitDown)
+    // 270° (gx=-1, gy=0) -> 1 (landscapeLeft, notch on LEFT)
+    var angleDeg = atan2(gx, -gy) * 180.0 / .pi
+    if angleDeg < 0 { angleDeg += 360.0 }
+    let next = computeQuarterTurnsWithHysteresis(angleDeg: angleDeg, currentTurns: lastQuarterTurns)
+    if next != lastQuarterTurns {
+      lastQuarterTurns = next
+      sink(next)
+      onQuarterTurnsChanged?(next)
+    }
+  }
+
+  private func computeQuarterTurnsWithHysteresis(angleDeg: Double, currentTurns: Int?) -> Int {
+    let candidates: [(Int, Double)] = [
+      (0, 0.0),    // portraitUp
+      (3, 90.0),   // landscapeRight
+      (2, 180.0),  // portraitDown
+      (1, 270.0),  // landscapeLeft
+    ]
+    if currentTurns == nil {
+      var bestTurns = 0
+      var bestDist = 360.0
+      for (turns, center) in candidates {
+        let dist = angularDistance(angleDeg, center)
+        if dist < bestDist {
+          bestDist = dist
+          bestTurns = turns
+        }
+      }
+      return bestTurns
+    }
+    for (turns, center) in candidates {
+      if turns == currentTurns { continue }
+      if angularDistance(angleDeg, center) <= 30.0 {
+        return turns
+      }
+    }
+    return currentTurns!
+  }
+
+  private func angularDistance(_ a: Double, _ b: Double) -> Double {
+    let diff = abs(a - b).truncatingRemainder(dividingBy: 360.0)
+    return diff > 180.0 ? (360.0 - diff) : diff
+  }
+}
+
 private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, CLLocationManagerDelegate {
   private let manager = CLLocationManager()
   private var sink: FlutterEventSink?
   private var lastEmitTime: TimeInterval = 0
   private var orientationObserver: NSObjectProtocol?
   private var didBeginOrientationNotifications = false
+  private var hasPhysicalQuarterTurns = false
 
   override init() {
     super.init()
@@ -2401,7 +2592,26 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
     manager.headingFilter = 1.0
   }
 
+  func updatePhysicalQuarterTurns(_ quarterTurns: Int) {
+    hasPhysicalQuarterTurns = true
+    switch quarterTurns {
+    case 0:
+      manager.headingOrientation = .portrait
+    case 1:
+      manager.headingOrientation = .landscapeLeft
+    case 2:
+      manager.headingOrientation = .portraitUpsideDown
+    case 3:
+      manager.headingOrientation = .landscapeRight
+    default:
+      break
+    }
+  }
+
   private func syncHeadingOrientation() {
+    // Prefer CoreMotion physical orientation when active so compass heading
+    // stays accurate in landscape even when iOS Portrait Orientation Lock is ON.
+    guard !hasPhysicalQuarterTurns else { return }
     switch UIDevice.current.orientation {
     case .portrait:
       manager.headingOrientation = .portrait
@@ -2483,26 +2693,29 @@ private final class FulookCompassStreamHandler: NSObject, FlutterStreamHandler, 
 }
 
 private final class FulookLevelStreamHandler: NSObject, FlutterStreamHandler {
-  private let motionManager = CMMotionManager()
+  private let motionHub: FulookMotionHub
   private var sink: FlutterEventSink?
   private var lastEmitTime: TimeInterval = 0
   private var lastStableRoll: Double = 0.0
 
+  init(motionHub: FulookMotionHub) {
+    self.motionHub = motionHub
+    super.init()
+  }
+
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
     sink = events
-    guard motionManager.isDeviceMotionAvailable else { return nil }
-    motionManager.deviceMotionUpdateInterval = 0.05
-    motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-      guard let self = self, let sink = self.sink, let gravity = motion?.gravity else { return }
+    motionHub.setLevelListener { [weak self] gx, gy, gz in
+      guard let self = self, let sink = self.sink else { return }
       let now = CACurrentMediaTime()
       if (now - self.lastEmitTime) < 0.05 { return }
       self.lastEmitTime = now
 
       // Negate iOS CMDeviceMotion.gravity (-g) to match Android Sensor.TYPE_GRAVITY (+g)
       // across all 3 axes so roll tilt direction and floor/ceiling pitch sign match identically.
-      let ax = -gravity.x
-      let ay = -gravity.y
-      let az = -gravity.z
+      let ax = -gx
+      let ay = -gy
+      let az = -gz
       let xyNorm = sqrt(ax * ax + ay * ay)
       let rollDeg: Double
       if xyNorm >= 0.25 {
@@ -2528,7 +2741,7 @@ private final class FulookLevelStreamHandler: NSObject, FlutterStreamHandler {
   }
 
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
-    motionManager.stopDeviceMotionUpdates()
+    motionHub.setLevelListener(nil)
     sink = nil
     return nil
   }

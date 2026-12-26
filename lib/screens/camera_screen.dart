@@ -812,7 +812,7 @@ class _CameraScreenState extends State<CameraScreen>
     _zoomFlingAnim.addStatusListener(_onZoomFlingStatus);
     WidgetsBinding.instance.addObserver(this);
     _lockPortrait();
-    if (_isAndroid) {
+    if (_isMobile) {
       try {
         _subs.add(_orientationCh.receiveBroadcastStream().listen((dynamic e) {
           final parsed = e is int ? e : int.tryParse('$e');
@@ -825,7 +825,8 @@ class _CameraScreenState extends State<CameraScreen>
           }
         }, onError: (_) {}));
       } catch (_) {}
-
+    }
+    if (_isAndroid) {
       try {
         _subs.add(_volumeShutterCh.receiveBroadcastStream().listen((dynamic e) {
           if (!mounted || !_shouldEnableVolumeShutter) return;
@@ -5153,6 +5154,8 @@ class _CameraScreenState extends State<CameraScreen>
 
     File? rawTemp;
     try {
+      final scanQuarterTurns =
+          _effectiveQuarterTurnsFor(_aspectTargetGeo?.isLandscape ?? false);
       await _applyCaptureOrientationLock();
       final XFile rawFile;
       if (_useNativeAndroidCamera) {
@@ -5186,7 +5189,13 @@ class _CameraScreenState extends State<CameraScreen>
       }
       await _restorePreviewOrientationAfterCapture();
       rawTemp = File(rawFile.path);
-      final bytes = await rawFile.readAsBytes();
+      var bytes = await rawFile.readAsBytes();
+      if (!_useNativeAndroidCamera && scanQuarterTurns != 0) {
+        bytes = await WatermarkService.instance.rotateImageBytesQuarterTurns(
+          bytes,
+          scanQuarterTurns,
+        );
+      }
       if (mounted) {
         setState(() => _isCapturing = false);
       } else {
@@ -5275,31 +5284,40 @@ class _CameraScreenState extends State<CameraScreen>
     final heading = _compassHeadingNotifier.value ?? loc.effectiveHeading(pos);
 
     _pauseCameraSensorsForRoute();
-    final result = await Navigator.of(context).push<ScanReviewResult>(
-      FulookTransitions.verticalSheetRoute<ScanReviewResult>(
-        page: ScanReviewScreen(
-          initialImageBytes: imageBytes,
-          existingPages: existingPagesOverride ?? List<Uint8List>.from(_pendingScanPages),
-          initialEnhanceMode: _defaultScanEnhanceMode,
-          position: pos,
-          address: addr,
-          compassHeading: heading,
-          gnss: _currentGnss,
-          env: _currentEnv,
+    await _unlockOrientations();
+    ScanReviewResult? result;
+    try {
+      if (!mounted) return;
+      result = await Navigator.of(context).push<ScanReviewResult>(
+        FulookTransitions.verticalSheetRoute<ScanReviewResult>(
+          page: ScanReviewScreen(
+            initialImageBytes: imageBytes,
+            existingPages: existingPagesOverride ?? List<Uint8List>.from(_pendingScanPages),
+            initialEnhanceMode: _defaultScanEnhanceMode,
+            position: pos,
+            address: addr,
+            compassHeading: heading,
+            gnss: _currentGnss,
+            env: _currentEnv,
+          ),
         ),
-      ),
-    );
-    if (!mounted) return;
-    _resumeCameraSensorsForRoute();
-    if (result == null) return;
+      );
+    } finally {
+      if (mounted) {
+        await _lockPortrait();
+        _resumeCameraSensorsForRoute();
+      }
+    }
+    if (!mounted || result == null) return;
+    final scanResult = result;
 
-    switch (result.outcome) {
+    switch (scanResult.outcome) {
       case ScanReviewOutcome.addMorePages:
-        final kept = result.scannedPages.length;
+        final kept = scanResult.scannedPages.length;
         setState(() {
           _pendingScanPages
             ..clear()
-            ..addAll(result.scannedPages);
+            ..addAll(scanResult.scannedPages);
         });
         _showMicroToast(
           AppStrings.t(
@@ -5309,11 +5327,11 @@ class _CameraScreenState extends State<CameraScreen>
         );
         break;
       case ScanReviewOutcome.savedImages:
-        final savedCount = result.savedFiles.length;
+        final savedCount = scanResult.savedFiles.length;
         setState(() {
           _pendingScanPages.clear();
           if (savedCount > 0) {
-            final last = result.savedFiles.last;
+            final last = scanResult.savedFiles.last;
             _latestThumbnailPath = last.path;
             _latestPhotoOnlyPath = last.path;
             _hasValidThumbnail = true;
@@ -8899,7 +8917,8 @@ class _CameraScreenState extends State<CameraScreen>
                       child: CustomPaint(painter: CrosshairGridPainter()),
                     ),
                   ),
-                if (settings.showLevel) _buildHorizonSpiritLevel(colors, geo),
+                if (settings.showLevel)
+                  _buildHorizonSpiritLevel(colors, geo, iconTurns),
                 if (wmActive && !wmIsTop && geo.bottomOverT < 0.99)
                   _buildScrim(
                     isTop: false,
@@ -9095,7 +9114,10 @@ class _CameraScreenState extends State<CameraScreen>
                             quarterTurns: compassQt,
                             child: _buildCompassHudPill(
                               colors,
-                              alignLeft: cIsLeft,
+                              alignLeft:
+                                  compassUserPos == WatermarkPosition.topLeft ||
+                                  compassUserPos ==
+                                      WatermarkPosition.bottomLeft,
                               maxExpandedHeight: math.max(
                                 96.0,
                                 vfSize.height - compassTopY - 24.0,
@@ -11174,6 +11196,7 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _buildHorizonSpiritLevel(
     FulookColors colors,
     _CameraGeometry geo,
+    double iconTurns,
   ) {
     return Positioned(
       top: geo.vfInsetTop,
@@ -11182,7 +11205,11 @@ class _CameraScreenState extends State<CameraScreen>
       right: geo.vfInsetRight,
       child: IgnorePointer(
         child: Center(
-          child: ValueListenableBuilder<LevelReading>(
+          child: AnimatedRotation(
+            turns: iconTurns,
+            duration: _snapDur,
+            curve: _snapCurve,
+            child: ValueListenableBuilder<LevelReading>(
             valueListenable: _levelReadingNotifier,
             builder: (_, levelReading, _) {
               final rawRoll = levelReading.rollDegrees.clamp(-45.0, 45.0);
@@ -11257,6 +11284,7 @@ class _CameraScreenState extends State<CameraScreen>
                 ),
               );
             },
+          ),
           ),
         ),
       ),
