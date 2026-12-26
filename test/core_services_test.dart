@@ -1383,7 +1383,11 @@ void main() {
           null,
         );
         if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {
+            // Windows may briefly hold a background file handle during teardown.
+          }
         }
       }
     });
@@ -1522,7 +1526,11 @@ void main() {
           null,
         );
         if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {
+            // Windows may briefly hold a background file handle during teardown.
+          }
         }
       }
     });
@@ -1597,7 +1605,11 @@ void main() {
           null,
         );
         if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {
+            // Windows may briefly hold a background file handle during teardown.
+          }
         }
       }
     });
@@ -1863,7 +1875,11 @@ void main() {
           null,
         );
         if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {
+            // Windows may briefly hold a background file handle during teardown.
+          }
         }
       }
     });
@@ -2302,7 +2318,11 @@ void main() {
           null,
         );
         if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {
+            // Windows may briefly hold a background file handle during teardown.
+          }
         }
       }
     });
@@ -2402,7 +2422,11 @@ void main() {
           null,
         );
         if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {
+            // Windows may briefly hold a background file handle during teardown.
+          }
         }
       }
     });
@@ -2468,7 +2492,11 @@ void main() {
           null,
         );
         if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {
+            // Windows may briefly hold a background file handle during teardown.
+          }
         }
       }
     });

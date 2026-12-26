@@ -114,6 +114,26 @@ void main() {
 
       AppStrings.updateFromLanguage(AppLanguage.vi);
     });
+
+    test('iOS AppDelegate & DefaultCamera enforce iOS 17/18 safe screen guard, virtual zoom & SwiftPM safety', () {
+      final appDelegate = File('ios/Runner/AppDelegate.swift').readAsStringSync();
+      final defaultCamera = File(
+        'packages/camera_avfoundation/darwin/camera_avfoundation/Sources/camera_avfoundation/DefaultCamera.swift',
+      ).readAsStringSync();
+
+      // iOS 17/18 secure screen guard must use full-frame bounds, leftView, and TextLayoutCanvas/.last (never .first)
+      expect(appDelegate, contains('isLocalScreenSecureEnabled'));
+      expect(appDelegate, contains('TextLayoutCanvas'));
+      expect(appDelegate, contains('field.layer.sublayers?.last'));
+      expect(appDelegate.contains('field.layer.sublayers?.first'), isFalse);
+      expect(appDelegate, contains('alert.preferredStyle == .alert'));
+
+      // DefaultCamera SwiftPM safety & atomic photo config guards
+      expect(defaultCamera, contains('ProcessInfo.processInfo.systemUptime'));
+      expect(defaultCamera.contains('CACurrentMediaTime()'), isFalse);
+      expect(defaultCamera, contains('photoOut.isResponsiveCaptureEnabled && photoOut.isFastCapturePrioritizationSupported'));
+      expect(defaultCamera, contains('minExp.isNumeric && maxExp.isNumeric'));
+    });
   });
 
   group('ScreenGuardService Free vs Pro screenshot protection & FulookApp title', () {

@@ -72,7 +72,7 @@ QUÉT TÀI LIỆU PDF & QUẢN LÝ THƯ VIỆN
 
 GỌN NHẸ & ĐA NGÔN NGỮ
 • 3 giao diện Sáng dịu, Sáng trắng và Tối dịu.
-• Hỗ trợ 7 ngôn ngữ: Tiếng Việt, English, 中文 (简体), 日本語, 한국어, Français, Español.
+• Hỗ trợ đầy đủ Tiếng Việt và Tiếng Anh trong cài đặt ứng dụng, đồng thời hỗ trợ bản địa hóa giao diện & hệ thống iOS cho Tiếng Trung (Giản thể), Tiếng Nhật, Tiếng Hàn, Tiếng Pháp và Tiếng Tây Ban Nha.
 • Hỗ trợ nâng cấp gói Fulook Pro (tùy chọn trong ứng dụng) để mở khóa các tính năng chuyên sâu như tem nâng cao, logo riêng, bản đồ mini, xuất báo cáo PDF và bỏ quảng cáo.
 
 Hỗ trợ & Chính sách:

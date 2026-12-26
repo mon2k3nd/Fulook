@@ -86,10 +86,16 @@ import UserNotifications
 
   /// Screenshot / screen-recording protection state (enabled for Free users).
   private var isGlobalScreenGuardEnabled: Bool = false
+  private var isLocalScreenSecureEnabled: Bool = false
+  private var effectiveScreenGuardEnabled: Bool {
+    isGlobalScreenGuardEnabled || isLocalScreenSecureEnabled
+  }
   private weak var guardedWindow: UIWindow?
   private var secureGuardField: UITextField?
+  private weak var secureGuardHostLayer: CALayer?
   private var screenCaptureShieldView: UIView?
   private var screenCaptureObserver: NSObjectProtocol?
+  private var screenOrientationObserver: NSObjectProtocol?
   private let geocoder = CLGeocoder()
   private let integrityLocationManager = CLLocationManager()
   private lazy var srgbCiContext: CIContext = {
@@ -120,14 +126,36 @@ import UserNotifications
   }
 
   private func registerScreenCaptureObserver() {
-    guard screenCaptureObserver == nil else { return }
-    screenCaptureObserver = NotificationCenter.default.addObserver(
-      forName: UIScreen.capturedDidChangeNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      self?.updateScreenCaptureShield()
+    if screenCaptureObserver == nil {
+      screenCaptureObserver = NotificationCenter.default.addObserver(
+        forName: UIScreen.capturedDidChangeNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.updateScreenCaptureShield()
+      }
     }
+    if screenOrientationObserver == nil {
+      screenOrientationObserver = NotificationCenter.default.addObserver(
+        forName: UIDevice.orientationDidChangeNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.syncSecureGuardLayerBounds()
+      }
+    }
+  }
+
+  private func syncSecureGuardLayerBounds() {
+    guard let window = guardedWindow ?? activeKeyWindow() else { return }
+    let fullBounds = CGRect(origin: .zero, size: window.bounds.size)
+    if let field = secureGuardField {
+      field.frame = fullBounds
+      field.layer.frame = fullBounds
+      field.leftView?.frame = fullBounds
+      secureGuardHostLayer?.frame = fullBounds
+    }
+    screenCaptureShieldView?.frame = fullBounds
   }
 
   private func activeKeyWindow() -> UIWindow? {
@@ -141,41 +169,73 @@ import UserNotifications
 
   func reapplyGlobalScreenGuardIfNeeded() {
     DispatchQueue.main.async { [weak self] in
-      guard let self = self else { return }
-      self.applyGlobalScreenGuard(enabled: self.isGlobalScreenGuardEnabled)
+      self?.applyEffectiveScreenGuard()
     }
   }
 
-  private func applyGlobalScreenGuard(enabled: Bool) {
+  private func setGlobalScreenGuard(enabled: Bool) {
     isGlobalScreenGuardEnabled = enabled
+    applyEffectiveScreenGuard()
+  }
+
+  private func setLocalScreenSecure(enabled: Bool) {
+    isLocalScreenSecureEnabled = enabled
+    applyEffectiveScreenGuard()
+  }
+
+  private func applyEffectiveScreenGuard() {
+    let enabled = effectiveScreenGuardEnabled
     guard let window = activeKeyWindow() else { return }
 
     if enabled {
       if secureGuardField == nil || guardedWindow !== window {
-        let field = UITextField(frame: window.bounds)
+        guard let superlayer = window.layer.superlayer else {
+          // WindowServer has not attached window.layer yet on early cold boot;
+          // SceneDelegate.sceneDidBecomeActive will retry automatically.
+          updateScreenCaptureShield()
+          return
+        }
+        let fullBounds = CGRect(origin: .zero, size: window.bounds.size)
+        let field = UITextField(frame: fullBounds)
         field.isSecureTextEntry = true
         field.isUserInteractionEnabled = false
         field.backgroundColor = .clear
-        field.translatesAutoresizingMaskIntoConstraints = false
+        field.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        field.layer.masksToBounds = false
+        // Proven iOS 17/18 fix: assigning an explicit leftView ensures UIKit
+        // materializes the secure canvas container layer cleanly before reparenting.
+        let spacer = UIView(frame: fullBounds)
+        spacer.isUserInteractionEnabled = false
+        spacer.backgroundColor = .clear
+        field.leftView = spacer
+        field.leftViewMode = .always
         window.addSubview(field)
-        NSLayoutConstraint.activate([
-          field.centerXAnchor.constraint(equalTo: window.centerXAnchor),
-          field.centerYAnchor.constraint(equalTo: window.centerYAnchor),
-        ])
         field.layoutIfNeeded()
-        if let superlayer = window.layer.superlayer {
-          let secureCanvasLayer: CALayer? =
-            field.subviews.first(where: { sub in
-              let name = String(describing: type(of: sub))
-              return name.contains("Canvas") || name.contains("Container")
-            })?.layer ?? field.layer.sublayers?.first ?? field.layer.sublayers?.last
-          if let hostLayer = secureCanvasLayer {
+
+        // CRITICAL iOS 17/18 fix: target `_UITextLayoutCanvasView` or `.last`
+        // sublayer (NEVER `.first`, which causes a black screen during normal use).
+        let secureCanvasLayer: CALayer? =
+          field.subviews.first(where: { sub in
+            String(describing: type(of: sub)).contains("TextLayoutCanvas")
+          })?.layer ?? field.layer.sublayers?.last
+        if let hostLayer = secureCanvasLayer {
+          field.layer.frame = fullBounds
+          hostLayer.frame = fullBounds
+          hostLayer.masksToBounds = false
+          if field.layer.superlayer !== superlayer {
             superlayer.addSublayer(field.layer)
+          }
+          if window.layer.superlayer !== hostLayer {
             hostLayer.addSublayer(window.layer)
           }
+          secureGuardField = field
+          secureGuardHostLayer = hostLayer
+          guardedWindow = window
+        } else {
+          field.removeFromSuperview()
         }
-        secureGuardField = field
-        guardedWindow = window
+      } else {
+        syncSecureGuardLayerBounds()
       }
       secureGuardField?.isSecureTextEntry = true
     } else {
@@ -185,9 +245,11 @@ import UserNotifications
   }
 
   private func updateScreenCaptureShield() {
-    let shouldShield = isGlobalScreenGuardEnabled && UIScreen.main.isCaptured
+    let window = activeKeyWindow()
+    let isCaptured = window?.screen.isCaptured ?? UIScreen.main.isCaptured
+    let shouldShield = effectiveScreenGuardEnabled && isCaptured
     if shouldShield {
-      guard let window = activeKeyWindow() else { return }
+      guard let window = window else { return }
       if screenCaptureShieldView == nil {
         let shield = UIView(frame: window.bounds)
         shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1398,10 +1460,16 @@ import UserNotifications
           AppDelegate.syncIdleTimer(active: isForeground)
           result(nil)
         }
-      case "setGlobalScreenGuard", "setSecureScreen":
+      case "setGlobalScreenGuard":
         let secure = ((call.arguments as? [String: Any])?["secure"] as? Bool) ?? false
         DispatchQueue.main.async { [weak self] in
-          self?.applyGlobalScreenGuard(enabled: secure)
+          self?.setGlobalScreenGuard(enabled: secure)
+          result(nil)
+        }
+      case "setSecureScreen":
+        let secure = ((call.arguments as? [String: Any])?["secure"] as? Bool) ?? false
+        DispatchQueue.main.async { [weak self] in
+          self?.setLocalScreenSecure(enabled: secure)
           result(nil)
         }
       case "setWindowBrightness":
@@ -2523,6 +2591,7 @@ private extension UIViewController {
     // AppDelegate is actively performing a seasonal alternate-icon update.
     if AppDelegate.isSuppressingAlternateIconAlert,
        let alert = viewControllerToPresent as? UIAlertController,
+       alert.preferredStyle == .alert,
        alert.title == nil,
        alert.message == nil,
        alert.actions.count <= 1 {

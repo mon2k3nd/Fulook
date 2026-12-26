@@ -39,7 +39,7 @@ Timestamp, Map & PDF Scanner
 ```text
 geotag,coordinates,watermark,field survey,compass,offline map,photo log,date stamp,inspection
 ```
-*(91 chars)*
+*(93 chars)*
 
 ---
 
@@ -70,7 +70,7 @@ DOCUMENT SCANNER & MEDIA LIBRARY
 
 CLEAN DESIGN & 7 LANGUAGES
 • Three visual themes: Soft Daylight, Crisp White, and Soft Dark.
-• Localized in 7 languages: English, Vietnamese, Simplified Chinese, Japanese, Korean, French, and Spanish.
+• Full English and Vietnamese in-app language support, with iOS & core system localization for Simplified Chinese, Japanese, Korean, French, and Spanish.
 • Optional in-app upgrade to Fulook Pro unlocks advanced stamp styles, custom logos, mini-map overlays, PDF report export, and an ad-free experience.
 
 Support & Legal:

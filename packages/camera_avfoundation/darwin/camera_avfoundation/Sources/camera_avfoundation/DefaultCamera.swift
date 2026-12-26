@@ -368,6 +368,10 @@ final class DefaultCamera: NSObject, Camera {
           break
         }
       }
+      if videoCaptureSession.canSetSessionPreset(.photo) {
+        videoCaptureSession.sessionPreset = .photo
+        break
+      }
       fallthrough
     case .ultraHigh:
       if videoCaptureSession.canSetSessionPreset(.hd4K3840x2160) {
@@ -554,7 +558,9 @@ final class DefaultCamera: NSObject, Camera {
       }
     }
 
-    return highestResolutionFormat(forCaptureDevice: captureDevice)
+    // Returning nil lets `setCaptureSessionPreset` fall back to Apple's `.photo`
+    // preset (low-latency binned 4:3 + full multi-cam zoom) instead of unbinned 12MP/48MP.
+    return nil
   }
 
   /// Finds the highest available non-square resolution in terms of pixel count for the given device.
@@ -766,7 +772,7 @@ final class DefaultCamera: NSObject, Camera {
         let minExp = avDev.activeFormat.minExposureDuration
         let maxExp = avDev.activeFormat.maxExposureDuration
         let capExp = CMTime(value: 1, timescale: 30)
-        if CMTimeCompare(minExp, maxExp) <= 0 {
+        if minExp.isNumeric && maxExp.isNumeric && CMTimeCompare(minExp, maxExp) <= 0 {
           let clamped = CMTimeMaximum(minExp, CMTimeMinimum(capExp, maxExp))
           avDev.activeMaxExposureDuration = clamped
         }
@@ -784,6 +790,9 @@ final class DefaultCamera: NSObject, Camera {
   /// Configures `capturePhotoOutput` for crisp, low-latency, anti-blur capture
   /// (highest practical photo dimensions + ZSL + Responsive/Fast Capture on iOS 17+).
   private func configureMaxPhotoDimensions() {
+    videoCaptureSession.beginConfiguration()
+    defer { videoCaptureSession.commitConfiguration() }
+
     if #available(iOS 16.0, *) {
       // If the active format reports no supported dimensions, `capturePhotoOutput` keeps
       // AVFoundation's own default rather than being left unconfigured.
@@ -805,7 +814,7 @@ final class DefaultCamera: NSObject, Camera {
       if photoOut.isResponsiveCaptureSupported {
         photoOut.isResponsiveCaptureEnabled = true
       }
-      if photoOut.isFastCapturePrioritizationSupported {
+      if photoOut.isResponsiveCaptureEnabled && photoOut.isFastCapturePrioritizationSupported {
         photoOut.isFastCapturePrioritizationEnabled = true
       }
     }
@@ -1100,7 +1109,7 @@ final class DefaultCamera: NSObject, Camera {
 
     // Prioritize crisp, zero-blur instant capture on rapid taps (<1.2s apart)
     // and balanced ZSL+OIS capture on normal shots.
-    let nowMediaTime = CACurrentMediaTime()
+    let nowMediaTime = ProcessInfo.processInfo.systemUptime
     let isRapidCapture = (nowMediaTime - lastPhotoCaptureMediaTime) < 1.2
     lastPhotoCaptureMediaTime = nowMediaTime
     let maxPrio = capturePhotoOutput.avOutput.maxPhotoQualityPrioritization
@@ -1457,7 +1466,7 @@ final class DefaultCamera: NSObject, Camera {
           PigeonError(
             code: "ZOOM_ERROR",
             message:
-              "Zoom level out of bounds (zoom level should be between \(minLogical) and \(maxLogical).",
+              "Zoom level out of bounds (zoom level should be between \(minLogical) and \(maxLogical)).",
             details: nil)))
       return
     }
