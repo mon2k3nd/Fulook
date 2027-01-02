@@ -268,4 +268,145 @@ final class SessionCoreTests: XCTestCase {
         receiverEngine.sendSourceReleaseFromReceiver(sessionId: ticket.sessionId, revision: 2)
         wait(for: [releasedExp], timeout: 6.0)
     }
+
+    func testChunkLevelResumeWithPrefixShaAndCreditWindowBackpressure() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("movelook_ios_resume_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // 5.55 MB (> 21 chunks -> exercises 16-chunk ChunkCreditGate & batched 4 MiB fsync!)
+        var fullBytes = [UInt8](repeating: 0, count: 5_550_000)
+        for i in 0..<fullBytes.count {
+            fullBytes[i] = UInt8((i * 31 + 17) & 0xFF)
+        }
+        let fullData = Data(fullBytes)
+        let expectedFullSha = SHA256.hash(data: fullData).map { String(format: "%02x", $0) }.joined()
+
+        let srcURL = tempRoot.appendingPathComponent("source_4k.mp4")
+        try fullData.write(to: srcURL)
+
+        let alignedPrefix = 6 * PairingTicket.defaultChunkSize // 1.5 MiB durable
+        let partURL = tempRoot.appendingPathComponent("vid_resume_01.part")
+        // Pre-populate 6 complete chunks + 9,999 unaligned trailing bytes from a mid-chunk disconnect
+        try fullData.subdata(in: 0..<(alignedPrefix + 9_999)).write(to: partURL)
+
+        let videoItem = TransferItemModel(
+            id: "vid_resume_01",
+            category: .videos,
+            displayName: "4K_Clip.mp4",
+            relativePath: "Movies",
+            mimeType: "video/quicktime",
+            sizeBytes: Int64(fullData.count)
+        )
+
+        final class ResumeTestListener: IOSLanTransportListener, @unchecked Sendable {
+            let lock = NSLock()
+            let manifestExp: XCTestExpectation
+            let stagedExp: XCTestExpectation
+            var lastAckedBytes: Int64 = 0
+            var stagedSha: String = ""
+
+            init(manifestExp: XCTestExpectation, stagedExp: XCTestExpectation) {
+                self.manifestExp = manifestExp
+                self.stagedExp = stagedExp
+            }
+
+            func onPeerAuthenticated(peerName: String, peerPlatform: PlatformKind) {}
+            func onPairingRejected(errorCode: String) {}
+            func onManifestPageReceived(page: Int, items: [TransferItemModel]) {}
+            func onManifestCompleted(totalItems: Int) { manifestExp.fulfill() }
+            func onPlanReceivedOnSender(selectedIds: [String], revision: Int) {}
+            func onTransferProgress(
+                activeCategory: DataCategory,
+                categoryDoneItems: Int,
+                categoryTotalItems: Int,
+                ackedBytes: Int64,
+                totalBytes: Int64,
+                durableItemsCount: Int,
+                goodputBytesPerSec: Double
+            ) {
+                lock.lock()
+                lastAckedBytes = ackedBytes
+                lock.unlock()
+            }
+            func onItemStagedOnReceiver(item: TransferItemModel, stagedFileURL: URL, expectedSha256Hex: String, revision: Int) {
+                if let (sha, _) = try? IOSDestinationVerifier.sha256Hex(of: stagedFileURL) {
+                    lock.lock()
+                    stagedSha = sha
+                    lock.unlock()
+                }
+            }
+            func onAllChunksStagedOnReceiver(revision: Int) { stagedExp.fulfill() }
+            func onSourceReleasedOnSender(sentBytes: Int64) {}
+            func onRemotePaused(_ paused: Bool) {}
+            func onRemoteCancelled() {}
+            func onTransportDisconnected(errorCode: String) {}
+        }
+
+        let manifestExp = expectation(description: "Resume manifest")
+        let stagedExp = expectation(description: "Resume staged")
+
+        let senderEngine = IOSLanTlsTransportEngine()
+        let receiverEngine = IOSLanTlsTransportEngine()
+        defer {
+            senderEngine.closeQuietly()
+            receiverEngine.closeQuietly()
+        }
+
+        let noopExp1 = XCTestExpectation(description: "noop1")
+        let noopExp2 = XCTestExpectation(description: "noop2")
+        let senderListener = ResumeTestListener(manifestExp: noopExp1, stagedExp: noopExp2)
+        let receiverListener = ResumeTestListener(manifestExp: manifestExp, stagedExp: stagedExp)
+
+        let ticket = try senderEngine.startSenderServer(
+            sessionId: "ml31-ios-chunk-resume-0001",
+            senderName: "iPhone Sender",
+            senderPlatform: .ios,
+            bindLoopbackOnlyForTest: true,
+            manifestProvider: { [videoItem] },
+            sourceFileProvider: { _ in (srcURL, false) },
+            listener: senderListener
+        )
+
+        final class FirstChunkBox: @unchecked Sendable {
+            let lock = NSLock()
+            var firstIdx: Int? = nil
+        }
+        let chunkBox = FirstChunkBox()
+
+        receiverEngine.connectReceiverToSender(
+            ticket: ticket,
+            receiverName: "iPhone Receiver",
+            receiverPlatform: .ios,
+            stagingFileProvider: { _ in partURL },
+            onChunkDurableRecord: { _, _, idx, _, len, _ in
+                if len > 0 {
+                    chunkBox.lock.lock()
+                    if chunkBox.firstIdx == nil { chunkBox.firstIdx = idx }
+                    chunkBox.lock.unlock()
+                }
+            },
+            listener: receiverListener
+        )
+
+        wait(for: [manifestExp], timeout: 10.0)
+
+        receiverEngine.sendApprovedPlanFromReceiver(
+            sessionId: ticket.sessionId,
+            revision: 3,
+            selectedIds: [videoItem.id],
+            resumeOffsets: [videoItem.id: Int64(alignedPrefix)],
+            priorCommittedBytes: 500_000,
+            priorCommittedCount: 2,
+            priorCategoryDone: [.photos: 2]
+        )
+
+        wait(for: [stagedExp], timeout: 15.0)
+        XCTAssertEqual(receiverListener.stagedSha, expectedFullSha)
+        let finalSize = ((try? fm.attributesOfItem(atPath: partURL.path)[.size]) as? NSNumber)?.int64Value ?? 0
+        XCTAssertEqual(finalSize, Int64(fullData.count))
+        XCTAssertEqual(receiverListener.lastAckedBytes, 500_000 + Int64(fullData.count))
+        XCTAssertGreaterThanOrEqual(chunkBox.firstIdx ?? -1, 6)
+    }
 }

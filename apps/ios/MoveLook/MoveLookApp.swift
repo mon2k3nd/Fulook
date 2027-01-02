@@ -15,8 +15,13 @@ struct MoveLookApp: App {
                     coordinator.handleIncomingDeepLink(url.absoluteString)
                 }
                 .onChange(of: scenePhase) { nextPhase in
-                    if nextPhase == .active {
+                    switch nextPhase {
+                    case .active:
                         coordinator.onAppBecameActive()
+                    case .background:
+                        coordinator.onAppEnteredBackground()
+                    default:
+                        break
                     }
                 }
         }

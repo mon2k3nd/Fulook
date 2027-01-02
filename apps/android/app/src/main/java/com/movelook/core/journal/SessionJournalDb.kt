@@ -22,6 +22,7 @@ class SessionJournalDb(
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
+        runCatching { db.enableWriteAheadLogging() }
     }
 
     override fun onCreate(db: SQLiteDatabase) {

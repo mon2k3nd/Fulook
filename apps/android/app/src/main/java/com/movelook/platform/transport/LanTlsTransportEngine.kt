@@ -66,6 +66,7 @@ class LanTlsTransportEngine {
         val paused = AtomicBoolean(false)
         val cableApprovalLatch = java.util.concurrent.CountDownLatch(1)
         val cableApproved = AtomicBoolean(false)
+        val chunkCredits = java.util.concurrent.Semaphore(MoveLookProtocol.MAX_IN_FLIGHT_CHUNKS)
         val seqCounter = AtomicInteger(0)
         val lastAckSeq = AtomicInteger(0)
         val writeLock = Any()
@@ -105,7 +106,7 @@ class LanTlsTransportEngine {
     fun discoverLanIpv4Addresses(): List<String> {
         val ranked = mutableListOf<Pair<Int, String>>()
         try {
-            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return listOf("127.0.0.1")
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
             for (nif in ifaces) {
                 if (!nif.isUp || nif.isLoopback) continue
                 val name = nif.name.lowercase()
@@ -153,8 +154,7 @@ class LanTlsTransportEngine {
             }
         } catch (_: Exception) {
         }
-        val ordered = ranked.sortedBy { it.first }.map { it.second }.distinct()
-        return if (ordered.isEmpty()) listOf("127.0.0.1") else ordered
+        return ranked.sortedBy { it.first }.map { it.second }.distinct()
     }
 
     /**
@@ -176,6 +176,10 @@ class LanTlsTransportEngine {
         currentToken = token
         ticketConsumed.set(false)
 
+        val ips = if (bindLoopbackOnlyForTest) listOf("127.0.0.1") else discoverLanIpv4Addresses()
+        if (ips.isEmpty()) {
+            throw IllegalStateException("NO_NETWORK")
+        }
         val identity = EphemeralTlsIdentity.generate()
         activeIdentity = identity
         val sslCtx = identity.createServerSslContext()
@@ -194,7 +198,6 @@ class LanTlsTransportEngine {
         onboardHttpSocket = httpSrv
 
         val nonce = MoveLookProtocol.generateRandomHex(16)
-        val ips = if (bindLoopbackOnlyForTest) listOf("127.0.0.1") else discoverLanIpv4Addresses()
         val ticket = MoveLookProtocol.PairingTicket(
             sessionId = sessionId,
             addresses = ips,
@@ -615,10 +618,30 @@ $apkBtn
                             val idsJson = env.payload.getJSONArray("itemIds")
                             val ids = List(idsJson.length()) { i -> idsJson.getString(i) }
                                 .filter { it in itemMap }
+                            val resumeMap = HashMap<String, Long>()
+                            env.payload.optJSONObject("resumeOffsets")?.let { ro ->
+                                val keys = ro.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val off = ro.optLong(k, 0L)
+                                    if (off > 0L && k in itemMap) {
+                                        resumeMap[k] = off
+                                    }
+                                }
+                            }
+                            val priorCommittedBytes = env.payload.optLong("priorBytes", 0L).coerceAtLeast(0L)
                             approvedIds = ids
-                            totalPlannedBytes = ids.map { itemMap.getValue(it) }
+                            val chosenItems = ids.map { itemMap.getValue(it) }
                                 .filter { it.category != DataCategory.Apps }
-                                .sumOf { it.sizeBytes }
+                            val resumedPrefixBytes = chosenItems.sumOf { item ->
+                                (resumeMap[item.id] ?: 0L).coerceIn(0L, item.sizeBytes.coerceAtLeast(0L))
+                            }
+                            totalPlannedBytes = priorCommittedBytes + chosenItems.sumOf { it.sizeBytes }
+                            ackedBytes = priorCommittedBytes + resumedPrefixBytes
+                            ackedChunks.clear()
+                            token.chunkCredits.drainPermits()
+                            token.chunkCredits.release(MoveLookProtocol.MAX_IN_FLIGHT_CHUNKS)
+
                             listener.onPlanReceivedOnSender(ids, planRevision)
                             sendControl(
                                 token = token,
@@ -626,11 +649,12 @@ $apkBtn
                                 sessionId = ticket.sessionId,
                                 revision = planRevision,
                                 type = "READY",
-                                payload = JSONObject().put("acceptedCount", ids.size),
+                                payload = JSONObject().apply {
+                                    put("acceptedCount", ids.size)
+                                    put("resumedBytes", resumedPrefixBytes)
+                                },
                             )
                             // Start streaming approved items on dedicated sender worker thread
-                            val chosenItems = ids.map { itemMap.getValue(it) }
-                                .filter { it.category != DataCategory.Apps }
                             Thread({
                                 streamItemsToReceiver(
                                     token = token,
@@ -638,6 +662,7 @@ $apkBtn
                                     sessionId = ticket.sessionId,
                                     revision = planRevision,
                                     items = chosenItems,
+                                    resumeOffsets = resumeMap,
                                     streamOpener = streamOpener,
                                     knownLengthOpener = knownLengthOpener,
                                     listener = listener,
@@ -645,6 +670,9 @@ $apkBtn
                             }, "MoveLook-ChunkStreamer").apply { isDaemon = true }.start()
                         }
                         "CHUNK_ACK" -> {
+                            if (token.chunkCredits.availablePermits() < MoveLookProtocol.MAX_IN_FLIGHT_CHUNKS) {
+                                token.chunkCredits.release()
+                            }
                             val itemId = env.payload.getString("itemId")
                             val idx = env.payload.getInt("idx")
                             val chunkBytes = env.payload.optLong("bytes", 0L)
@@ -718,12 +746,28 @@ $apkBtn
         }
     }
 
+    private fun acquireChunkCredit(token: RunToken): Boolean {
+        while (!token.cancelled.get()) {
+            waitIfPaused(token)
+            if (token.cancelled.get()) return false
+            try {
+                if (token.chunkCredits.tryAcquire(60, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    return !token.cancelled.get()
+                }
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return false
+    }
+
     private fun streamItemsToReceiver(
         token: RunToken,
         output: DataOutputStream,
         sessionId: String,
         revision: Int,
         items: List<TransferItemEntry>,
+        resumeOffsets: Map<String, Long>,
         streamOpener: (TransferItemEntry) -> InputStream,
         knownLengthOpener: ((TransferItemEntry) -> Pair<InputStream, Long>?)?,
         listener: Listener,
@@ -746,7 +790,10 @@ $apkBtn
 
             for (item in ordered) {
                 if (token.cancelled.get()) return
-                // Fast-path single-pass streaming when exact byte size is known via fstat/AFD (0 pre-read freeze on multi-GB 4K videos!)
+                val rawResume = resumeOffsets[item.id] ?: 0L
+                val alignedResume = (rawResume / MoveLookProtocol.DEFAULT_CHUNK_SIZE) * MoveLookProtocol.DEFAULT_CHUNK_SIZE
+
+                // Fast-path single-pass streaming when exact byte size is known via fstat/AFD
                 val fastPair = try {
                     knownLengthOpener?.invoke(item)
                 } catch (_: Exception) {
@@ -759,8 +806,7 @@ $apkBtn
                         fastStream.use { input ->
                             val fullMd = MessageDigest.getInstance("SHA-256")
                             if (exactLen == 0L) {
-                                waitIfPaused(token)
-                                if (token.cancelled.get()) return
+                                if (!acquireChunkCredit(token)) return
                                 val emptySha = EphemeralTlsIdentity.toHex(fullMd.digest())
                                 streamFailedBeforeFirstChunk = false
                                 writeBinaryChunk(
@@ -781,11 +827,27 @@ $apkBtn
                                     length = 0,
                                 )
                             } else {
-                                var offset = 0L
-                                var chunkIdx = 0
+                                val effectiveResume = if (alignedResume in 1 until exactLen) alignedResume else 0L
+                                var prefixShaHex: String? = null
+                                if (effectiveResume > 0L) {
+                                    val prefixMd = MessageDigest.getInstance("SHA-256")
+                                    var skipped = 0L
+                                    while (skipped < effectiveResume && !token.cancelled.get()) {
+                                        val step = minOf(chunkBuf.size.toLong(), effectiveResume - skipped).toInt()
+                                        val r = input.read(chunkBuf, 0, step)
+                                        if (r <= 0) throw IllegalStateException("Premature EOF while hashing resume prefix")
+                                        fullMd.update(chunkBuf, 0, r)
+                                        prefixMd.update(chunkBuf, 0, r)
+                                        skipped += r
+                                    }
+                                    prefixShaHex = EphemeralTlsIdentity.toHex(prefixMd.digest())
+                                }
+
+                                var offset = effectiveResume
+                                var chunkIdx = (effectiveResume / MoveLookProtocol.DEFAULT_CHUNK_SIZE).toInt()
+                                var firstSent = true
                                 while (offset < exactLen && !token.cancelled.get()) {
-                                    waitIfPaused(token)
-                                    if (token.cancelled.get()) return
+                                    if (!acquireChunkCredit(token)) return
                                     val want = minOf(chunkBuf.size.toLong(), exactLen - offset).toInt()
                                     var readSoFar = 0
                                     while (readSoFar < want) {
@@ -804,6 +866,8 @@ $apkBtn
                                     )
                                     val isLast = (offset + readSoFar) >= exactLen
                                     val finalItemSha = if (isLast) EphemeralTlsIdentity.toHex(fullMd.digest()) else null
+                                    val pfxToAttach = if (firstSent) prefixShaHex else null
+                                    firstSent = false
                                     streamFailedBeforeFirstChunk = false
                                     writeBinaryChunk(
                                         token = token,
@@ -818,6 +882,7 @@ $apkBtn
                                             chunkSha256Hex = chunkSha,
                                             itemTotalBytes = exactLen,
                                             itemSha256Hex = finalItemSha,
+                                            prefixSha256Hex = pfxToAttach,
                                         ),
                                         chunkBytes = chunkBuf,
                                         length = readSoFar,
@@ -880,8 +945,7 @@ $apkBtn
                 }
 
                 if (actualLen == 0L) {
-                    waitIfPaused(token)
-                    if (token.cancelled.get()) return
+                    if (!acquireChunkCredit(token)) return
                     writeBinaryChunk(
                         token = token,
                         out = output,
@@ -903,11 +967,27 @@ $apkBtn
                 }
 
                 streamOpener(item).use { input ->
-                    var offset = 0L
-                    var chunkIdx = 0
+                    val effectiveResume = if (alignedResume in 1 until actualLen) alignedResume else 0L
+                    var prefixShaHex: String? = null
+                    if (effectiveResume > 0L) {
+                        val prefixMd = MessageDigest.getInstance("SHA-256")
+                        var skipped = 0L
+                        while (skipped < effectiveResume && !token.cancelled.get()) {
+                            val step = minOf(chunkBuf.size.toLong(), effectiveResume - skipped).toInt()
+                            val r = input.read(chunkBuf, 0, step)
+                            if (r <= 0) break
+                            prefixMd.update(chunkBuf, 0, r)
+                            skipped += r
+                        }
+                        if (skipped == effectiveResume) {
+                            prefixShaHex = EphemeralTlsIdentity.toHex(prefixMd.digest())
+                        }
+                    }
+                    var offset = if (prefixShaHex != null) effectiveResume else 0L
+                    var chunkIdx = (offset / MoveLookProtocol.DEFAULT_CHUNK_SIZE).toInt()
+                    var firstSent = true
                     while (offset < actualLen && !token.cancelled.get()) {
-                        waitIfPaused(token)
-                        if (token.cancelled.get()) return
+                        if (!acquireChunkCredit(token)) return
                         val want = minOf(chunkBuf.size.toLong(), actualLen - offset).toInt()
                         var readSoFar = 0
                         while (readSoFar < want) {
@@ -922,6 +1002,8 @@ $apkBtn
                             }.digest()
                         )
                         val isLast = (offset + readSoFar) >= actualLen
+                        val pfxToAttach = if (firstSent) prefixShaHex else null
+                        firstSent = false
                         writeBinaryChunk(
                             token = token,
                             out = output,
@@ -935,6 +1017,7 @@ $apkBtn
                                 chunkSha256Hex = chunkSha,
                                 itemTotalBytes = actualLen,
                                 itemSha256Hex = if (isLast) itemShaHex else null,
+                                prefixSha256Hex = pfxToAttach,
                             ),
                             chunkBytes = chunkBuf,
                             length = readSoFar,
@@ -977,20 +1060,20 @@ $apkBtn
             try {
                 val sslCtx = EphemeralTlsIdentity.createPinnedClientSslContext(ticket.certSha256Hex)
                 var connectedSock: SSLSocket? = null
-                for (ip in ticket.addresses) {
-                    if (token.cancelled.get()) return@Thread
+                ticket.addresses.forEachIndexed { ipIdx, ip ->
+                    if (connectedSock != null || token.cancelled.get()) return@forEachIndexed
                     try {
+                        val connectTimeoutMs = if (ipIdx == 0) 6_000 else 3_000
                         val s = (sslCtx.socketFactory.createSocket() as SSLSocket).apply {
                             val preferred = enabledProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
                             if (preferred.isNotEmpty()) enabledProtocols = preferred.toTypedArray()
                             keepAlive = true
                             tcpNoDelay = true
-                            connect(InetSocketAddress(ip, ticket.port), 2_800)
+                            connect(InetSocketAddress(ip, ticket.port), connectTimeoutMs)
                             soTimeout = if (viaCable) 95_000 else 15_000
                             startHandshake()
                         }
                         connectedSock = s
-                        break
                     } catch (_: Exception) {
                     }
                 }
@@ -1078,7 +1161,26 @@ $apkBtn
                 var ewmaBps = 0.0
                 var lastSpeedTickMs = System.nanoTime() / 1_000_000L
                 var windowBytes = 0L
+                var openWriterItemId: String? = null
+                var openWriterRaf: java.io.RandomAccessFile? = null
+                var openWriterChunksSinceSync = 0
 
+                fun closeOpenWriter(forceSync: Boolean) {
+                    val raf = openWriterRaf
+                    openWriterRaf = null
+                    openWriterItemId = null
+                    openWriterChunksSinceSync = 0
+                    if (raf != null) {
+                        try {
+                            if (forceSync) raf.fd.sync()
+                        } catch (_: Exception) {
+                        } finally {
+                            raf.closeQuietly()
+                        }
+                    }
+                }
+
+                try {
                 while (!token.cancelled.get() && !sock.isClosed) {
                     val frame = MoveLookProtocol.readFrameHeader(input)
                     when (frame) {
@@ -1089,6 +1191,7 @@ $apkBtn
                             when (env.type) {
                                 "ERROR" -> {
                                     val code = env.payload.optString("code", "PEER_MISMATCH")
+                                    closeOpenWriter(forceSync = false)
                                     sock.closeQuietly()
                                     listener.onPairingRejected(code)
                                     return@Thread
@@ -1119,21 +1222,24 @@ $apkBtn
                                     listener.onManifestCompleted(manifestMap.size)
                                 }
                                 "READY" -> {
+                                    closeOpenWriter(forceSync = false)
                                     expectedBinaryItemCount = approvedPlanIdsOnReceiver
                                         .mapNotNull { manifestMap[it] }
                                         .count { it.category != DataCategory.Apps }
-                                    totalPlannedBytes = approvedPlanIdsOnReceiver
+                                    val resumedBytes = env.payload.optLong("resumedBytes", 0L).coerceAtLeast(0L)
+                                    totalPlannedBytes = priorCommittedBytesOnReceiver + approvedPlanIdsOnReceiver
                                         .mapNotNull { manifestMap[it] }
                                         .filter { it.category != DataCategory.Apps }
                                         .sumOf { it.sizeBytes }
-                                    stagedItemsCount = 0
+                                    stagedItemsCount = priorCommittedCountOnReceiver
                                     sourceFailedItemsCount = 0
                                     stagedItemIds.clear()
                                     sourceFailedItemIds.clear()
                                     reconciledSizeIds.clear()
                                     doneByCategory.clear()
+                                    doneByCategory.putAll(priorCategoryDoneOnReceiver)
                                     durableChunkKeys.clear()
-                                    receivedDurableBytes = 0L
+                                    receivedDurableBytes = priorCommittedBytesOnReceiver + resumedBytes
                                     lastSpeedTickMs = System.nanoTime() / 1_000_000L
                                     windowBytes = 0L
                                     if (expectedBinaryItemCount == 0) {
@@ -1144,13 +1250,14 @@ $apkBtn
                                     val itemId = env.payload.optString("itemId", "")
                                     val ok = env.payload.optBoolean("ok", true)
                                     if (!ok && itemId in approvedPlanSetOnReceiver && sourceFailedItemIds.add(itemId)) {
+                                        if (openWriterItemId == itemId) closeOpenWriter(forceSync = false)
                                         sourceFailedItemsCount = sourceFailedItemIds.size
                                         manifestMap[itemId]?.let { failedItem ->
                                             totalPlannedBytes = (totalPlannedBytes - failedItem.sizeBytes).coerceAtLeast(receivedDurableBytes)
                                         }
                                         val reason = env.payload.optString("reason", "SOURCE_CHANGED")
                                         listener.onItemSourceFailedOnReceiver(itemId, reason, env.revision)
-                                        if (stagedItemsCount + sourceFailedItemsCount >= expectedBinaryItemCount) {
+                                        if ((stagedItemsCount - priorCommittedCountOnReceiver) + sourceFailedItemsCount >= expectedBinaryItemCount) {
                                             listener.onAllChunksStagedOnReceiver(env.revision)
                                         }
                                     }
@@ -1167,11 +1274,13 @@ $apkBtn
                                 }
                                 "CANCEL" -> {
                                     token.cancelled.set(true)
+                                    closeOpenWriter(forceSync = false)
                                     listener.onRemoteCancelled()
                                     closeQuietly()
                                     return@Thread
                                 }
                                 "SOURCE_RELEASE_ACK" -> {
+                                    closeOpenWriter(forceSync = false)
                                     closeQuietly()
                                     return@Thread
                                 }
@@ -1182,6 +1291,19 @@ $apkBtn
                             val hdr = frame.header
                             if (hdr.sessionId != ticket.sessionId || hdr.itemId !in approvedPlanSetOnReceiver) {
                                 skipExactly(input, hdr.lengthBytes.toLong())
+                                sendControl(
+                                    token = token,
+                                    out = output,
+                                    sessionId = ticket.sessionId,
+                                    revision = hdr.revision,
+                                    type = "CHUNK_ACK",
+                                    payload = JSONObject().apply {
+                                        put("itemId", hdr.itemId)
+                                        put("idx", hdr.chunkIndex)
+                                        put("durable", false)
+                                        put("bytes", 0)
+                                    },
+                                )
                                 continue
                             }
                             val item = manifestMap[hdr.itemId] ?: run {
@@ -1192,67 +1314,109 @@ $apkBtn
                                 totalPlannedBytes = (totalPlannedBytes + (hdr.itemTotalBytes - item.sizeBytes)).coerceAtLeast(0L)
                                 manifestMap[hdr.itemId] = item.copy(sizeBytes = hdr.itemTotalBytes)
                             }
+
+                            if (openWriterItemId != null && openWriterItemId != hdr.itemId) {
+                                closeOpenWriter(forceSync = true)
+                            }
                             val stageFile = stagingFileProvider(hdr.itemId)
-                            if (hdr.chunkIndex == 0 && hdr.offsetBytes == 0L && stageFile.exists()) {
-                                stageFile.delete()
+                            if (hdr.chunkIndex == 0 && hdr.offsetBytes == 0L) {
+                                closeOpenWriter(forceSync = false)
+                                if (stageFile.exists()) stageFile.delete()
                             }
 
-                            // Verify non-gap exact offset positioning via RandomAccessFile (prevents gap/overlap corruption!)
-                            val currentLen = if (stageFile.exists()) stageFile.length() else 0L
+                            var raf = openWriterRaf
+                            if (raf == null) {
+                                raf = java.io.RandomAccessFile(stageFile, "rw")
+                                openWriterRaf = raf
+                                openWriterItemId = hdr.itemId
+                                openWriterChunksSinceSync = 0
+                            }
+
+                            // Verify non-gap exact offset & optional resume prefix SHA-256!
+                            val currentLen = raf.length()
                             if (hdr.offsetBytes > currentLen) {
+                                closeOpenWriter(forceSync = false)
                                 skipExactly(input, hdr.lengthBytes.toLong())
                                 throw IllegalStateException("Non-contiguous chunk offset ${hdr.offsetBytes} > $currentLen")
                             }
+                            if (hdr.prefixSha256Hex != null && hdr.offsetBytes > 0L) {
+                                raf.seek(0L)
+                                val pfxMd = MessageDigest.getInstance("SHA-256")
+                                val vBuf = ByteArray(64 * 1024)
+                                var rem = hdr.offsetBytes
+                                while (rem > 0L) {
+                                    val r = raf.read(vBuf, 0, minOf(vBuf.size.toLong(), rem).toInt())
+                                    if (r <= 0) break
+                                    pfxMd.update(vBuf, 0, r)
+                                    rem -= r
+                                }
+                                val localPfxHex = EphemeralTlsIdentity.toHex(pfxMd.digest())
+                                if (!localPfxHex.equals(hdr.prefixSha256Hex, ignoreCase = true)) {
+                                    closeOpenWriter(forceSync = false)
+                                    stageFile.delete()
+                                    skipExactly(input, hdr.lengthBytes.toLong())
+                                    throw IllegalStateException("Resume prefix HASH_MISMATCH on ${hdr.itemId}")
+                                }
+                            }
 
                             val chunkMd = MessageDigest.getInstance("SHA-256")
-                            java.io.RandomAccessFile(stageFile, "rw").use { raf ->
-                                if (hdr.offsetBytes < currentLen) {
-                                    raf.setLength(hdr.offsetBytes)
-                                }
-                                raf.seek(hdr.offsetBytes)
-                                if (hdr.lengthBytes > 0) {
-                                    val copyRes = MlStreamCopy.copy(
-                                        length = hdr.lengthBytes.toLong(),
-                                        src = { buf, want -> input.read(buf, 0, want) },
-                                        dst = { buf, off, len ->
-                                            chunkMd.update(buf, off, len)
-                                            raf.write(buf, off, len)
-                                            len
-                                        },
-                                        progress = { token.cancelled.get() },
-                                    )
-                                    raf.fd.sync()
-                                    if (copyRes.status != MlStreamCopy.ML_OK) {
-                                        throw IllegalStateException("Chunk stream interrupted: ${copyRes.status}")
-                                    }
-                                } else {
-                                    raf.fd.sync()
+                            if (hdr.offsetBytes < currentLen) {
+                                raf.setLength(hdr.offsetBytes)
+                            }
+                            raf.seek(hdr.offsetBytes)
+                            if (hdr.lengthBytes > 0) {
+                                val copyRes = MlStreamCopy.copy(
+                                    length = hdr.lengthBytes.toLong(),
+                                    src = { buf, want -> input.read(buf, 0, want) },
+                                    dst = { buf, off, len ->
+                                        chunkMd.update(buf, off, len)
+                                        raf.write(buf, off, len)
+                                        len
+                                    },
+                                    progress = { token.cancelled.get() },
+                                )
+                                if (copyRes.status != MlStreamCopy.ML_OK) {
+                                    closeOpenWriter(forceSync = false)
+                                    throw IllegalStateException("Chunk stream interrupted: ${copyRes.status}")
                                 }
                             }
 
                             val digestBytes = chunkMd.digest()
                             val actualChunkSha = EphemeralTlsIdentity.toHex(digestBytes)
                             if (hdr.lengthBytes > 0 && !actualChunkSha.equals(hdr.chunkSha256Hex, ignoreCase = true)) {
+                                closeOpenWriter(forceSync = false)
                                 stageFile.delete()
                                 throw IllegalStateException("HASH_MISMATCH on chunk ${hdr.chunkIndex}")
                             }
 
-                            // Persist chunk record to durable journal BEFORE sending CHUNK_ACK!
-                            onChunkDurableRecord(
-                                hdr.revision,
-                                hdr.itemId,
-                                hdr.chunkIndex,
-                                hdr.offsetBytes,
-                                hdr.lengthBytes,
-                                digestBytes,
-                            )
-
+                            openWriterChunksSinceSync++
                             val fileComplete = (hdr.offsetBytes + hdr.lengthBytes) >= hdr.itemTotalBytes
+                            val shouldPeriodicFlush = openWriterChunksSinceSync >= MoveLookProtocol.FSYNC_EVERY_CHUNKS
+
+                            if (fileComplete) {
+                                // Mandatory physical fsync & close BEFORE handing file to pipelined commit worker!
+                                closeOpenWriter(forceSync = true)
+                            } else if (shouldPeriodicFlush) {
+                                raf.fd.sync()
+                                openWriterChunksSinceSync = 0
+                            }
+
+                            if ((fileComplete || shouldPeriodicFlush) && hdr.lengthBytes > 0) {
+                                onChunkDurableRecord(
+                                    hdr.revision,
+                                    hdr.itemId,
+                                    hdr.chunkIndex,
+                                    hdr.offsetBytes,
+                                    hdr.lengthBytes,
+                                    digestBytes,
+                                )
+                            }
+
                             if (fileComplete && hdr.itemSha256Hex != null) {
                                 val exactItem = item.copy(sizeBytes = hdr.itemTotalBytes)
                                 manifestMap[hdr.itemId] = exactItem
                                 if (stagedItemIds.add(hdr.itemId)) {
-                                    stagedItemsCount = stagedItemIds.size
+                                    stagedItemsCount = priorCommittedCountOnReceiver + stagedItemIds.size
                                     doneByCategory[item.category] = (doneByCategory[item.category] ?: 0) + 1
                                 }
                                 listener.onItemStagedOnReceiver(
@@ -1296,24 +1460,28 @@ $apkBtn
                                 },
                             )
 
-                            val catItems = approvedPlanIdsOnReceiver
+                            val priorCatTotal = priorCategoryDoneOnReceiver[item.category] ?: 0
+                            val catTotal = priorCatTotal + approvedPlanIdsOnReceiver
                                 .mapNotNull { manifestMap[it] }
-                                .filter { it.category == item.category }
+                                .count { it.category == item.category }
                             listener.onTransferProgress(
                                 activeCategory = item.category,
-                                categoryDoneItems = minOf(catDoneCount, catItems.size.coerceAtLeast(1)),
-                                categoryTotalItems = catItems.size.coerceAtLeast(1),
+                                categoryDoneItems = minOf(catDoneCount, catTotal.coerceAtLeast(1)),
+                                categoryTotalItems = catTotal.coerceAtLeast(1),
                                 ackedBytes = receivedDurableBytes,
                                 totalBytes = effectiveTotal,
                                 durableItemsCount = stagedItemsCount,
                                 goodputBytesPerSec = ewmaBps,
                             )
 
-                            if (fileComplete && (stagedItemsCount + sourceFailedItemsCount) >= expectedBinaryItemCount) {
+                            if (fileComplete && ((stagedItemsCount - priorCommittedCountOnReceiver) + sourceFailedItemsCount) >= expectedBinaryItemCount) {
                                 listener.onAllChunksStagedOnReceiver(hdr.revision)
                             }
                         }
                     }
+                }
+                } finally {
+                    closeOpenWriter(forceSync = false)
                 }
             } catch (_: Exception) {
                 if (!token.cancelled.get()) {
@@ -1327,21 +1495,49 @@ $apkBtn
     private var approvedPlanIdsOnReceiver: List<String> = emptyList()
     @Volatile
     private var approvedPlanSetOnReceiver: Set<String> = emptySet()
+    @Volatile
+    private var priorCommittedBytesOnReceiver: Long = 0L
+    @Volatile
+    private var priorCommittedCountOnReceiver: Int = 0
+    @Volatile
+    private var priorCategoryDoneOnReceiver: Map<DataCategory, Int> = emptyMap()
 
-    fun sendApprovedPlanFromReceiver(sessionId: String, revision: Int, selectedIds: List<String>) {
+    fun sendApprovedPlanFromReceiver(
+        sessionId: String,
+        revision: Int,
+        selectedIds: List<String>,
+        resumeOffsets: Map<String, Long> = emptyMap(),
+        priorCommittedBytes: Long = 0L,
+        priorCommittedCount: Int = 0,
+        priorCategoryDone: Map<DataCategory, Int> = emptyMap(),
+    ) {
         approvedPlanIdsOnReceiver = selectedIds
         approvedPlanSetOnReceiver = selectedIds.toHashSet()
+        priorCommittedBytesOnReceiver = priorCommittedBytes
+        priorCommittedCountOnReceiver = priorCommittedCount
+        priorCategoryDoneOnReceiver = priorCategoryDone
         val tok = currentToken
         val out = tok.dataOut ?: return
         Thread({
             try {
+                val payload = JSONObject().apply {
+                    put("itemIds", JSONArray(selectedIds))
+                    if (resumeOffsets.isNotEmpty()) {
+                        val ro = JSONObject()
+                        resumeOffsets.forEach { (k, v) -> if (v > 0L) ro.put(k, v) }
+                        put("resumeOffsets", ro)
+                    }
+                    if (priorCommittedBytes > 0L) {
+                        put("priorBytes", priorCommittedBytes)
+                    }
+                }
                 sendControl(
                     token = tok,
                     out = out,
                     sessionId = sessionId,
                     revision = revision,
                     type = "PLAN",
-                    payload = JSONObject().put("itemIds", JSONArray(selectedIds)),
+                    payload = payload,
                 )
             } catch (_: Exception) {
             }
@@ -1591,6 +1787,7 @@ $apkBtn
         tok.cancelled.set(true)
         tok.paused.set(false)
         tok.cableApprovalLatch.countDown()
+        tok.chunkCredits.release(MoveLookProtocol.MAX_IN_FLIGHT_CHUNKS)
         activeIdentity = null
         activeTicket = null
         tok.dataOut = null

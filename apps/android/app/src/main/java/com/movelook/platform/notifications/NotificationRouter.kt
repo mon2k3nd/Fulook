@@ -7,8 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -179,10 +181,60 @@ object NotificationRouter {
 }
 
 class TransferForegroundService : LifecycleService() {
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiLowLatencyLock: WifiManager.WifiLock? = null
+
+    private fun acquireHardwareLocks() {
+        try {
+            if (cpuWakeLock == null) {
+                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MoveLook::ActiveTransferWakeLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (cpuWakeLock?.isHeld != true) {
+                cpuWakeLock?.acquire(60L * 60L * 1000L) // Max 60 min auto-release safety bound
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            if (wifiLowLatencyLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLowLatencyLock = wm?.createWifiLock(mode, "MoveLook::ActiveTransferWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLowLatencyLock?.isHeld != true) {
+                wifiLowLatencyLock?.acquire()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseHardwareLocks() {
+        try {
+            if (wifiLowLatencyLock?.isHeld == true) wifiLowLatencyLock?.release()
+        } catch (_: Exception) {
+        }
+        wifiLowLatencyLock = null
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Exception) {
+        }
+        cpuWakeLock = null
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         val action = intent?.action
         if (action == ACTION_STOP) {
+            releaseHardwareLocks()
             StopForegroundCompat.stop(this)
             stopSelf()
             return START_NOT_STICKY
@@ -202,10 +254,23 @@ class TransferForegroundService : LifecycleService() {
                     0
                 },
             )
+            acquireHardwareLocks()
         } catch (_: Exception) {
+            releaseHardwareLocks()
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseHardwareLocks()
+        StopForegroundCompat.stop(this)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        releaseHardwareLocks()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent): IBinder? = super.onBind(intent)

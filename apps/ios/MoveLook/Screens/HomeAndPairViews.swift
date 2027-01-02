@@ -192,8 +192,9 @@ public struct SenderQrPairView: View {
     public let metrics: MoveLookMetrics
 
     public var body: some View {
-        let isExpired = coordinator.qrSecondsRemaining <= 0 || coordinator.pairingErrorCode == "PAIR_EXPIRED"
-        let hasError = isExpired || coordinator.pairingErrorCode != nil
+        let isNoNetwork = coordinator.pairingErrorCode == "NO_NETWORK"
+        let isExpired = !isNoNetwork && (coordinator.qrSecondsRemaining <= 0 || coordinator.pairingErrorCode == "PAIR_EXPIRED")
+        let hasError = isNoNetwork || isExpired || coordinator.pairingErrorCode != nil
 
         VStack(spacing: 0) {
             NavTopBar(
@@ -207,15 +208,19 @@ public struct SenderQrPairView: View {
 
             VStack(spacing: 14) {
                 if hasError {
-                    MoveLookIcon(name: "qr", size: 56)
+                    MoveLookIcon(name: isNoNetwork ? "wifi" : "qr", size: 56)
 
-                    Text(isExpired ? "Mã đã hết hạn" : "Mã không hợp lệ")
+                    Text(isNoNetwork ? "Chưa kết nối mạng nội bộ" : (isExpired ? "Mã đã hết hạn" : "Mã không hợp lệ"))
                         .font(MoveLookFont.bold(metrics.h2Size))
                         .tracking(-0.048 * metrics.h2Size)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(MoveLookColors.textPrimary)
 
-                    Text(isExpired ? "Mã trước không còn dùng được." : "Tạo mã mới để ghép với máy nhận.")
+                    Text(
+                        isNoNetwork
+                            ? "Bật Wi-Fi hoặc Điểm phát sóng cá nhân trên máy này rồi thử lại, hoặc dùng cáp USB."
+                            : (isExpired ? "Mã trước không còn dùng được." : "Tạo mã mới để ghép với máy nhận.")
+                    )
                         .font(MoveLookFont.regular(metrics.baseFont))
                         .multilineTextAlignment(.center)
                         .foregroundStyle(MoveLookColors.textSecondary)
@@ -252,8 +257,15 @@ public struct SenderQrPairView: View {
             Spacer()
 
             if hasError {
-                PrimaryActionButton(label: "Tạo mã mới", metrics: metrics) {
-                    coordinator.retryQrScanOrRegenerate()
+                VStack(spacing: 7) {
+                    PrimaryActionButton(label: isNoNetwork ? "Thử lại" : "Tạo mã mới", metrics: metrics) {
+                        coordinator.retryQrScanOrRegenerate()
+                    }
+                    if isNoNetwork {
+                        SecondaryActionButton(label: "Dùng cáp USB", metrics: metrics, iconName: "usb") {
+                            coordinator.enterCableScreen()
+                        }
+                    }
                 }
             } else {
                 SecondaryActionButton(label: "Dùng cáp USB", metrics: metrics, iconName: "usb") {

@@ -233,15 +233,24 @@ fun PairQrAndCameraScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             if (state.qrExpired || state.pairingErrorCode != null) {
-                val isExpired = state.qrExpired || state.pairingErrorCode == "PAIR_EXPIRED"
+                val isNoNetwork = state.pairingErrorCode == "NO_NETWORK"
+                val isExpired = !isNoNetwork && (state.qrExpired || state.pairingErrorCode == "PAIR_EXPIRED")
                 MoveLookIcon(
-                    name = if (isReceiver) "video" else "qr",
+                    name = when {
+                        isNoNetwork -> "wifi"
+                        isReceiver -> "video"
+                        else -> "qr"
+                    },
                     size = 56.dp,
                     modifier = Modifier.v31Measured("code-1"),
                 )
                 Spacer(modifier = Modifier.height((if (metrics.isShort637) 14f + 0.02f * metrics.h else 14f).dp))
                 CssText(
-                    text = if (isExpired) "Mã đã hết hạn" else "Mã không hợp lệ",
+                    text = when {
+                        isNoNetwork -> "Chưa kết nối mạng nội bộ"
+                        isExpired -> "Mã đã hết hạn"
+                        else -> "Mã không hợp lệ"
+                    },
                     modifier = Modifier.v31Measured("h1-1"),
                     textAlign = TextAlign.Center,
                     style = v31TextStyle(
@@ -253,10 +262,10 @@ fun PairQrAndCameraScreen(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 CssText(
-                    text = if (isExpired) {
-                        "Mã trước không còn dùng được."
-                    } else {
-                        "Quét mã MoveLook đang hiển thị trên máy gửi."
+                    text = when {
+                        isNoNetwork -> "Bật Wi-Fi hoặc Điểm phát sóng cá nhân trên máy này rồi thử lại, hoặc dùng cáp USB."
+                        isExpired -> "Mã trước không còn dùng được."
+                        else -> "Quét mã MoveLook đang hiển thị trên máy gửi."
                     },
                     modifier = Modifier.v31Measured("p-1"),
                     textAlign = TextAlign.Center,
@@ -325,11 +334,24 @@ fun PairQrAndCameraScreen(
 
         PageFooter(metrics = metrics) {
             if (state.qrExpired || state.pairingErrorCode != null) {
+                val isNoNetwork = state.pairingErrorCode == "NO_NETWORK"
                 PrimaryAction(
-                    label = if (isReceiver) "Quét lại" else "Tạo mã mới",
+                    label = when {
+                        isNoNetwork -> "Thử lại"
+                        isReceiver -> "Quét lại"
+                        else -> "Tạo mã mới"
+                    },
                     metrics = metrics,
                     onClick = onRegenerateQrClick,
                 )
+                if (isNoNetwork) {
+                    SecondaryAction(
+                        label = "Dùng cáp USB",
+                        iconName = "usb",
+                        metrics = metrics,
+                        onClick = onUseUsbClick,
+                    )
+                }
             } else {
                 SecondaryAction(
                     label = "Dùng cáp USB",

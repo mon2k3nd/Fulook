@@ -567,116 +567,142 @@ class AndroidStorageAdapters(private val context: Context) {
         }
         return try {
             val rawVcf = stagedFile.readText(Charsets.UTF_8)
-            // Unfold RFC 6350 / Quoted-Printable soft-wrapped vCard lines
-            val unfoldedLines = mutableListOf<String>()
-            rawVcf.lineSequence().forEach { rawLine ->
-                if ((rawLine.startsWith(" ") || rawLine.startsWith("\t")) && unfoldedLines.isNotEmpty()) {
-                    unfoldedLines[unfoldedLines.lastIndex] = unfoldedLines.last() + rawLine.drop(1)
-                } else if (unfoldedLines.isNotEmpty() &&
-                    unfoldedLines.last().contains("QUOTED-PRINTABLE", ignoreCase = true) &&
-                    unfoldedLines.last().endsWith("=")
-                ) {
-                    unfoldedLines[unfoldedLines.lastIndex] = unfoldedLines.last().dropLast(1) + rawLine
-                } else {
-                    unfoldedLines.add(rawLine)
-                }
-            }
-            var fn = ""
-            val phones = mutableListOf<String>()
-            val emails = mutableListOf<String>()
-            unfoldedLines.forEach { line ->
-                val colonIdx = line.indexOf(':')
-                if (colonIdx <= 0) return@forEach
-                val propPart = line.substring(0, colonIdx).substringAfter('.').uppercase(Locale.ROOT)
-                val rawValuePart = line.substring(colonIdx + 1).trim()
-                val valuePart = if (propPart.contains("QUOTED-PRINTABLE")) {
-                    decodeQuotedPrintableUtf8(rawValuePart)
-                } else {
-                    rawValuePart.replace("\\;", ";").replace("\\,", ",").replace("\\n", " ")
-                }.trim()
-                if (valuePart.isEmpty()) return@forEach
-                when {
-                    propPart == "FN" || propPart.startsWith("FN;") -> fn = valuePart
-                    propPart == "TEL" || propPart.startsWith("TEL;") -> phones.add(valuePart)
-                    propPart == "EMAIL" || propPart.startsWith("EMAIL;") -> emails.add(valuePart)
-                }
-            }
-            if (fn.isBlank()) fn = "Liên hệ"
-            val existingContactUri = findExistingMatchingContactUri(fn, phones, emails)
-            if (existingContactUri != null) {
-                val len = stagedFile.length()
-                stagedFile.delete()
+            val parsedContacts = parseVCardContacts(rawVcf)
+            if (parsedContacts.isEmpty()) {
                 return CommitVerificationResult(
-                    success = true,
-                    isExistingDuplicate = true,
-                    targetUriString = existingContactUri.toString(),
+                    success = false,
+                    isExistingDuplicate = false,
+                    targetUriString = "",
                     actualFolder = "Danh bạ",
-                    verifiedBytes = len,
-                    readBackSha256Hex = expectedSha256Hex,
+                    verifiedBytes = 0L,
+                    readBackSha256Hex = "",
+                    errorCode = "WRITE_DENIED",
                 )
             }
-            val ops = ArrayList<ContentProviderOperation>()
-            ops.add(
-                ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
-                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
-                    .build()
-            )
-            ops.add(
-                ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                    .withValue(
-                        ContactsContract.Data.MIMETYPE,
-                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+
+            var insertedCount = 0
+            var duplicateCount = 0
+            var firstTargetUri = ""
+
+            for (contact in parsedContacts) {
+                val existingContactUri = findExistingMatchingContactUri(contact.fn, contact.phones, contact.emails)
+                if (existingContactUri != null) {
+                    duplicateCount++
+                    if (firstTargetUri.isEmpty()) {
+                        firstTargetUri = existingContactUri.toString()
+                    }
+                    continue
+                }
+
+                val ops = ArrayList<ContentProviderOperation>()
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                        .build()
+                )
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+                        )
+                        .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, contact.fn)
+                        .build()
+                )
+                contact.phones.forEach { ph ->
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, ph)
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Phone.TYPE,
+                                ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
+                            )
+                            .build()
                     )
-                    .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, fn)
-                    .build()
-            )
-            phones.forEach { ph ->
-                ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                        .withValue(
-                            ContactsContract.Data.MIMETYPE,
-                            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
-                        )
-                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, ph)
-                        .withValue(
-                            ContactsContract.CommonDataKinds.Phone.TYPE,
-                            ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE,
-                        )
-                        .build()
-                )
+                }
+                contact.emails.forEach { em ->
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, em)
+                            .build()
+                    )
+                }
+                if (contact.organization.isNotBlank()) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, contact.organization)
+                            .build()
+                    )
+                }
+                if (contact.birthday.isNotBlank()) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, contact.birthday)
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Event.TYPE,
+                                ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY,
+                            )
+                            .build()
+                    )
+                }
+                val avatarBytes = contact.photoBytes
+                if (avatarBytes != null && avatarBytes.isNotEmpty() && avatarBytes.size <= 256 * 1024) {
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE,
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Photo.PHOTO, avatarBytes)
+                            .build()
+                    )
+                }
+
+                val batchRes = resolver.applyBatch(ContactsContract.AUTHORITY, ops)
+                val rawUri = batchRes.firstOrNull()?.uri
+                    ?: throw IllegalStateException("No RawContact URI returned")
+                var verifiedExists = false
+                resolver.query(rawUri, arrayOf(ContactsContract.RawContacts._ID), null, null, null)?.use { c ->
+                    verifiedExists = c.moveToFirst()
+                }
+                if (!verifiedExists) {
+                    throw IllegalStateException("RawContact read-back failed")
+                }
+                insertedCount++
+                if (firstTargetUri.isEmpty()) {
+                    firstTargetUri = rawUri.toString()
+                }
             }
-            emails.forEach { em ->
-                ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                        .withValue(
-                            ContactsContract.Data.MIMETYPE,
-                            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
-                        )
-                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, em)
-                        .build()
-                )
-            }
-            val batchRes = resolver.applyBatch(ContactsContract.AUTHORITY, ops)
-            val rawUri = batchRes.firstOrNull()?.uri
-                ?: throw IllegalStateException("No RawContact URI returned")
-            // Read-back proof from Contacts provider
-            var verifiedExists = false
-            resolver.query(rawUri, arrayOf(ContactsContract.RawContacts._ID), null, null, null)?.use { c ->
-                verifiedExists = c.moveToFirst()
-            }
-            if (!verifiedExists) {
-                throw IllegalStateException("RawContact read-back failed")
-            }
+
             val len = stagedFile.length()
             stagedFile.delete()
             CommitVerificationResult(
                 success = true,
-                isExistingDuplicate = false,
-                targetUriString = rawUri.toString(),
+                isExistingDuplicate = (insertedCount == 0 && duplicateCount > 0),
+                targetUriString = firstTargetUri,
                 actualFolder = "Danh bạ",
                 verifiedBytes = len,
                 readBackSha256Hex = expectedSha256Hex,
@@ -1367,6 +1393,9 @@ class AndroidStorageAdapters(private val context: Context) {
     private fun queryContactsAsVcards(): List<Pair<TransferItemEntry, ByteArray>> {
         val phonesByContact = HashMap<Long, MutableList<String>>()
         val emailsByContact = HashMap<Long, MutableList<String>>()
+        val orgByContact = HashMap<Long, String>()
+        val bdayByContact = HashMap<Long, String>()
+        val photoByContact = HashMap<Long, ByteArray>()
         try {
             resolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -1400,6 +1429,48 @@ class AndroidStorageAdapters(private val context: Context) {
                     if (em.isNotEmpty()) emailsByContact.getOrPut(cid) { mutableListOf() }.add(em)
                 }
             }
+            resolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.CommonDataKinds.Organization.COMPANY,
+                    ContactsContract.CommonDataKinds.Event.TYPE,
+                    ContactsContract.CommonDataKinds.Photo.PHOTO,
+                ),
+                "${ContactsContract.Data.MIMETYPE} IN (?, ?, ?)",
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+                    ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+                    ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE,
+                ),
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val cid = c.getLong(0)
+                    when (c.getString(1)) {
+                        ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                            val org = c.getString(2)?.trim().orEmpty()
+                            if (org.isNotEmpty() && cid !in orgByContact) orgByContact[cid] = org
+                        }
+                        ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE -> {
+                            val startDate = c.getString(2)?.trim().orEmpty() // DATA1 == COMPANY == START_DATE
+                            val evType = c.getInt(3)
+                            if (evType == ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY && startDate.isNotEmpty()) {
+                                bdayByContact[cid] = startDate
+                            }
+                        }
+                        ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE -> {
+                            if (!c.isNull(4)) {
+                                val blob = c.getBlob(4)
+                                if (blob != null && blob.isNotEmpty() && blob.size <= 256 * 1024) {
+                                    photoByContact[cid] = blob
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             val out = mutableListOf<Pair<TransferItemEntry, ByteArray>>()
             resolver.query(
@@ -1417,11 +1488,22 @@ class AndroidStorageAdapters(private val context: Context) {
                         append("BEGIN:VCARD\r\nVERSION:3.0\r\n")
                         append("N:;").append(escapedName).append(";;;\r\n")
                         append("FN:").append(escapedName).append("\r\n")
+                        orgByContact[cid]?.let { org ->
+                            val escOrg = org.replace("\\", "\\\\").replace(";", "\\;").replace("\n", " ")
+                            append("ORG:").append(escOrg).append("\r\n")
+                        }
                         phonesByContact[cid].orEmpty().distinct().forEach { ph ->
                             append("TEL;TYPE=CELL:").append(ph).append("\r\n")
                         }
                         emailsByContact[cid].orEmpty().distinct().forEach { em ->
                             append("EMAIL:").append(em).append("\r\n")
+                        }
+                        bdayByContact[cid]?.let { bday ->
+                            append("BDAY:").append(bday).append("\r\n")
+                        }
+                        photoByContact[cid]?.let { blob ->
+                            val b64 = java.util.Base64.getEncoder().encodeToString(blob)
+                            append("PHOTO;ENCODING=b;TYPE=JPEG:").append(b64).append("\r\n")
                         }
                         append("END:VCARD\r\n")
                     }
@@ -1576,6 +1658,157 @@ class AndroidStorageAdapters(private val context: Context) {
         ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
 
     companion object {
+        internal data class ParsedVCardContact(
+            val fn: String,
+            val phones: List<String>,
+            val emails: List<String>,
+            val organization: String,
+            val birthday: String,
+            val photoBytes: ByteArray?,
+        )
+
+        internal fun parseVCardContacts(rawVcf: String): List<ParsedVCardContact> {
+            val blocks = mutableListOf<MutableList<String>>()
+            var currentBlock: MutableList<String>? = null
+            for (rawLine in rawVcf.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.equals("BEGIN:VCARD", ignoreCase = true)) {
+                    currentBlock = mutableListOf()
+                } else if (trimmed.equals("END:VCARD", ignoreCase = true)) {
+                    currentBlock?.let { if (it.isNotEmpty()) blocks.add(it) }
+                    currentBlock = null
+                } else {
+                    currentBlock?.add(rawLine)
+                }
+            }
+            if (blocks.isEmpty() && rawVcf.isNotBlank()) {
+                blocks.add(rawVcf.lines().toMutableList())
+            }
+
+            val parsedList = mutableListOf<ParsedVCardContact>()
+            for (blockLines in blocks) {
+                val unfolded = mutableListOf<String>()
+                var inBase64Prop = false
+                for (rawLine in blockLines) {
+                    if (rawLine.isBlank()) {
+                        inBase64Prop = false
+                        continue
+                    }
+                    if ((rawLine.startsWith(" ") || rawLine.startsWith("\t")) && unfolded.isNotEmpty()) {
+                        unfolded[unfolded.lastIndex] = unfolded.last() + rawLine.drop(1)
+                    } else if (unfolded.isNotEmpty() &&
+                        unfolded.last().contains("QUOTED-PRINTABLE", ignoreCase = true) &&
+                        unfolded.last().endsWith("=")
+                    ) {
+                        unfolded[unfolded.lastIndex] = unfolded.last().dropLast(1) + rawLine
+                    } else if (inBase64Prop && !rawLine.contains(':') && unfolded.isNotEmpty()) {
+                        unfolded[unfolded.lastIndex] = unfolded.last() + rawLine.trim()
+                    } else {
+                        unfolded.add(rawLine)
+                        val colon = rawLine.indexOf(':')
+                        val propUpper = if (colon > 0) rawLine.substring(0, colon).uppercase(Locale.ROOT) else ""
+                        inBase64Prop = propUpper.startsWith("PHOTO") &&
+                            (propUpper.contains("ENCODING=B") || propUpper.contains("BASE64"))
+                    }
+                }
+
+                var fn = ""
+                var structuredFallbackName = ""
+                var organization = ""
+                var birthday = ""
+                var photoBytes: ByteArray? = null
+                val phones = mutableListOf<String>()
+                val emails = mutableListOf<String>()
+
+                for (line in unfolded) {
+                    val colonIdx = line.indexOf(':')
+                    if (colonIdx <= 0) continue
+                    val propPart = line.substring(0, colonIdx).substringAfter('.').uppercase(Locale.ROOT)
+                    val rawValuePart = line.substring(colonIdx + 1).trim()
+                    if (rawValuePart.isEmpty()) continue
+
+                    if (propPart == "PHOTO" || propPart.startsWith("PHOTO;")) {
+                        val b64Payload = when {
+                            rawValuePart.startsWith("http://", true) || rawValuePart.startsWith("https://", true) -> null
+                            rawValuePart.startsWith("data:", true) && rawValuePart.contains(";base64,", true) ->
+                                rawValuePart.substringAfter(";base64,").trim()
+                            else -> rawValuePart
+                        }
+                        if (!b64Payload.isNullOrBlank()) {
+                            val decoded = runCatching { java.util.Base64.getMimeDecoder().decode(b64Payload) }.getOrNull()
+                            if (decoded != null && decoded.isNotEmpty() && decoded.size <= 256 * 1024) {
+                                photoBytes = decoded
+                            }
+                        }
+                        continue
+                    }
+
+                    val valuePart = if (propPart.contains("QUOTED-PRINTABLE")) {
+                        decodeQuotedPrintableUtf8Static(rawValuePart)
+                    } else {
+                        rawValuePart.replace("\\;", ";").replace("\\,", ",").replace("\\n", " ")
+                    }.trim()
+                    if (valuePart.isEmpty()) continue
+
+                    when {
+                        propPart == "FN" || propPart.startsWith("FN;") -> fn = valuePart
+                        propPart == "N" || propPart.startsWith("N;") -> {
+                            val parts = valuePart.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+                            if (parts.isNotEmpty()) structuredFallbackName = parts.joinToString(" ")
+                        }
+                        propPart == "TEL" || propPart.startsWith("TEL;") -> phones.add(valuePart)
+                        propPart == "EMAIL" || propPart.startsWith("EMAIL;") -> emails.add(valuePart)
+                        propPart == "ORG" || propPart.startsWith("ORG;") -> {
+                            organization = valuePart.split(';').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" - ")
+                        }
+                        propPart == "BDAY" || propPart.startsWith("BDAY;") -> birthday = valuePart
+                    }
+                }
+
+                val hasContent = fn.isNotBlank() || structuredFallbackName.isNotBlank() ||
+                    phones.isNotEmpty() || emails.isNotEmpty() || organization.isNotBlank()
+                if (!hasContent) continue
+
+                val resolvedFn = when {
+                    fn.isNotBlank() -> fn
+                    structuredFallbackName.isNotBlank() -> structuredFallbackName
+                    organization.isNotBlank() -> organization
+                    else -> "Liên hệ"
+                }
+                parsedList.add(
+                    ParsedVCardContact(
+                        fn = resolvedFn,
+                        phones = phones.distinct(),
+                        emails = emails.distinct(),
+                        organization = organization,
+                        birthday = birthday,
+                        photoBytes = photoBytes,
+                    )
+                )
+            }
+            return parsedList
+        }
+
+        private fun decodeQuotedPrintableUtf8Static(input: String): String {
+            val out = java.io.ByteArrayOutputStream()
+            var i = 0
+            while (i < input.length) {
+                val ch = input[i]
+                if (ch == '=' && i + 2 < input.length) {
+                    val hi = Character.digit(input[i + 1], 16)
+                    val lo = Character.digit(input[i + 2], 16)
+                    if (hi >= 0 && lo >= 0) {
+                        out.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                out.write(ch.toString().toByteArray(Charsets.UTF_8))
+                i++
+            }
+            return String(out.toByteArray(), Charsets.UTF_8)
+        }
+
         fun sanitizeFileName(raw: String): String {
             val base = raw
                 .replace('\\', '_')

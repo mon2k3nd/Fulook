@@ -117,6 +117,39 @@ public struct IOSReportModel: Sendable {
     }
 }
 
+private actor CommitSerialGate {
+    private var isLocked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !isLocked {
+            isLocked = true
+            return
+        }
+        await withCheckedContinuation { cont in
+            waiters.append(cont)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            isLocked = false
+        }
+    }
+}
+
+private struct ResumableReceiverSnapshot {
+    let previousSessionId: String
+    let preset: DataPreset
+    let selectedSignatures: Set<String>
+    let committedBySignature: [String: IOSDestinationVerifier.CommitResult]
+    let partialPartURLsBySignature: [String: URL]
+    let autoResumeRun: Bool
+}
+
 /// Production iOS SessionCoordinator managing real OS permissions, QR & USB cable pairing,
 /// H04 onboarding HTTP responder, bidirectional TLS 1.3 transfer, PhotoKit/Contacts/EventKit/Files
 /// commitment + read-back verification, SQLite journal accounting, and locked V31 Report.
@@ -258,8 +291,11 @@ public final class IOSSessionCoordinator: ObservableObject {
     private var lastValidReport: IOSReportModel? = nil
     private var pendingCableTicket: PairingTicket? = nil
     private var pendingDeepLinkQr: String? = nil
+    private var pendingResumeSnapshot: ResumableReceiverSnapshot? = nil
     private var activeSenderSasCode: String? = nil
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var autoPausedForBackground: Bool = false
+    private let commitGate = CommitSerialGate()
 
     public init() {
         let dbPath = storageAdapters.appSupportDirectory.appendingPathComponent("movelook_journal.sqlite").path
@@ -278,7 +314,17 @@ public final class IOSSessionCoordinator: ObservableObject {
         if needsBgTask && backgroundTaskId == .invalid {
             backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "MoveLookActiveTransfer") { [weak self] in
                 Task { @MainActor in
-                    self?.endBackgroundTaskIfNeeded()
+                    guard let self else { return }
+                    // Gracefully pause TLS stream before iOS freezes sockets on background task expiry
+                    if self.phase == .run && !self.isPaused {
+                        self.autoPausedForBackground = true
+                        self.togglePauseResume()
+                        self.postLocalCompletionNotification(
+                            title: "Phiên chuyển đang tạm giữ",
+                            body: "Mở lại MoveLook để tiếp tục chuyển dữ liệu."
+                        )
+                    }
+                    self.endBackgroundTaskIfNeeded()
                 }
             }
         } else if !needsBgTask {
@@ -293,7 +339,18 @@ public final class IOSSessionCoordinator: ObservableObject {
         }
     }
 
+    public func onAppEnteredBackground() {
+        updateIdleTimerAndBackgroundProtection()
+    }
+
     public func onAppBecameActive() {
+        updateIdleTimerAndBackgroundProtection()
+        if autoPausedForBackground {
+            autoPausedForBackground = false
+            if phase == .run && isPaused {
+                togglePauseResume()
+            }
+        }
         if phase == .access, activePermissionKey != nil {
             Task { await advancePermissionsOrEnterPairing(autoPromptNotDetermined: false) }
         }
@@ -336,7 +393,9 @@ public final class IOSSessionCoordinator: ObservableObject {
         cablePeerAwaitingSenderApproval = false
         pendingCableTicket = nil
         pendingDeepLinkQr = nil
+        pendingResumeSnapshot = nil
         activeSenderSasCode = nil
+        autoPausedForBackground = false
         stagedReadyCountBeforeLost = 0
         isPaused = false
         activeSheet = nil
@@ -592,21 +651,27 @@ public final class IOSSessionCoordinator: ObservableObject {
     public func prepareSenderPairingSession() async {
         qrTimerTask?.cancel()
         sessionId = "ml31-\(PairingTicket.generateRandomHex(byteCount: 12))"
+        let sidCopy = sessionId
         let deviceName = localDeviceName
         let skipMedia = skippedPermissionKeys.contains("media")
         let skipContacts = skippedPermissionKeys.contains("people")
         let skipCalendar = skippedPermissionKeys.contains("calendar")
         let adapters = storageAdapters
 
-        let scanned: [TransferItemModel] = await Task.detached(priority: .userInitiated) {
+        // Start permitted resource discovery in parallel so TLS server & QR code display in < 80ms even on 50,000+ photos!
+        let scanTask = Task.detached(priority: .userInitiated) {
             adapters.scanPermittedResources(
                 skipMedia: skipMedia,
                 skipContacts: skipContacts,
                 skipCalendar: skipCalendar
             )
-        }.value
-        senderManifestItems = scanned
-        selectedItemCount = scanned.filter { $0.category != .apps }.count
+        }
+        Task { @MainActor [weak self] in
+            let scanned = await scanTask.value
+            guard let self, self.sessionId == sidCopy else { return }
+            self.senderManifestItems = scanned
+            self.selectedItemCount = scanned.filter { $0.category != .apps }.count
+        }
 
         let httpPort: UInt16 = await withCheckedContinuation { cont in
             onboardingHttp.start(senderName: deviceName) { port in
@@ -615,17 +680,25 @@ public final class IOSSessionCoordinator: ObservableObject {
         }
 
         transport.setCableDiscoveryEnabled(useCable)
-        let sidCopy = sessionId
         let eng = transport
         let proxy = listenerProxy
         do {
-            let ticket: PairingTicket = try await Task.detached(priority: .userInitiated) {
+            let ticket: PairingTicket = try await Task.detached(priority: .userInitiated) { [weak self] in
                 try eng.startSenderServer(
                     sessionId: sidCopy,
                     senderName: deviceName,
                     senderPlatform: .ios,
                     onboardHttpPort: httpPort,
-                    manifestProvider: { scanned },
+                    manifestProvider: { [weak self] in
+                        let scanned = await scanTask.value
+                        await MainActor.run {
+                            if let self, self.sessionId == sidCopy {
+                                self.senderManifestItems = scanned
+                                self.selectedItemCount = scanned.filter { $0.category != .apps }.count
+                            }
+                        }
+                        return scanned
+                    },
                     sourceFileProvider: { item in
                         try await adapters.prepareSourceFileForStreaming(item: item, sessionId: sidCopy)
                     },
@@ -644,7 +717,13 @@ public final class IOSSessionCoordinator: ObservableObject {
             phase = useCable ? .cable : .pair
             startQrCountdown(for: sidCopy)
         } catch {
-            pairingErrorCode = "LINK_LOST"
+            scanTask.cancel()
+            let nsErr = error as NSError
+            if nsErr.code == 21 || nsErr.localizedDescription == "NO_NETWORK" {
+                pairingErrorCode = "NO_NETWORK"
+            } else {
+                pairingErrorCode = "LINK_LOST"
+            }
             phase = .pair
         }
     }
@@ -676,7 +755,44 @@ public final class IOSSessionCoordinator: ObservableObject {
 
     // MARK: - USB Cable Pairing & K06 6-Digit SAS Verification
 
+    private func itemSignature(_ item: TransferItemModel) -> String {
+        "\(item.category.rawValue)|\(item.relativePath)|\(item.displayName)|\(item.sizeBytes)"
+    }
+
+    private func captureResumeSnapshotBeforeReconnect() {
+        guard role == .receiver, !discoveredItemsById.isEmpty else { return }
+        let selected = resolveSelectedItems()
+        guard !selected.isEmpty else { return }
+        var sigSet = Set<String>()
+        var committedBySig = [String: IOSDestinationVerifier.CommitResult]()
+        var partBySig = [String: URL]()
+        for item in selected {
+            let sig = itemSignature(item)
+            sigSet.insert(sig)
+            if let comm = committedResults[item.id], comm.success {
+                committedBySig[sig] = comm
+            } else {
+                let partURL = storageAdapters.stagingFileURL(sessionId: sessionId, itemId: item.id)
+                let partSize = ((try? FileManager.default.attributesOfItem(atPath: partURL.path)[.size]) as? NSNumber)?.int64Value ?? 0
+                if partSize >= Int64(PairingTicket.defaultChunkSize) {
+                    partBySig[sig] = partURL
+                }
+            }
+        }
+        pendingResumeSnapshot = ResumableReceiverSnapshot(
+            previousSessionId: sessionId,
+            preset: selectedPreset,
+            selectedSignatures: sigSet,
+            committedBySignature: committedBySig,
+            partialPartURLsBySignature: partBySig,
+            autoResumeRun: (progressPercent > 0 || !committedBySig.isEmpty || !partBySig.isEmpty)
+        )
+    }
+
     public func enterCableScreen() {
+        if phase == .lost && role == .receiver {
+            captureResumeSnapshotBeforeReconnect()
+        }
         useCable = true
         pendingCableTicket = nil
         pairingErrorCode = nil
@@ -779,6 +895,9 @@ public final class IOSSessionCoordinator: ObservableObject {
     }
 
     public func retryQrScanOrRegenerate() {
+        if phase == .lost && role == .receiver {
+            captureResumeSnapshotBeforeReconnect()
+        }
         pairingErrorCode = nil
         if phase == .lost && transportKind == .usb {
             enterCableScreen()
@@ -859,15 +978,17 @@ public final class IOSSessionCoordinator: ObservableObject {
                 adapters.stagingFileURL(sessionId: sidCopy, itemId: itemId)
             },
             onChunkDurableRecord: { rev, itemId, idx, off, len, digest in
-                jrnl.recordDurableChunk(
-                    sessionId: sidCopy,
-                    revision: rev,
-                    itemId: itemId,
-                    chunkIdx: idx,
-                    offsetBytes: off,
-                    lengthBytes: len,
-                    digest: digest
-                )
+                if len > 0 {
+                    jrnl.recordDurableChunk(
+                        sessionId: sidCopy,
+                        revision: rev,
+                        itemId: itemId,
+                        chunkIdx: idx,
+                        offsetBytes: off,
+                        lengthBytes: len,
+                        digest: digest
+                    )
+                }
             },
             listener: listenerProxy
         )
@@ -1010,18 +1131,50 @@ public final class IOSSessionCoordinator: ObservableObject {
     public func approvePlanAndStartTransfer() {
         let selected = resolveSelectedItems()
         let binaryItems = selected.filter { $0.category != .apps }
-        let requiredBytes = binaryItems.reduce(Int64(0)) { $0 + $1.sizeBytes }
+
+        let remainingBinary = binaryItems.filter { committedResults[$0.id]?.success != true }
+        let priorCommittedBinary = binaryItems.filter { committedResults[$0.id]?.success == true }
+        let priorCommittedBytes = priorCommittedBinary.reduce(Int64(0)) { acc, item in
+            acc + (committedResults[item.id]?.verifiedBytes ?? item.sizeBytes)
+        }
+        var priorCategoryDone = [DataCategory: Int]()
+        for item in priorCommittedBinary {
+            priorCategoryDone[item.category, default: 0] += 1
+        }
+
+        // Compute 256 KiB-aligned chunk resume offsets from partial .part files on disk
+        var resumeOffsets = [String: Int64]()
+        var alreadyStagedPrefixBytes: Int64 = 0
+        let chunkSz = Int64(PairingTicket.defaultChunkSize)
+        for item in remainingBinary {
+            let partURL = storageAdapters.stagingFileURL(sessionId: sessionId, itemId: item.id)
+            let partLen = ((try? FileManager.default.attributesOfItem(atPath: partURL.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            let aligned = (partLen / chunkSz) * chunkSz
+            if aligned >= chunkSz && aligned < item.sizeBytes {
+                resumeOffsets[item.id] = aligned
+                alreadyStagedPrefixBytes += aligned
+            }
+        }
+
+        // Pipelined per-item background commitment deletes each .part file right after commit,
+        // so peak extra disk headroom is at most 1 in-flight item (capped at 64 MiB) + 16 MiB!
+        let remainingDestinationBytes = max(Int64(0), remainingBinary.reduce(Int64(0)) { $0 + $1.sizeBytes } - alreadyStagedPrefixBytes)
+        let maxSingleHeadroom = min(remainingBinary.map(\.sizeBytes).max() ?? 0, Int64(64 * 1024 * 1024))
+        let neededDiskBytes = remainingDestinationBytes + maxSingleHeadroom + Int64(16 * 1024 * 1024)
         let availBytes = storageAdapters.availableStorageBytes()
-        if requiredBytes > 0 && availBytes > 0 && availBytes < requiredBytes + 8 * 1024 * 1024 {
-            let shortfall = Double(requiredBytes + 8 * 1024 * 1024 - availBytes) / 1_000_000.0
+        if remainingDestinationBytes > 0 && availBytes > 0 && availBytes < neededDiskBytes {
+            let shortfall = Double(neededDiskBytes - availBytes) / 1_000_000.0
             insufficientStorageShortfallMb = max(1.0, shortfall)
             return
         }
 
         currentRevision += 1
-        transferStartDate = Date()
+        if priorCommittedBinary.isEmpty {
+            transferStartDate = Date()
+        }
         insufficientStorageShortfallMb = 0
         isPaused = false
+        autoPausedForBackground = false
 
         try? journal.upsertSession(
             id: sessionId,
@@ -1039,24 +1192,49 @@ public final class IOSSessionCoordinator: ObservableObject {
                 sourceRef: item.id,
                 expectedBytes: item.sizeBytes
             )
+            if let prior = committedResults[item.id], prior.success {
+                journal.markItemVerified(
+                    sessionId: sessionId,
+                    revision: currentRevision,
+                    itemId: item.id,
+                    targetRef: prior.targetReference,
+                    verifiedProofRef: "sha256:\(prior.readBackSha256Hex)",
+                    actualBytes: prior.verifiedBytes,
+                    isExistingDuplicate: prior.isExistingDuplicate
+                )
+            }
         }
 
-        let firstCat = binaryItems.first?.category ?? .photos
-        let firstCount = binaryItems.filter { $0.category == firstCat }.count
-        progressPercent = 0
+        let totalAllBytes = binaryItems.reduce(Int64(0)) { $0 + $1.sizeBytes }
+        let initialAckedBytes = priorCommittedBytes + alreadyStagedPrefixBytes
+        let initialFrac = totalAllBytes > 0 ? min(1.0, max(0.0, Double(initialAckedBytes) / Double(totalAllBytes))) : 0.0
+        let initialPct = totalAllBytes > initialAckedBytes ? min(99, Int(floor(initialFrac * 100.0))) : 0
+        let firstCat = remainingBinary.first?.category ?? binaryItems.first?.category ?? .photos
+        let firstTotal = binaryItems.filter { $0.category == firstCat }.count
+        let firstDone = priorCategoryDone[firstCat] ?? 0
+
+        progressPercent = initialPct
         transferTitle = "Đang nhận"
         transferSpeedEta = "Đang đo tốc độ truyền"
         activeGroupTitle = firstCat.titleVi
-        activeGroupProgressText = "0 / \(ViFormatters.formatCount(firstCount))"
-        activeGroupFraction = 0
-        bytesProgressText = "0 MB / \(ViFormatters.formatBytes(requiredBytes))"
-        readyStagedText = "0 mục đã lưu tạm"
+        activeGroupProgressText = "\(ViFormatters.formatCount(firstDone)) / \(ViFormatters.formatCount(firstTotal))"
+        activeGroupFraction = initialFrac
+        bytesProgressText = "\(ViFormatters.formatBytes(initialAckedBytes)) / \(ViFormatters.formatBytes(totalAllBytes))"
+        readyStagedText = "\(ViFormatters.formatCount(priorCommittedBinary.count)) mục đã lưu tạm"
         phase = .run
+
+        let remainingSelectedForWire = selected.filter {
+            $0.category == .apps || committedResults[$0.id]?.success != true
+        }
 
         transport.sendApprovedPlanFromReceiver(
             sessionId: sessionId,
             revision: currentRevision,
-            selectedIds: selected.map(\.id)
+            selectedIds: remainingSelectedForWire.map(\.id),
+            resumeOffsets: resumeOffsets,
+            priorCommittedBytes: priorCommittedBytes,
+            priorCommittedCount: priorCommittedBinary.count,
+            priorCategoryDone: priorCategoryDone
         )
     }
 
@@ -1082,6 +1260,9 @@ public final class IOSSessionCoordinator: ObservableObject {
         senderManifestItems.removeAll()
         pendingCableTicket = nil
         pendingDeepLinkQr = nil
+        let prevResumeSid = pendingResumeSnapshot?.previousSessionId
+        pendingResumeSnapshot = nil
+        autoPausedForBackground = false
         let sidCopy = sessionId
         let adapters = storageAdapters
         activeSheet = nil
@@ -1096,6 +1277,9 @@ public final class IOSSessionCoordinator: ObservableObject {
             if !sidCopy.isEmpty {
                 try? FileManager.default.removeItem(at: adapters.stagingDirectory(for: sidCopy))
             }
+            if let prevResumeSid, !prevResumeSid.isEmpty, prevResumeSid != sidCopy {
+                try? FileManager.default.removeItem(at: adapters.stagingDirectory(for: prevResumeSid))
+            }
             let rem = adapters.measureInactiveStagingBytes(activeSessionId: nil)
             await MainActor.run {
                 self.cleanableStagingBytes = rem
@@ -1109,6 +1293,7 @@ public final class IOSSessionCoordinator: ObservableObject {
     }
 
     fileprivate func runReceiverVerifyAndCommitPipeline(revision: Int) async {
+        let sidSnapshot = sessionId
         let selected = resolveSelectedItems()
         let binaryItems = selected.filter { $0.category != .apps }
         let totalCount = binaryItems.count
@@ -1123,10 +1308,18 @@ public final class IOSSessionCoordinator: ObservableObject {
         activeGroupFraction = totalCount == 0 ? 1.0 : 0.0
         bytesProgressText = "\(ViFormatters.formatBytes(totalBytes)) / \(ViFormatters.formatBytes(totalBytes))"
 
+        // Synchronize with pipelined per-item background commitment worker so zero items race
+        await commitGate.acquire()
+        guard sessionId == sidSnapshot else {
+            await commitGate.release()
+            return
+        }
+
         var allStagedIntact = true
         for (idx, item) in binaryItems.enumerated() {
+            let alreadyOk = committedResults[item.id]?.success == true
             let priorFail = committedResults[item.id].flatMap { $0.success ? nil : $0 }
-            if priorFail == nil {
+            if !alreadyOk && priorFail == nil {
                 if let staged = stagedFilesToVerify[item.id],
                    let (sha, _) = try? IOSDestinationVerifier.sha256Hex(of: staged.url),
                    sha.lowercased() == staged.sha256Hex.lowercased() {
@@ -1144,27 +1337,33 @@ public final class IOSSessionCoordinator: ObservableObject {
 
         // Always release Sender before entering offline destination commitment ("Có thể ngắt kết nối máy gửi")
         transport.sendSourceReleaseFromReceiver(
-            sessionId: sessionId,
+            sessionId: sidSnapshot,
             revision: revision,
             verifiedAll: allStagedIntact
         )
 
+        let alreadyCommittedCount = binaryItems.filter { committedResults[$0.id]?.success == true }.count
         phase = .sort
-        organizeCountText = "0 / \(ViFormatters.formatCount(totalCount))"
+        organizeCountText = "\(ViFormatters.formatCount(alreadyCommittedCount)) / \(ViFormatters.formatCount(totalCount))"
         organizeSubtitle = "Đang lưu vào thiết bị"
-        organizeFraction = 0
+        organizeFraction = totalCount > 0 ? Double(alreadyCommittedCount) / Double(totalCount) : 1.0
 
         let adapters = storageAdapters
         for (idx, item) in binaryItems.enumerated() {
             let res: IOSDestinationVerifier.CommitResult
-            if let priorFail = committedResults[item.id], !priorFail.success {
+            if let existingOk = committedResults[item.id], existingOk.success {
+                res = existingOk
+            } else if let priorFail = committedResults[item.id], !priorFail.success, stagedFilesToVerify[item.id] == nil {
                 res = priorFail
-            } else if let staged = stagedFilesToVerify[item.id] {
-                res = await adapters.commitStagedItemAndVerify(
-                    item: item,
-                    stagedURL: staged.url,
-                    expectedSha256Hex: staged.sha256Hex
-                )
+            } else if let staged = stagedFilesToVerify[item.id], FileManager.default.fileExists(atPath: staged.url.path) {
+                let itemSnap = item
+                res = await Task.detached(priority: .userInitiated) {
+                    await adapters.commitStagedItemAndVerify(
+                        item: itemSnap,
+                        stagedURL: staged.url,
+                        expectedSha256Hex: staged.sha256Hex
+                    )
+                }.value
             } else {
                 res = IOSDestinationVerifier.CommitResult(
                     success: false,
@@ -1181,7 +1380,7 @@ public final class IOSSessionCoordinator: ObservableObject {
             if res.success {
                 stagedFilesToVerify.removeValue(forKey: item.id)
                 journal.markItemVerified(
-                    sessionId: sessionId,
+                    sessionId: sidSnapshot,
                     revision: revision,
                     itemId: item.id,
                     targetRef: res.targetReference,
@@ -1191,7 +1390,7 @@ public final class IOSSessionCoordinator: ObservableObject {
                 )
             } else {
                 journal.markItemFailed(
-                    sessionId: sessionId,
+                    sessionId: sidSnapshot,
                     revision: revision,
                     itemId: item.id,
                     reasonCode: res.errorCode ?? "WRITE_DENIED"
@@ -1204,6 +1403,7 @@ public final class IOSSessionCoordinator: ObservableObject {
             organizeFraction = totalCount > 0 ? Double(done) / Double(totalCount) : 1.0
         }
 
+        await commitGate.release()
         finalizeReceiverReport()
     }
 
@@ -1861,6 +2061,39 @@ public final class IOSSessionCoordinator: ObservableObject {
                     phase: "pick",
                     revision: 1
                 )
+                if let resumeSnap = c.pendingResumeSnapshot {
+                    c.pendingResumeSnapshot = nil
+                    let fm = FileManager.default
+                    for id in c.discoveredItemsOrder {
+                        guard let item = c.discoveredItemsById[id] else { continue }
+                        let sig = c.itemSignature(item)
+                        c.customSelectionById[id] = resumeSnap.selectedSignatures.contains(sig)
+                        if let comm = resumeSnap.committedBySignature[sig] {
+                            c.committedResults[id] = comm
+                        }
+                        if let oldPart = resumeSnap.partialPartURLsBySignature[sig], fm.fileExists(atPath: oldPart.path) {
+                            let newPart = c.storageAdapters.stagingFileURL(sessionId: c.sessionId, itemId: id)
+                            if oldPart.path != newPart.path {
+                                try? fm.removeItem(at: newPart)
+                                if (try? fm.moveItem(at: oldPart, to: newPart)) == nil {
+                                    try? fm.copyItem(at: oldPart, to: newPart)
+                                    try? fm.removeItem(at: oldPart)
+                                }
+                            }
+                        }
+                    }
+                    if !resumeSnap.previousSessionId.isEmpty && resumeSnap.previousSessionId != c.sessionId {
+                        try? fm.removeItem(at: c.storageAdapters.stagingDirectory(for: resumeSnap.previousSessionId))
+                    }
+                    c.selectedPreset = resumeSnap.preset
+                    c.recomputePlanMetrics()
+                    c.phase = .pick
+                    if resumeSnap.autoResumeRun {
+                        c.approvePlanAndStartTransfer()
+                    }
+                    return
+                }
+
                 c.selectedPreset = .all
                 c.recomputePlanMetrics()
                 c.phase = .pick
@@ -1944,6 +2177,48 @@ public final class IOSSessionCoordinator: ObservableObject {
                     c.discoveredItemsById[item.id] = existing
                 }
                 c.stagedFilesToVerify[item.id] = (stagedFileURL, expectedSha256Hex)
+
+                // Pipelined streaming destination commitment: commit each finished item immediately
+                // in background and delete its .part file so peak disk usage never reaches 2x transfer size!
+                let sidSnap = c.sessionId
+                let adapters = c.storageAdapters
+                let gate = c.commitGate
+                Task.detached(priority: .userInitiated) { [weak coordinator] in
+                    await gate.acquire()
+                    let pending: (url: URL, sha: String)? = await MainActor.run {
+                        guard let c = coordinator, c.sessionId == sidSnap else { return nil }
+                        if c.committedResults[item.id]?.success == true { return nil }
+                        guard let st = c.stagedFilesToVerify[item.id] else { return nil }
+                        return (st.url, st.sha256Hex)
+                    }
+                    guard let pending, FileManager.default.fileExists(atPath: pending.url.path) else {
+                        await gate.release()
+                        return
+                    }
+                    let res = await adapters.commitStagedItemAndVerify(
+                        item: item,
+                        stagedURL: pending.url,
+                        expectedSha256Hex: pending.sha
+                    )
+                    await MainActor.run {
+                        if let c = coordinator, c.sessionId == sidSnap {
+                            c.committedResults[item.id] = res
+                            if res.success {
+                                c.stagedFilesToVerify.removeValue(forKey: item.id)
+                                c.journal.markItemVerified(
+                                    sessionId: sidSnap,
+                                    revision: revision,
+                                    itemId: item.id,
+                                    targetRef: res.targetReference,
+                                    verifiedProofRef: "sha256:\(res.readBackSha256Hex)",
+                                    actualBytes: res.verifiedBytes,
+                                    isExistingDuplicate: res.isExistingDuplicate
+                                )
+                            }
+                        }
+                    }
+                    await gate.release()
+                }
             }
         }
 

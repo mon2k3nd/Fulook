@@ -17,6 +17,13 @@ public final class IOSStorageAdapters: @unchecked Sendable {
 
     public init() {}
 
+    @inline(__always)
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
     public var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
@@ -203,37 +210,109 @@ public final class IOSStorageAdapters: @unchecked Sendable {
             }
         }
 
-        // 1. PhotoKit Photos & Videos
+        // 1. PhotoKit Photos, Videos & Live Photo Companion Motion Clips
         if !skipMedia {
             let photoStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             if photoStatus == .authorized || photoStatus == .limited {
                 let fetchOpts = PHFetchOptions()
                 fetchOpts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
                 let assets = PHAsset.fetchAssets(with: fetchOpts)
+                // Avoid 50,000 synchronous PHAssetResource XPC round-trips on large photo libraries (> 300 assets);
+                // exact byte count is verified via fstat() during streaming.
+                let useFastAssetMetadata = assets.count > 300
+                let fnSel = Selector(("filename"))
+
                 assets.enumerateObjects { asset, idx, _ in
                     guard asset.mediaType == .image || asset.mediaType == .video else { return }
-                    let resources = PHAssetResource.assetResources(for: asset)
-                    guard let primaryRes = Self.selectPrimaryAssetResource(resources, mediaType: asset.mediaType) else {
-                        return
-                    }
-                    let rawName = Self.sanitizeFileName(primaryRes.originalFilename.isEmpty ? "MEDIA_\(idx)" : primaryRes.originalFilename)
-                    let size = Self.safeAssetResourceSize(primaryRes, asset: asset)
                     let modMs = Int64((asset.modificationDate ?? asset.creationDate ?? Date()).timeIntervalSince1970 * 1000.0)
                     let isVideo = (asset.mediaType == .video)
                     let cat: DataCategory = isVideo ? .videos : .photos
-                    let mime = Self.mimeFromUniformType(primaryRes.uniformTypeIdentifier, fallbackName: rawName, isVideo: isVideo)
-                    let itemId = "ph_\(asset.localIdentifier.replacingOccurrences(of: "/", with: "_"))"
-                    if seenIds.insert(itemId).inserted {
-                        ordered.append(TransferItemModel(
-                            id: itemId,
-                            category: cat,
-                            displayName: rawName,
-                            relativePath: isVideo ? "Movies" : "DCIM/Camera",
-                            mimeType: mime,
-                            sizeBytes: size,
-                            modifiedEpochMs: modMs,
-                            localIdentifier: asset.localIdentifier
-                        ))
+                    let safeAssetId = asset.localIdentifier.replacingOccurrences(of: "/", with: "_")
+                    let itemId = "ph_\(safeAssetId)"
+
+                    if useFastAssetMetadata {
+                        let rawFn: String = {
+                            if asset.responds(to: fnSel), let fn = asset.value(forKey: "filename") as? String, !fn.isEmpty {
+                                return Self.sanitizeFileName(fn)
+                            }
+                            return isVideo ? "VID_\(idx).MOV" : "IMG_\(idx).HEIC"
+                        }()
+                        let estSize: Int64 = isVideo
+                            ? max(512_000, Int64(asset.duration * 1_500_000.0))
+                            : max(120_000, Int64(asset.pixelWidth) * Int64(asset.pixelHeight) / 3)
+                        let mime = Self.guessMimeType(fileName: rawFn, defaultMime: isVideo ? "video/quicktime" : "image/heic")
+                        if seenIds.insert(itemId).inserted {
+                            ordered.append(TransferItemModel(
+                                id: itemId,
+                                category: cat,
+                                displayName: rawFn,
+                                relativePath: isVideo ? "Movies" : "DCIM/Camera",
+                                mimeType: mime,
+                                sizeBytes: estSize,
+                                modifiedEpochMs: modMs,
+                                localIdentifier: asset.localIdentifier
+                            ))
+                        }
+                        if !isVideo && asset.mediaSubtypes.contains(.photoLive) {
+                            let liveId = "phlive_\(safeAssetId)"
+                            if seenIds.insert(liveId).inserted {
+                                let baseStem = (rawFn as NSString).deletingPathExtension
+                                let liveName = Self.sanitizeFileName("\(baseStem.isEmpty ? "IMG_\(idx)" : baseStem)_LIVE.MOV")
+                                ordered.append(TransferItemModel(
+                                    id: liveId,
+                                    category: .videos,
+                                    displayName: liveName,
+                                    relativePath: "DCIM/LivePhotos",
+                                    mimeType: "video/quicktime",
+                                    sizeBytes: 2_400_000,
+                                    modifiedEpochMs: modMs,
+                                    localIdentifier: "livevideo:\(asset.localIdentifier)"
+                                ))
+                            }
+                        }
+                    } else {
+                        let resources = PHAssetResource.assetResources(for: asset)
+                        guard let primaryRes = Self.selectPrimaryAssetResource(resources, mediaType: asset.mediaType) else {
+                            return
+                        }
+                        let rawName = Self.sanitizeFileName(primaryRes.originalFilename.isEmpty ? "MEDIA_\(idx)" : primaryRes.originalFilename)
+                        let size = Self.safeAssetResourceSize(primaryRes, asset: asset)
+                        let mime = Self.mimeFromUniformType(primaryRes.uniformTypeIdentifier, fallbackName: rawName, isVideo: isVideo)
+                        if seenIds.insert(itemId).inserted {
+                            ordered.append(TransferItemModel(
+                                id: itemId,
+                                category: cat,
+                                displayName: rawName,
+                                relativePath: isVideo ? "Movies" : "DCIM/Camera",
+                                mimeType: mime,
+                                sizeBytes: size,
+                                modifiedEpochMs: modMs,
+                                localIdentifier: asset.localIdentifier
+                            ))
+                        }
+                        if !isVideo && asset.mediaSubtypes.contains(.photoLive),
+                           let pairedVideoRes = resources.first(where: { $0.type == .pairedVideo }) {
+                            let liveId = "phlive_\(safeAssetId)"
+                            if seenIds.insert(liveId).inserted {
+                                let baseStem = (rawName as NSString).deletingPathExtension
+                                let liveName = Self.sanitizeFileName(
+                                    pairedVideoRes.originalFilename.isEmpty
+                                        ? "\(baseStem.isEmpty ? "IMG_\(idx)" : baseStem)_LIVE.MOV"
+                                        : pairedVideoRes.originalFilename
+                                )
+                                let liveSize = Self.safePairedVideoSize(pairedVideoRes)
+                                ordered.append(TransferItemModel(
+                                    id: liveId,
+                                    category: .videos,
+                                    displayName: liveName,
+                                    relativePath: "DCIM/LivePhotos",
+                                    mimeType: Self.mimeFromUniformType(pairedVideoRes.uniformTypeIdentifier, fallbackName: liveName, isVideo: true),
+                                    sizeBytes: liveSize,
+                                    modifiedEpochMs: modMs,
+                                    localIdentifier: "livevideo:\(asset.localIdentifier)"
+                                ))
+                            }
+                        }
                     }
                 }
             }
@@ -287,7 +366,8 @@ public final class IOSStorageAdapters: @unchecked Sendable {
                 CNContactEmailAddressesKey as CNKeyDescriptor,
                 CNContactPostalAddressesKey as CNKeyDescriptor,
                 CNContactUrlAddressesKey as CNKeyDescriptor,
-                CNContactBirthdayKey as CNKeyDescriptor
+                CNContactBirthdayKey as CNKeyDescriptor,
+                CNContactThumbnailImageDataKey as CNKeyDescriptor
             ]
             let req = CNContactFetchRequest(keysToFetch: safeKeys)
             try? store.enumerateContacts(with: req) { contact, _ in
@@ -369,10 +449,9 @@ public final class IOSStorageAdapters: @unchecked Sendable {
     // MARK: - Source File Exporter for Chunk Streaming on iOS Sender
 
     public func prepareSourceFileForStreaming(item: TransferItemModel, sessionId: String) async throws -> (fileURL: URL, cleanupAfterSend: Bool) {
-        lock.lock()
-        let memData = inMemoryPayloads[item.id]
-        let directFile = localFileURLs[item.id]
-        lock.unlock()
+        let (memData, directFile) = withLock {
+            (inMemoryPayloads[item.id], localFileURLs[item.id])
+        }
 
         if let directFile, FileManager.default.fileExists(atPath: directFile.path) {
             return (directFile, false)
@@ -386,29 +465,88 @@ public final class IOSStorageAdapters: @unchecked Sendable {
             return (tempURL, true)
         }
 
-        // Export PHAsset raw bytes without re-compression
+        // Export PHAsset raw bytes (or Live Photo paired motion clip) without re-compression,
+        // bounded by a 25-second per-asset iCloud timeout so 1 offline cloud photo never stalls the entire transfer!
         guard !item.localIdentifier.isEmpty else {
             throw NSError(domain: "MoveLookStorage", code: 201, userInfo: [NSLocalizedDescriptionKey: "Missing source reference"])
         }
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [item.localIdentifier], options: nil)
+        let isPairedLiveVideo = item.localIdentifier.hasPrefix("livevideo:")
+        let realLocalId = isPairedLiveVideo
+            ? String(item.localIdentifier.dropFirst("livevideo:".count))
+            : item.localIdentifier
+
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [realLocalId], options: nil)
         guard let asset = assets.firstObject else {
             throw NSError(domain: "MoveLookStorage", code: 202, userInfo: [NSLocalizedDescriptionKey: "SOURCE_CHANGED"])
         }
         let resources = PHAssetResource.assetResources(for: asset)
-        guard let primaryRes = Self.selectPrimaryAssetResource(resources, mediaType: asset.mediaType) else {
-            throw NSError(domain: "MoveLookStorage", code: 203, userInfo: [NSLocalizedDescriptionKey: "No exportable asset resource"])
+        let targetRes: PHAssetResource? = isPairedLiveVideo
+            ? resources.first(where: { $0.type == .pairedVideo })
+            : Self.selectPrimaryAssetResource(resources, mediaType: asset.mediaType)
+        guard let primaryRes = targetRes else {
+            throw NSError(domain: "MoveLookStorage", code: 203, userInfo: [NSLocalizedDescriptionKey: "SOURCE_CHANGED"])
         }
 
         let opts = PHAssetResourceRequestOptions()
         opts.isNetworkAccessAllowed = true
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().writeData(for: primaryRes, toFile: tempURL, options: opts) { err in
-                if let err {
-                    cont.resume(throwing: err)
-                } else {
-                    cont.resume(returning: ())
+
+        final class ExportTimeoutGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var finished = false
+            private var requestId: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
+
+            func setRequestId(_ id: PHAssetResourceDataRequestID) {
+                lock.lock()
+                requestId = id
+                let alreadyDone = finished
+                lock.unlock()
+                if alreadyDone && id != PHInvalidAssetResourceDataRequestID {
+                    PHAssetResourceManager.default().cancelDataRequest(id)
                 }
             }
+
+            func completeOnce(_ result: Result<Void, Error>, cont: CheckedContinuation<Void, Error>, cancelOnTimeout: Bool) {
+                var idToCancel: PHAssetResourceDataRequestID = PHInvalidAssetResourceDataRequestID
+                lock.lock()
+                let isFirst = !finished
+                if isFirst {
+                    finished = true
+                    if cancelOnTimeout {
+                        idToCancel = requestId
+                    }
+                }
+                lock.unlock()
+                guard isFirst else { return }
+                if idToCancel != PHInvalidAssetResourceDataRequestID {
+                    PHAssetResourceManager.default().cancelDataRequest(idToCancel)
+                }
+                cont.resume(with: result)
+            }
+        }
+
+        let gate = ExportTimeoutGate()
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let reqId = PHAssetResourceManager.default().writeData(for: primaryRes, toFile: tempURL, options: opts) { err in
+                    if let err {
+                        gate.completeOnce(.failure(err), cont: cont, cancelOnTimeout: false)
+                    } else {
+                        gate.completeOnce(.success(()), cont: cont, cancelOnTimeout: false)
+                    }
+                }
+                gate.setRequestId(reqId)
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 25.0) {
+                    let timeoutErr = NSError(
+                        domain: "MoveLookStorage",
+                        code: 204,
+                        userInfo: [NSLocalizedDescriptionKey: "SOURCE_CHANGED"]
+                    )
+                    gate.completeOnce(.failure(timeoutErr), cont: cont, cancelOnTimeout: true)
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw error
         }
         return (tempURL, true)
     }
@@ -677,13 +815,10 @@ public final class IOSStorageAdapters: @unchecked Sendable {
             if let official = try? CNContactVCardSerialization.contacts(with: vcfData), !official.isEmpty {
                 return official.compactMap { $0.mutableCopy() as? CNMutableContact }
             }
-            if let fallback = Self.parseFallbackVCard(vcfData) {
-                return [fallback]
-            }
-            return []
+            return Self.parseFallbackVCards(vcfData)
         }()
 
-        guard let firstContact = parsedContacts.first else {
+        guard !parsedContacts.isEmpty else {
             return IOSDestinationVerifier.CommitResult(
                 success: false,
                 isExistingDuplicate: false,
@@ -695,14 +830,29 @@ public final class IOSStorageAdapters: @unchecked Sendable {
             )
         }
 
-        // Duplicate check before inserting so repeated transfers never duplicate contacts
-        if let existingId = Self.findExistingContactId(matching: firstContact, in: store) {
+        var toInsert = [CNMutableContact]()
+        var duplicateCount = 0
+        var firstRefId = ""
+
+        // Import EVERY contact block in multi-contact .vcf files with per-contact duplicate detection
+        for candidate in parsedContacts {
+            if let existingId = Self.findExistingContactId(matching: candidate, in: store) {
+                duplicateCount += 1
+                if firstRefId.isEmpty {
+                    firstRefId = existingId
+                }
+            } else {
+                toInsert.append(candidate)
+            }
+        }
+
+        if toInsert.isEmpty && duplicateCount > 0 {
             try? FileManager.default.removeItem(at: stagedURL)
             return IOSDestinationVerifier.CommitResult(
                 success: true,
                 isExistingDuplicate: true,
                 destinationURL: nil,
-                targetReference: "contact://\(existingId)",
+                targetReference: "contact://\(firstRefId)",
                 actualFolder: "Danh bạ",
                 verifiedBytes: stagedBytes,
                 readBackSha256Hex: expectedSha256Hex,
@@ -712,18 +862,23 @@ public final class IOSStorageAdapters: @unchecked Sendable {
 
         do {
             let saveReq = CNSaveRequest()
-            saveReq.add(firstContact, toContainerWithIdentifier: nil)
+            for c in toInsert {
+                saveReq.add(c, toContainerWithIdentifier: nil)
+            }
             try store.execute(saveReq)
 
             // Post-commit read-back proof
-            let createdId = firstContact.identifier
+            let createdId = toInsert[0].identifier
             _ = try store.unifiedContact(withIdentifier: createdId, keysToFetch: [CNContactIdentifierKey as CNKeyDescriptor])
+            if firstRefId.isEmpty {
+                firstRefId = createdId
+            }
             try? FileManager.default.removeItem(at: stagedURL)
             return IOSDestinationVerifier.CommitResult(
                 success: true,
                 isExistingDuplicate: false,
                 destinationURL: nil,
-                targetReference: "contact://\(createdId)",
+                targetReference: "contact://\(firstRefId)",
                 actualFolder: "Danh bạ",
                 verifiedBytes: stagedBytes,
                 readBackSha256Hex: expectedSha256Hex,
@@ -930,6 +1085,15 @@ public final class IOSStorageAdapters: @unchecked Sendable {
         }
     }
 
+    private static func safePairedVideoSize(_ res: PHAssetResource) -> Int64 {
+        let sel = Selector(("fileSize"))
+        if res.responds(to: sel), let num = res.value(forKey: "fileSize") as? NSNumber {
+            let sz = num.int64Value
+            if sz > 0 { return sz }
+        }
+        return 2_400_000
+    }
+
     private static func safeAssetResourceSize(_ res: PHAssetResource, asset: PHAsset) -> Int64 {
         let sel = Selector(("fileSize"))
         if res.responds(to: sel), let num = res.value(forKey: "fileSize") as? NSNumber {
@@ -1032,6 +1196,12 @@ public final class IOSStorageAdapters: @unchecked Sendable {
             let y = bday.year ?? 1900
             lines.append(String(format: "BDAY:%04d-%02d-%02d", y, m, d))
         }
+        if c.isKeyAvailable(CNContactThumbnailImageDataKey),
+           let thumb = c.thumbnailImageData,
+           !thumb.isEmpty,
+           thumb.count <= 256 * 1024 {
+            lines.append("PHOTO;ENCODING=b;TYPE=JPEG:\(thumb.base64EncodedString())")
+        }
         lines.append("END:VCARD")
         return Data((lines.joined(separator: "\r\n") + "\r\n").utf8)
     }
@@ -1063,42 +1233,123 @@ public final class IOSStorageAdapters: @unchecked Sendable {
         }
     }
 
-    private static func parseFallbackVCard(_ data: Data) -> CNMutableContact? {
-        guard let str = String(data: data, encoding: .utf8) else { return nil }
-        var unfolded = [String]()
+    private static func parseFallbackVCards(_ data: Data) -> [CNMutableContact] {
+        guard let str = String(data: data, encoding: .utf8) else { return [] }
+        var blocks = [[String]]()
+        var currentBlock: [String]? = nil
         for rawLine in str.components(separatedBy: .newlines) {
-            if (rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t")), !unfolded.isEmpty {
-                unfolded[unfolded.count - 1] += String(rawLine.dropFirst())
-            } else if !unfolded.isEmpty,
-                      unfolded[unfolded.count - 1].uppercased().contains("QUOTED-PRINTABLE"),
-                      unfolded[unfolded.count - 1].hasSuffix("=") {
-                unfolded[unfolded.count - 1] = String(unfolded[unfolded.count - 1].dropLast()) + rawLine
-            } else if !rawLine.isEmpty {
-                unfolded.append(rawLine)
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.caseInsensitiveCompare("BEGIN:VCARD") == .orderedSame {
+                currentBlock = []
+            } else if trimmed.caseInsensitiveCompare("END:VCARD") == .orderedSame {
+                if let b = currentBlock, !b.isEmpty {
+                    blocks.append(b)
+                }
+                currentBlock = nil
+            } else {
+                currentBlock?.append(rawLine)
             }
         }
-        let contact = CNMutableContact()
-        var foundAny = false
-        for line in unfolded {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let prop = line[..<colon].split(separator: ".").last.map(String.init)?.uppercased() ?? ""
-            let rawVal = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            let val = prop.contains("QUOTED-PRINTABLE")
-                ? decodeQuotedPrintableUtf8(rawVal)
-                : rawVal.replacingOccurrences(of: "\\;", with: ";").replacingOccurrences(of: "\\,", with: ",")
-            guard !val.isEmpty else { continue }
-            if prop == "FN" || prop.hasPrefix("FN;") {
-                contact.givenName = val
-                foundAny = true
-            } else if prop == "TEL" || prop.hasPrefix("TEL;") {
-                contact.phoneNumbers.append(CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: val)))
-                foundAny = true
-            } else if prop == "EMAIL" || prop.hasPrefix("EMAIL;") {
-                contact.emailAddresses.append(CNLabeledValue(label: CNLabelHome, value: val as NSString))
-                foundAny = true
+        if blocks.isEmpty && !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            blocks.append(str.components(separatedBy: .newlines))
+        }
+
+        var results = [CNMutableContact]()
+        for blockLines in blocks {
+            var unfolded = [String]()
+            var inBase64Photo = false
+            for rawLine in blockLines {
+                if rawLine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    inBase64Photo = false
+                    continue
+                }
+                if (rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t")), !unfolded.isEmpty {
+                    unfolded[unfolded.count - 1] += String(rawLine.dropFirst())
+                } else if !unfolded.isEmpty,
+                          unfolded[unfolded.count - 1].uppercased().contains("QUOTED-PRINTABLE"),
+                          unfolded[unfolded.count - 1].hasSuffix("=") {
+                    unfolded[unfolded.count - 1] = String(unfolded[unfolded.count - 1].dropLast()) + rawLine
+                } else if inBase64Photo && !rawLine.contains(":") && !unfolded.isEmpty {
+                    unfolded[unfolded.count - 1] += rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    unfolded.append(rawLine)
+                    if let colon = rawLine.firstIndex(of: ":") {
+                        let propUpper = String(rawLine[..<colon]).uppercased()
+                        inBase64Photo = propUpper.hasPrefix("PHOTO") &&
+                            (propUpper.contains("ENCODING=B") || propUpper.contains("BASE64"))
+                    } else {
+                        inBase64Photo = false
+                    }
+                }
+            }
+
+            let contact = CNMutableContact()
+            var foundAny = false
+            for line in unfolded {
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                let prop = line[..<colon].split(separator: ".").last.map(String.init)?.uppercased() ?? ""
+                let rawVal = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawVal.isEmpty else { continue }
+
+                if prop == "PHOTO" || prop.hasPrefix("PHOTO;") {
+                    let lower = rawVal.lowercased()
+                    if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+                        let b64: String
+                        if let range = rawVal.range(of: ";base64,", options: .caseInsensitive) {
+                            b64 = String(rawVal[range.upperBound...])
+                        } else {
+                            b64 = rawVal
+                        }
+                        if let imgData = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+                           !imgData.isEmpty,
+                           imgData.count <= 256 * 1024 {
+                            contact.imageData = imgData
+                        }
+                    }
+                    continue
+                }
+
+                let val = prop.contains("QUOTED-PRINTABLE")
+                    ? decodeQuotedPrintableUtf8(rawVal)
+                    : rawVal.replacingOccurrences(of: "\\;", with: ";").replacingOccurrences(of: "\\,", with: ",")
+                guard !val.isEmpty else { continue }
+
+                if prop == "FN" || prop.hasPrefix("FN;") {
+                    contact.givenName = val
+                    foundAny = true
+                } else if (prop == "N" || prop.hasPrefix("N;")) && contact.givenName.isEmpty && contact.familyName.isEmpty {
+                    let parts = val.split(separator: ";", omittingEmptySubsequences: false).map { String($0).trimmingCharacters(in: .whitespaces) }
+                    if !parts.isEmpty { contact.familyName = parts[0] }
+                    if parts.count > 1 { contact.givenName = parts[1] }
+                    if !contact.familyName.isEmpty || !contact.givenName.isEmpty { foundAny = true }
+                } else if prop == "TEL" || prop.hasPrefix("TEL;") {
+                    contact.phoneNumbers.append(CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: val)))
+                    foundAny = true
+                } else if prop == "EMAIL" || prop.hasPrefix("EMAIL;") {
+                    contact.emailAddresses.append(CNLabeledValue(label: CNLabelHome, value: val as NSString))
+                    foundAny = true
+                } else if prop == "ORG" || prop.hasPrefix("ORG;") {
+                    let orgClean = val.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " - ")
+                    if !orgClean.isEmpty {
+                        contact.organizationName = orgClean
+                        foundAny = true
+                    }
+                } else if prop == "BDAY" || prop.hasPrefix("BDAY;") {
+                    let digits = val.split(separator: "-").compactMap { Int($0) }
+                    if digits.count == 3 {
+                        var dc = DateComponents()
+                        dc.year = digits[0]
+                        dc.month = digits[1]
+                        dc.day = digits[2]
+                        contact.birthday = dc
+                    }
+                }
+            }
+            if foundAny {
+                results.append(contact)
             }
         }
-        return foundAny ? contact : nil
+        return results
     }
 
     private static func encodeRecurrenceRule(_ rule: EKRecurrenceRule?) -> String {

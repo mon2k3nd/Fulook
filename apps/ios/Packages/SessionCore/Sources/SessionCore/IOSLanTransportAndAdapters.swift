@@ -17,6 +17,8 @@ public final class IOSSessionJournal: @unchecked Sendable {
             throw NSError(domain: "MoveLookJournal", code: 1)
         }
         try exec("""
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS session(
          id TEXT PRIMARY KEY NOT NULL, role TEXT NOT NULL CHECK(role IN ('send','receive')),
@@ -968,7 +970,7 @@ public enum IOSNetworkDiscovery {
                 out.append(item.ipv4)
             }
         }
-        return out.isEmpty ? ["127.0.0.1"] : out
+        return out
     }
 }
 
@@ -1048,6 +1050,31 @@ public struct IOSChunkHeader: Sendable {
     public let chunkSha256Hex: String
     public let itemTotalBytes: Int64
     public let itemSha256Hex: String?
+    public let prefixSha256Hex: String?
+
+    public init(
+        sessionId: String,
+        revision: Int,
+        itemId: String,
+        chunkIndex: Int,
+        offsetBytes: Int64,
+        lengthBytes: Int,
+        chunkSha256Hex: String,
+        itemTotalBytes: Int64,
+        itemSha256Hex: String?,
+        prefixSha256Hex: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.revision = revision
+        self.itemId = itemId
+        self.chunkIndex = chunkIndex
+        self.offsetBytes = offsetBytes
+        self.lengthBytes = lengthBytes
+        self.chunkSha256Hex = chunkSha256Hex
+        self.itemTotalBytes = itemTotalBytes
+        self.itemSha256Hex = itemSha256Hex
+        self.prefixSha256Hex = prefixSha256Hex
+    }
 
     public func serialize() throws -> Data {
         var dict: [String: Any] = [
@@ -1063,10 +1090,15 @@ public struct IOSChunkHeader: Sendable {
         if let itemSha256Hex {
             dict["itemSha"] = itemSha256Hex
         }
+        if let prefixSha256Hex {
+            dict["pfxSha"] = prefixSha256Hex
+        }
         return try JSONSerialization.data(withJSONObject: dict)
     }
 
     public static let maxChunkBytes: Int = 4 * 1024 * 1024
+    public static let maxInFlightChunks: Int = 16
+    public static let fsyncEveryChunks: Int = 16
 
     public static func parse(_ data: Data) throws -> IOSChunkHeader {
         guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1082,6 +1114,7 @@ public struct IOSChunkHeader: Sendable {
             throw NSError(domain: "MoveLookWire", code: 101, userInfo: [NSLocalizedDescriptionKey: "Invalid chunk header bounds"])
         }
         let itemSha = (o["itemSha"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let pfxSha = (o["pfxSha"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return IOSChunkHeader(
             sessionId: sid,
             revision: rev,
@@ -1091,7 +1124,8 @@ public struct IOSChunkHeader: Sendable {
             lengthBytes: len,
             chunkSha256Hex: sha,
             itemTotalBytes: total,
-            itemSha256Hex: itemSha
+            itemSha256Hex: itemSha,
+            prefixSha256Hex: pfxSha
         )
     }
 }
@@ -1205,26 +1239,58 @@ final class IOSFramedTlsConnection: @unchecked Sendable {
         }
     }
 
-    func streamChunkToFile(
+    func streamChunkToDescriptor(
+        fd: Int32,
         length: Int,
         expectedOffset: Int64,
-        fileURL: URL
+        prefixSha256Hex: String?,
+        flushToDisk: Bool
     ) async throws -> (sha256Hex: String, digestData: Data) {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: fileURL.path) {
-            fm.createFile(atPath: fileURL.path, contents: nil)
+        var st = stat()
+        guard fstat(fd, &st) == 0 else {
+            try await drainBytes(length)
+            throw NSError(domain: "MoveLookWire", code: 107, userInfo: [NSLocalizedDescriptionKey: "fstat failed"])
         }
-        let currentSize = ((try? fm.attributesOfItem(atPath: fileURL.path)[.size]) as? NSNumber)?.int64Value ?? 0
+        let currentSize = Int64(st.st_size)
         if expectedOffset > currentSize {
             try await drainBytes(length)
             throw NSError(domain: "MoveLookWire", code: 107, userInfo: [NSLocalizedDescriptionKey: "Non-contiguous chunk offset"])
         }
-        let handle = try FileHandle(forWritingTo: fileURL)
-        defer { try? handle.close() }
-        if expectedOffset < currentSize {
-            try handle.truncate(atOffset: UInt64(expectedOffset))
+        if let prefixSha256Hex, expectedOffset > 0 {
+            guard lseek(fd, 0, SEEK_SET) == 0 else {
+                try await drainBytes(length)
+                throw NSError(domain: "MoveLookWire", code: 109, userInfo: [NSLocalizedDescriptionKey: "lseek failed"])
+            }
+            var pfxHasher = SHA256()
+            var vBuf = [UInt8](repeating: 0, count: 64 * 1024)
+            var rem = expectedOffset
+            while rem > 0 {
+                let want = Int(min(Int64(vBuf.count), rem))
+                let r = vBuf.withUnsafeMutableBytes { rawPtr -> Int in
+                    guard let base = rawPtr.baseAddress else { return -1 }
+                    return Darwin.read(fd, base, want)
+                }
+                if r < 0 && errno == EINTR { continue }
+                if r <= 0 { break }
+                vBuf.withUnsafeBytes { rawPtr in
+                    pfxHasher.update(bufferPointer: UnsafeRawBufferPointer(start: rawPtr.baseAddress, count: r))
+                }
+                rem -= Int64(r)
+            }
+            let localPfxHex = pfxHasher.finalize().map { String(format: "%02x", $0) }.joined()
+            if rem != 0 || localPfxHex.lowercased() != prefixSha256Hex.lowercased() {
+                _ = ftruncate(fd, 0)
+                try await drainBytes(length)
+                throw NSError(domain: "MoveLookWire", code: 110, userInfo: [NSLocalizedDescriptionKey: "Resume prefix HASH_MISMATCH"])
+            }
         }
-        try handle.seek(toOffset: UInt64(expectedOffset))
+        if expectedOffset < currentSize {
+            _ = ftruncate(fd, off_t(expectedOffset))
+        }
+        guard lseek(fd, off_t(expectedOffset), SEEK_SET) == off_t(expectedOffset) else {
+            try await drainBytes(length)
+            throw NSError(domain: "MoveLookWire", code: 109, userInfo: [NSLocalizedDescriptionKey: "lseek offset failed"])
+        }
 
         var hasher = SHA256()
         var remaining = length
@@ -1232,10 +1298,23 @@ final class IOSFramedTlsConnection: @unchecked Sendable {
             let step = min(remaining, 65_536)
             let data = try await readExact(step)
             hasher.update(data: data)
-            try handle.write(contentsOf: data)
+            try data.withUnsafeBytes { rawPtr in
+                guard let base = rawPtr.baseAddress else { return }
+                var written = 0
+                while written < data.count {
+                    let w = Darwin.write(fd, base.advanced(by: written), data.count - written)
+                    if w < 0 && errno == EINTR { continue }
+                    if w <= 0 {
+                        throw NSError(domain: "MoveLookWire", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "STORAGE_LOW"])
+                    }
+                    written += w
+                }
+            }
             remaining -= data.count
         }
-        try handle.synchronize()
+        if flushToDisk {
+            _ = fsync(fd)
+        }
         let digest = Data(hasher.finalize())
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         return (hex, digest)
@@ -1324,6 +1403,47 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
     public static let cableProbePrefix = "MOVELOOK_CABLE_PROBE_V31"
     public static let cableOfferPrefix = "MOVELOOK_CABLE_OFFER_V31"
 
+    private actor ChunkCreditGate {
+        private var available: Int = IOSChunkHeader.maxInFlightChunks
+        private var closed: Bool = false
+        private var waiters: [CheckedContinuation<Bool, Never>] = []
+
+        func reset() {
+            available = IOSChunkHeader.maxInFlightChunks
+            closed = false
+            let pending = waiters
+            waiters.removeAll()
+            for w in pending { w.resume(returning: true) }
+        }
+
+        func acquire() async -> Bool {
+            if closed { return false }
+            if available > 0 {
+                available -= 1
+                return true
+            }
+            return await withCheckedContinuation { cont in
+                waiters.append(cont)
+            }
+        }
+
+        func releaseOne() {
+            if !waiters.isEmpty {
+                let next = waiters.removeFirst()
+                next.resume(returning: !closed)
+            } else if available < IOSChunkHeader.maxInFlightChunks {
+                available += 1
+            }
+        }
+
+        func closeAll() {
+            closed = true
+            let pending = waiters
+            waiters.removeAll()
+            for w in pending { w.resume(returning: false) }
+        }
+    }
+
     private final class RunToken: @unchecked Sendable {
         private let lock = NSLock()
         private var _cancelled = false
@@ -1331,6 +1451,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         private var _cableApproved = false
         let cableSem = DispatchSemaphore(value: 0)
         private var _cableSignaled = false
+        let credits = ChunkCreditGate()
 
         var isCancelled: Bool {
             lock.lock(); defer { lock.unlock() }
@@ -1343,6 +1464,9 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
             if shouldSignal { _cableSignaled = true }
             lock.unlock()
             if shouldSignal { cableSem.signal() }
+            if v {
+                Task { await credits.closeAll() }
+            }
         }
         var isPaused: Bool {
             lock.lock(); defer { lock.unlock() }
@@ -1377,6 +1501,9 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
     private var ticketConsumed: Bool = false
     private var approvedPlanIdsOnReceiver: [String] = []
     private var approvedPlanSetOnReceiver: Set<String> = []
+    private var priorCommittedBytesOnReceiver: Int64 = 0
+    private var priorCommittedCountOnReceiver: Int = 0
+    private var priorCategoryDoneOnReceiver: [DataCategory: Int] = [:]
 
     public init() {}
 
@@ -1413,11 +1540,15 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         senderPlatform: PlatformKind = .ios,
         bindLoopbackOnlyForTest: Bool = false,
         onboardHttpPort: UInt16 = 0,
-        manifestProvider: @escaping @Sendable () -> [TransferItemModel],
+        manifestProvider: @escaping @Sendable () async -> [TransferItemModel],
         sourceFileProvider: @escaping @Sendable (TransferItemModel) async throws -> (fileURL: URL, cleanupAfterSend: Bool),
         listener: IOSLanTransportListener
     ) throws -> PairingTicket {
         closeQuietly()
+        let ips = bindLoopbackOnlyForTest ? ["127.0.0.1"] : IOSNetworkDiscovery.discoverPrioritizedIPv4s()
+        if ips.isEmpty {
+            throw NSError(domain: "MoveLookTLS", code: 21, userInfo: ["code": "NO_NETWORK", NSLocalizedDescriptionKey: "NO_NETWORK"])
+        }
         let token = RunToken()
         stateLock.lock()
         currentToken = token
@@ -1478,7 +1609,6 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
             }
         }
 
-        let ips = bindLoopbackOnlyForTest ? ["127.0.0.1"] : IOSNetworkDiscovery.discoverPrioritizedIPv4s()
         let nonceHex = PairingTicket.generateRandomHex(byteCount: 16)
         let expMs = Int64(Date().timeIntervalSince1970 * 1000.0) + PairingTicket.qrTtlMs
 
@@ -1546,7 +1676,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         ticket: PairingTicket,
         senderName: String,
         senderPlatform: PlatformKind,
-        manifestProvider: @escaping @Sendable () -> [TransferItemModel],
+        manifestProvider: @escaping @Sendable () async -> [TransferItemModel],
         sourceFileProvider: @escaping @Sendable (TransferItemModel) async throws -> (fileURL: URL, cleanupAfterSend: Bool),
         listener: IOSLanTransportListener
     ) {
@@ -1613,7 +1743,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         ticket: PairingTicket,
         senderName: String,
         senderPlatform: PlatformKind,
-        manifestProvider: @escaping @Sendable () -> [TransferItemModel],
+        manifestProvider: @escaping @Sendable () async -> [TransferItemModel],
         sourceFileProvider: @escaping @Sendable (TransferItemModel) async throws -> (fileURL: URL, cleanupAfterSend: Bool),
         listener: IOSLanTransportListener
     ) async {
@@ -1687,7 +1817,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
             listener.onPeerAuthenticated(peerName: receiverName, peerPlatform: receiverPlatform)
 
             // 2. Stream paginated manifest (50 items per page)
-            let allItems = manifestProvider()
+            let allItems = await manifestProvider()
             var itemMap = [String: TransferItemModel]()
             for item in allItems { itemMap[item.id] = item }
 
@@ -1752,19 +1882,37 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     planRevision = env.revision
                     let rawIds = (p["itemIds"] as? [Any])?.compactMap { $0 as? String } ?? []
                     let validIds = rawIds.filter { itemMap[$0] != nil }
+                    var resumeMap = [String: Int64]()
+                    if let ro = p["resumeOffsets"] as? [String: Any] {
+                        for (k, v) in ro {
+                            if let off = (v as? NSNumber)?.int64Value, off > 0, itemMap[k] != nil {
+                                resumeMap[k] = off
+                            }
+                        }
+                    }
+                    let priorBytes = max(0, (p["priorBytes"] as? NSNumber)?.int64Value ?? 0)
                     approvedIds = validIds
-                    totalPlannedBytes = validIds.compactMap { itemMap[$0] }
-                        .filter { $0.category != .apps }
-                        .reduce(0) { $0 + $1.sizeBytes }
+                    let chosenItems = validIds.compactMap { itemMap[$0] }.filter { $0.category != .apps }
+                    let resumedPrefixBytes = chosenItems.reduce(Int64(0)) { acc, item in
+                        acc + min(max(0, item.sizeBytes), max(0, resumeMap[item.id] ?? 0))
+                    }
+                    totalPlannedBytes = priorBytes + chosenItems.reduce(0) { $0 + $1.sizeBytes }
+                    ackedBytes = priorBytes + resumedPrefixBytes
+                    ackedChunks.removeAll()
+                    await token.credits.reset()
+
                     listener.onPlanReceivedOnSender(selectedIds: validIds, revision: planRevision)
                     try await framed.sendControl(
                         sessionId: ticket.sessionId,
                         revision: planRevision,
                         type: "READY",
-                        payload: ["acceptedCount": validIds.count]
+                        payload: [
+                            "acceptedCount": validIds.count,
+                            "resumedBytes": resumedPrefixBytes
+                        ]
                     )
-                    let chosenItems = validIds.compactMap { itemMap[$0] }.filter { $0.category != .apps }
                     let revCopy = planRevision
+                    let resumeCopy = resumeMap
                     Task.detached(priority: .userInitiated) { [weak self] in
                         await self?.streamItemsToReceiver(
                             token: token,
@@ -1772,12 +1920,14 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                             sessionId: ticket.sessionId,
                             revision: revCopy,
                             items: chosenItems,
+                            resumeOffsets: resumeCopy,
                             sourceFileProvider: sourceFileProvider,
                             listener: listener
                         )
                     }
 
                 case "CHUNK_ACK":
+                    await token.credits.releaseOne()
                     let itemId = (p["itemId"] as? String) ?? ""
                     let idx = (p["idx"] as? NSNumber)?.intValue ?? 0
                     let chunkBytes = (p["bytes"] as? NSNumber)?.int64Value ?? 0
@@ -1851,12 +2001,26 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         }
     }
 
+    private func acquireSenderChunkCredit(_ token: RunToken) async -> Bool {
+        while token.isPaused && !token.isCancelled {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        if token.isCancelled { return false }
+        let ok = await token.credits.acquire()
+        if !ok || token.isCancelled { return false }
+        while token.isPaused && !token.isCancelled {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        return !token.isCancelled
+    }
+
     private func streamItemsToReceiver(
         token: RunToken,
         framed: IOSFramedTlsConnection,
         sessionId: String,
         revision: Int,
         items: [TransferItemModel],
+        resumeOffsets: [String: Int64],
         sourceFileProvider: @escaping @Sendable (TransferItemModel) async throws -> (fileURL: URL, cleanupAfterSend: Bool),
         listener: IOSLanTransportListener
     ) async {
@@ -1872,6 +2036,9 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         do {
             for item in ordered {
                 if token.isCancelled { return }
+                let rawResume = resumeOffsets[item.id] ?? 0
+                let alignedResume = (rawResume / Int64(PairingTicket.defaultChunkSize)) * Int64(PairingTicket.defaultChunkSize)
+
                 let sourcePair: (fileURL: URL, cleanupAfterSend: Bool)
                 do {
                     sourcePair = try await sourceFileProvider(item)
@@ -1896,7 +2063,6 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     }
                 }
 
-                // O(1) stat + single-pass constant-memory POSIX read (zero ObjC autorelease growth on multi-GB 4K videos!)
                 let fd = open(fileURL.path, O_RDONLY)
                 guard fd >= 0 else {
                     try? await framed.sendControl(
@@ -1930,10 +2096,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                 let actualLen = Int64(st.st_size)
 
                 if actualLen == 0 {
-                    while token.isPaused && !token.isCancelled {
-                        try? await Task.sleep(nanoseconds: 80_000_000)
-                    }
-                    if token.isCancelled { return }
+                    guard await acquireSenderChunkCredit(token) else { return }
                     let emptySha = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
                     let hdr = IOSChunkHeader(
                         sessionId: sessionId,
@@ -1952,15 +2115,42 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
 
                 var fullHasher = SHA256()
                 var readBuf = [UInt8](repeating: 0, count: PairingTicket.defaultChunkSize)
-                var offset: Int64 = 0
-                var chunkIdx = 0
+                let effectiveResume = (alignedResume > 0 && alignedResume < actualLen) ? alignedResume : 0
+                var prefixShaHex: String? = nil
+
+                if effectiveResume > 0 {
+                    var prefixHasher = SHA256()
+                    var skipped: Int64 = 0
+                    while skipped < effectiveResume && !token.isCancelled {
+                        let step = Int(min(Int64(readBuf.count), effectiveResume - skipped))
+                        let r = readBuf.withUnsafeMutableBytes { rawPtr -> Int in
+                            guard let base = rawPtr.baseAddress else { return -1 }
+                            return Darwin.read(fd, base, step)
+                        }
+                        if r < 0 && errno == EINTR { continue }
+                        if r <= 0 { break }
+                        readBuf.withUnsafeBytes { rawPtr in
+                            let slice = UnsafeRawBufferPointer(start: rawPtr.baseAddress, count: r)
+                            fullHasher.update(bufferPointer: slice)
+                            prefixHasher.update(bufferPointer: slice)
+                        }
+                        skipped += Int64(r)
+                    }
+                    if skipped == effectiveResume {
+                        prefixShaHex = prefixHasher.finalize().map { String(format: "%02x", $0) }.joined()
+                    } else {
+                        _ = lseek(fd, 0, SEEK_SET)
+                        fullHasher = SHA256()
+                    }
+                }
+
+                var offset: Int64 = (prefixShaHex != nil) ? effectiveResume : 0
+                var chunkIdx = Int(offset / Int64(PairingTicket.defaultChunkSize))
+                var firstSent = true
                 var prematureEof = false
 
                 while offset < actualLen && !token.isCancelled {
-                    while token.isPaused && !token.isCancelled {
-                        try? await Task.sleep(nanoseconds: 80_000_000)
-                    }
-                    if token.isCancelled { return }
+                    guard await acquireSenderChunkCredit(token) else { return }
                     let want = Int(min(Int64(PairingTicket.defaultChunkSize), actualLen - offset))
                     var got = 0
                     while got < want {
@@ -1982,6 +2172,8 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     let chunkSha = SHA256.hash(data: chunkData).map { String(format: "%02x", $0) }.joined()
                     let isLast = (offset + Int64(got)) >= actualLen
                     let finalItemSha = isLast ? fullHasher.finalize().map { String(format: "%02x", $0) }.joined() : nil
+                    let pfxToAttach = firstSent ? prefixShaHex : nil
+                    firstSent = false
                     let hdr = IOSChunkHeader(
                         sessionId: sessionId,
                         revision: revision,
@@ -1991,7 +2183,8 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         lengthBytes: got,
                         chunkSha256Hex: chunkSha,
                         itemTotalBytes: actualLen,
-                        itemSha256Hex: finalItemSha
+                        itemSha256Hex: finalItemSha,
+                        prefixSha256Hex: pfxToAttach
                     )
                     try await framed.sendBinaryChunk(header: hdr, chunkBytes: chunkData)
                     offset += Int64(got)
@@ -2037,6 +2230,9 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         currentToken = token
         approvedPlanIdsOnReceiver = []
         approvedPlanSetOnReceiver = []
+        priorCommittedBytesOnReceiver = 0
+        priorCommittedCountOnReceiver = 0
+        priorCategoryDoneOnReceiver = [:]
         stateLock.unlock()
 
         if ticket.isExpired() {
@@ -2047,9 +2243,11 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             var connectedConn: NWConnection? = nil
-            for ip in ticket.addresses {
+            for (ipIdx, ip) in ticket.addresses.enumerated() {
                 if token.isCancelled { return }
-                if let c = await self.tryConnectPinnedTls(host: ip, port: ticket.port, expectedCertSha256Hex: ticket.certSha256Hex, timeoutSec: 2.8) {
+                // Give primary LAN IP 12.0s so first-time iOS Local Network permission prompt never times out while user reads & taps "Allow"!
+                let timeoutSec: TimeInterval = (ipIdx == 0) ? (viaCable ? 8.0 : 12.0) : 4.0
+                if let c = await self.tryConnectPinnedTls(host: ip, port: ticket.port, expectedCertSha256Hex: ticket.certSha256Hex, timeoutSec: timeoutSec) {
                     connectedConn = c
                     break
                 }
@@ -2212,6 +2410,20 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
             var ewmaBps: Double = 0
             var lastSpeedTick = Date().timeIntervalSince1970
             var windowBytes: Int64 = 0
+            var openWriterItemId: String? = nil
+            var openWriterFd: Int32 = -1
+            var openWriterChunksSinceSync: Int = 0
+
+            func closeOpenWriter(forceSync: Bool) {
+                if openWriterFd >= 0 {
+                    if forceSync { _ = fsync(openWriterFd) }
+                    close(openWriterFd)
+                    openWriterFd = -1
+                }
+                openWriterItemId = nil
+                openWriterChunksSinceSync = 0
+            }
+            defer { closeOpenWriter(forceSync: false) }
 
             while !token.isCancelled {
                 let frame = try await framed.readFrameHeader()
@@ -2222,6 +2434,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     switch env.type {
                     case "ERROR":
                         let code = (p["code"] as? String) ?? "PEER_MISMATCH"
+                        closeOpenWriter(forceSync: false)
                         framed.cancel()
                         listener.onPairingRejected(errorCode: code)
                         return
@@ -2259,18 +2472,22 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         listener.onManifestCompleted(totalItems: manifestMap.count)
 
                     case "READY":
-                        let approvedIds = withStateLock { approvedPlanIdsOnReceiver }
+                        closeOpenWriter(forceSync: false)
+                        let (approvedIds, priorBytes, priorCount, priorCats) = withStateLock {
+                            (approvedPlanIdsOnReceiver, priorCommittedBytesOnReceiver, priorCommittedCountOnReceiver, priorCategoryDoneOnReceiver)
+                        }
+                        let resumedBytes = max(0, (p["resumedBytes"] as? NSNumber)?.int64Value ?? 0)
                         let approvedBinary = approvedIds.compactMap { manifestMap[$0] }.filter { $0.category != .apps }
                         expectedBinaryItemCount = approvedBinary.count
-                        totalPlannedBytes = approvedBinary.reduce(0) { $0 + $1.sizeBytes }
-                        stagedItemsCount = 0
+                        totalPlannedBytes = priorBytes + approvedBinary.reduce(0) { $0 + $1.sizeBytes }
+                        stagedItemsCount = priorCount
                         sourceFailedItemsCount = 0
                         stagedItemIds.removeAll()
                         sourceFailedItemIds.removeAll()
                         reconciledSizeIds.removeAll()
-                        doneByCategory.removeAll()
+                        doneByCategory = priorCats
                         durableChunkKeys.removeAll()
-                        receivedDurableBytes = 0
+                        receivedDurableBytes = priorBytes + resumedBytes
                         lastSpeedTick = Date().timeIntervalSince1970
                         windowBytes = 0
                         if expectedBinaryItemCount == 0 {
@@ -2280,15 +2497,18 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     case "VERIFY_RESULT":
                         let itemId = (p["itemId"] as? String) ?? ""
                         let ok = (p["ok"] as? Bool) ?? true
-                        let isApprovedItem = withStateLock { approvedPlanSetOnReceiver.contains(itemId) }
+                        let (isApprovedItem, priorCount) = withStateLock {
+                            (approvedPlanSetOnReceiver.contains(itemId), priorCommittedCountOnReceiver)
+                        }
                         if !ok && isApprovedItem && sourceFailedItemIds.insert(itemId).inserted {
+                            if openWriterItemId == itemId { closeOpenWriter(forceSync: false) }
                             sourceFailedItemsCount = sourceFailedItemIds.count
                             if let failedItem = manifestMap[itemId] {
                                 totalPlannedBytes = max(receivedDurableBytes, totalPlannedBytes - failedItem.sizeBytes)
                             }
                             let reason = (p["reason"] as? String) ?? "SOURCE_CHANGED"
                             listener.onItemSourceFailedOnReceiver(itemId: itemId, reasonCode: reason, revision: env.revision)
-                            if (stagedItemsCount + sourceFailedItemsCount) >= expectedBinaryItemCount {
+                            if ((stagedItemsCount - priorCount) + sourceFailedItemsCount) >= expectedBinaryItemCount {
                                 listener.onAllChunksStagedOnReceiver(revision: env.revision)
                             }
                         }
@@ -2305,11 +2525,13 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
 
                     case "CANCEL":
                         token.setCancelled(true)
+                        closeOpenWriter(forceSync: false)
                         listener.onRemoteCancelled()
                         closeQuietly()
                         return
 
                     case "SOURCE_RELEASE_ACK":
+                        closeOpenWriter(forceSync: false)
                         closeQuietly()
                         return
 
@@ -2318,14 +2540,25 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     }
 
                 case .chunk(let hdr):
-                    let (isApproved, approvedIds) = withStateLock {
-                        (approvedPlanSetOnReceiver.contains(hdr.itemId), approvedPlanIdsOnReceiver)
+                    let (isApproved, approvedIds, priorCount, priorCats) = withStateLock {
+                        (approvedPlanSetOnReceiver.contains(hdr.itemId), approvedPlanIdsOnReceiver, priorCommittedCountOnReceiver, priorCategoryDoneOnReceiver)
                     }
 
                     guard hdr.sessionId == ticket.sessionId,
                           isApproved,
                           var item = manifestMap[hdr.itemId] else {
                         try await framed.drainBytes(hdr.lengthBytes)
+                        try? await framed.sendControl(
+                            sessionId: ticket.sessionId,
+                            revision: hdr.revision,
+                            type: "CHUNK_ACK",
+                            payload: [
+                                "itemId": hdr.itemId,
+                                "idx": hdr.chunkIndex,
+                                "durable": false,
+                                "bytes": 0
+                            ]
+                        )
                         continue
                     }
 
@@ -2335,24 +2568,56 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         manifestMap[hdr.itemId] = item
                     }
 
+                    if let curId = openWriterItemId, curId != hdr.itemId {
+                        closeOpenWriter(forceSync: true)
+                    }
                     let stageURL = stagingFileProvider(hdr.itemId)
                     let isFirstChunk = (hdr.chunkIndex == 0 && hdr.offsetBytes == 0)
-                    if isFirstChunk && FileManager.default.fileExists(atPath: stageURL.path) {
-                        try? FileManager.default.removeItem(at: stageURL)
+                    if isFirstChunk {
+                        closeOpenWriter(forceSync: false)
+                        if FileManager.default.fileExists(atPath: stageURL.path) {
+                            try? FileManager.default.removeItem(at: stageURL)
+                        }
                     }
 
-                    let (actualChunkSha, digestData) = try await framed.streamChunkToFile(
+                    if openWriterFd < 0 {
+                        let flags = O_RDWR | O_CREAT
+                        let fd = open(stageURL.path, flags, S_IRUSR | S_IWUSR)
+                        guard fd >= 0 else {
+                            try await framed.drainBytes(hdr.lengthBytes)
+                            throw NSError(domain: "MoveLookWire", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Cannot open staging file"])
+                        }
+                        openWriterFd = fd
+                        openWriterItemId = hdr.itemId
+                        openWriterChunksSinceSync = 0
+                    }
+
+                    openWriterChunksSinceSync += 1
+                    let fileComplete = (hdr.offsetBytes + Int64(hdr.lengthBytes)) >= hdr.itemTotalBytes
+                    let shouldPeriodicFlush = openWriterChunksSinceSync >= IOSChunkHeader.fsyncEveryChunks
+                    let flushNow = fileComplete || shouldPeriodicFlush
+
+                    let (actualChunkSha, digestData) = try await framed.streamChunkToDescriptor(
+                        fd: openWriterFd,
                         length: hdr.lengthBytes,
                         expectedOffset: hdr.offsetBytes,
-                        fileURL: stageURL
+                        prefixSha256Hex: hdr.prefixSha256Hex,
+                        flushToDisk: flushNow
                     )
 
                     if hdr.lengthBytes > 0 && actualChunkSha.lowercased() != hdr.chunkSha256Hex.lowercased() {
+                        closeOpenWriter(forceSync: false)
                         try? FileManager.default.removeItem(at: stageURL)
                         throw NSError(domain: "MoveLookWire", code: 106, userInfo: [NSLocalizedDescriptionKey: "HASH_MISMATCH on chunk \(hdr.chunkIndex)"])
                     }
 
-                    if hdr.lengthBytes > 0 {
+                    if fileComplete {
+                        closeOpenWriter(forceSync: false) // Already fsynced inside streamChunkToDescriptor(flushToDisk: true)
+                    } else if shouldPeriodicFlush {
+                        openWriterChunksSinceSync = 0
+                    }
+
+                    if flushNow && hdr.lengthBytes > 0 {
                         onChunkDurableRecord(
                             hdr.revision,
                             hdr.itemId,
@@ -2363,12 +2628,11 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         )
                     }
 
-                    let fileComplete = (hdr.offsetBytes + Int64(hdr.lengthBytes)) >= hdr.itemTotalBytes
                     if fileComplete, let itemSha = hdr.itemSha256Hex {
                         item.sizeBytes = hdr.itemTotalBytes
                         manifestMap[hdr.itemId] = item
                         if stagedItemIds.insert(hdr.itemId).inserted {
-                            stagedItemsCount = stagedItemIds.count
+                            stagedItemsCount = priorCount + stagedItemIds.count
                             doneByCategory[item.category, default: 0] += 1
                         }
                         listener.onItemStagedOnReceiver(
@@ -2410,7 +2674,8 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         ]
                     )
 
-                    let catTotal = max(1, approvedIds.compactMap { manifestMap[$0] }.filter { $0.category == item.category }.count)
+                    let priorCatTotal = priorCats[item.category] ?? 0
+                    let catTotal = max(1, priorCatTotal + approvedIds.compactMap { manifestMap[$0] }.filter { $0.category == item.category }.count)
                     listener.onTransferProgress(
                         activeCategory: item.category,
                         categoryDoneItems: min(catDoneCount, catTotal),
@@ -2421,7 +2686,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         goodputBytesPerSec: ewmaBps
                     )
 
-                    if fileComplete && (stagedItemsCount + sourceFailedItemsCount) >= expectedBinaryItemCount {
+                    if fileComplete && ((stagedItemsCount - priorCount) + sourceFailedItemsCount) >= expectedBinaryItemCount {
                         listener.onAllChunksStagedOnReceiver(revision: hdr.revision)
                     }
                 }
@@ -2433,20 +2698,40 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         }
     }
 
-    public func sendApprovedPlanFromReceiver(sessionId: String, revision: Int, selectedIds: [String]) {
+    public func sendApprovedPlanFromReceiver(
+        sessionId: String,
+        revision: Int,
+        selectedIds: [String],
+        resumeOffsets: [String: Int64] = [:],
+        priorCommittedBytes: Int64 = 0,
+        priorCommittedCount: Int = 0,
+        priorCategoryDone: [DataCategory: Int] = [:]
+    ) {
         stateLock.lock()
         approvedPlanIdsOnReceiver = selectedIds
         approvedPlanSetOnReceiver = Set(selectedIds)
+        priorCommittedBytesOnReceiver = priorCommittedBytes
+        priorCommittedCountOnReceiver = priorCommittedCount
+        priorCategoryDoneOnReceiver = priorCategoryDone
         let framed = activeFramed
         stateLock.unlock()
 
         guard let framed else { return }
+        var payload: [String: Any] = ["itemIds": selectedIds]
+        let cleanResume = resumeOffsets.filter { $0.value > 0 }
+        if !cleanResume.isEmpty {
+            payload["resumeOffsets"] = cleanResume
+        }
+        if priorCommittedBytes > 0 {
+            payload["priorBytes"] = priorCommittedBytes
+        }
+        let sendPayload = payload
         Task.detached(priority: .userInitiated) {
             try? await framed.sendControl(
                 sessionId: sessionId,
                 revision: revision,
                 type: "PLAN",
-                payload: ["itemIds": selectedIds]
+                payload: sendPayload
             )
         }
     }

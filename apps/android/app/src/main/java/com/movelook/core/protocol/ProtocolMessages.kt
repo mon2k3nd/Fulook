@@ -24,6 +24,8 @@ object MoveLookProtocol {
     const val MAX_ENVELOPE_BYTES = MAX_PAYLOAD_BYTES + 4096
     const val DEFAULT_CHUNK_SIZE = 256 * 1024 // 256 KiB streaming chunks
     const val MAX_CHUNK_BYTES = 4 * 1024 * 1024 // 4 MiB hard cap per binary chunk frame
+    const val MAX_IN_FLIGHT_CHUNKS = 16 // 4 MiB sliding credit window for instant Pause/Cancel & zero bufferbloat
+    const val FSYNC_EVERY_CHUNKS = 16 // Physical NAND fsync every 4 MiB + mandatory fsync on final chunk
     const val QR_TTL_MS = 120_000L // 120 seconds one-time QR ticket TTL
 
     const val FRAME_CONTROL: Int = 0x01
@@ -319,6 +321,7 @@ object MoveLookProtocol {
         val chunkSha256Hex: String,
         val itemTotalBytes: Long,
         val itemSha256Hex: String?,
+        val prefixSha256Hex: String? = null,
     ) {
         fun toJsonBytes(): ByteArray = JSONObject().apply {
             put("sid", sessionId)
@@ -330,6 +333,7 @@ object MoveLookProtocol {
             put("sha", chunkSha256Hex)
             put("total", itemTotalBytes)
             if (itemSha256Hex != null) put("itemSha", itemSha256Hex)
+            if (prefixSha256Hex != null) put("pfxSha", prefixSha256Hex)
         }.toString().toByteArray(Charsets.UTF_8)
 
         companion object {
@@ -356,6 +360,7 @@ object MoveLookProtocol {
                     chunkSha256Hex = o.getString("sha"),
                     itemTotalBytes = total,
                     itemSha256Hex = o.optString("itemSha", "").takeIf { it.isNotEmpty() },
+                    prefixSha256Hex = o.optString("pfxSha", "").takeIf { it.isNotEmpty() },
                 )
             }
         }

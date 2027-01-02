@@ -18,6 +18,8 @@ import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
@@ -604,5 +606,177 @@ class TransferAndProtocolTest {
             receiverEngine.closeQuietly()
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun chunkLevelResumeWithPrefixVerificationAndCreditWindow_resumesMidFileWithoutRetransmittingPrefix() {
+        val tempDir = Files.createTempDirectory("movelook_chunk_resume").toFile()
+        val senderEngine = LanTlsTransportEngine()
+        val receiverEngine = LanTlsTransportEngine()
+        try {
+            // 5.55 MB (> 21 chunks of 256 KiB -> exercises 16-chunk sliding credit window & batched 4 MiB fsync!)
+            val fullPayload = ByteArray(5_550_000) { idx -> ((idx * 31 + 17) and 0xFF).toByte() }
+            val expectedFullSha = EphemeralTlsIdentity.toHex(EphemeralTlsIdentity.sha256Bytes(fullPayload))
+
+            val chunkSz = MoveLookProtocol.DEFAULT_CHUNK_SIZE
+            val alignedPrefixLen = 6 * chunkSz // 1.5 MiB already durable
+            val partFile = File(tempDir, "vid_resume_01.part")
+            // Write 6 complete chunks + 13,000 unaligned trailing bytes from a mid-chunk Wi-Fi drop
+            partFile.outputStream().use { out ->
+                out.write(fullPayload, 0, alignedPrefixLen + 13_000)
+            }
+
+            val videoItem = TransferItemEntry(
+                id = "vid_resume_01",
+                category = DataCategory.Videos,
+                displayName = "4K_Clip.mp4",
+                relativePath = "Movies",
+                mimeType = "video/mp4",
+                sizeBytes = fullPayload.size.toLong(),
+            )
+
+            val manifestLatch = CountDownLatch(1)
+            val stagedLatch = CountDownLatch(1)
+            val firstRecordedChunkIdx = AtomicInteger(-1)
+            val finalAckedBytes = AtomicLong(0L)
+            val stagedSha = AtomicReference<String>("")
+
+            val noop = object : LanTlsTransportEngine.Listener {
+                override fun onPeerAuthenticated(peerName: String, peerPlatform: PlatformKind) {}
+                override fun onPairingRejected(errorCode: String) {}
+                override fun onManifestPageReceived(page: Int, items: List<TransferItemEntry>) {}
+                override fun onManifestCompleted(totalItems: Int) {}
+                override fun onPlanReceivedOnSender(selectedIds: List<String>, revision: Int) {}
+                override fun onTransferProgress(
+                    activeCategory: DataCategory,
+                    categoryDoneItems: Int,
+                    categoryTotalItems: Int,
+                    ackedBytes: Long,
+                    totalBytes: Long,
+                    durableItemsCount: Int,
+                    goodputBytesPerSec: Double,
+                ) {}
+                override fun onItemStagedOnReceiver(item: TransferItemEntry, stagedFile: File, expectedSha256Hex: String, revision: Int) {}
+                override fun onAllChunksStagedOnReceiver(revision: Int) {}
+                override fun onSourceReleasedOnSender(sentBytes: Long) {}
+                override fun onRemotePaused(paused: Boolean) {}
+                override fun onRemoteCancelled() {}
+                override fun onTransportDisconnected(errorCode: String) {}
+            }
+
+            val ticket = senderEngine.startSenderServer(
+                sessionId = "ml31-chunk-resume-test-0001",
+                senderName = "Sender Phone",
+                senderPlatform = PlatformKind.Android,
+                bindLoopbackOnlyForTest = true,
+                manifestProvider = { listOf(videoItem) },
+                streamOpener = { ByteArrayInputStream(fullPayload) },
+                listener = noop,
+            )
+
+            receiverEngine.connectReceiverToSender(
+                ticket = ticket,
+                receiverName = "Receiver Phone",
+                receiverPlatform = PlatformKind.Android,
+                stagingFileProvider = { partFile },
+                onChunkDurableRecord = { _, _, idx, _, len, _ ->
+                    if (len > 0) firstRecordedChunkIdx.compareAndSet(-1, idx)
+                },
+                listener = object : LanTlsTransportEngine.Listener by noop {
+                    override fun onManifestCompleted(totalItems: Int) {
+                        manifestLatch.countDown()
+                    }
+                    override fun onTransferProgress(
+                        activeCategory: DataCategory,
+                        categoryDoneItems: Int,
+                        categoryTotalItems: Int,
+                        ackedBytes: Long,
+                        totalBytes: Long,
+                        durableItemsCount: Int,
+                        goodputBytesPerSec: Double,
+                    ) {
+                        finalAckedBytes.set(ackedBytes)
+                    }
+                    override fun onItemStagedOnReceiver(
+                        item: TransferItemEntry,
+                        stagedFile: File,
+                        expectedSha256Hex: String,
+                        revision: Int,
+                    ) {
+                        stagedSha.set(EphemeralTlsIdentity.toHex(EphemeralTlsIdentity.sha256Bytes(stagedFile.readBytes())))
+                    }
+                    override fun onAllChunksStagedOnReceiver(revision: Int) {
+                        stagedLatch.countDown()
+                    }
+                },
+            )
+
+            assertTrue(manifestLatch.await(10, TimeUnit.SECONDS))
+            receiverEngine.sendApprovedPlanFromReceiver(
+                sessionId = ticket.sessionId,
+                revision = 3,
+                selectedIds = listOf(videoItem.id),
+                resumeOffsets = mapOf(videoItem.id to alignedPrefixLen.toLong()),
+                priorCommittedBytes = 500_000L,
+                priorCommittedCount = 2,
+                priorCategoryDone = mapOf(DataCategory.Photos to 2),
+            )
+            assertTrue("Mid-file resumed stream must complete and verify", stagedLatch.await(15, TimeUnit.SECONDS))
+            assertEquals("Staged file must match full SHA-256 bit-for-bit", expectedFullSha, stagedSha.get())
+            assertEquals(fullPayload.size.toLong(), partFile.length())
+            assertEquals(500_000L + fullPayload.size.toLong(), finalAckedBytes.get())
+            assertTrue("Chunks 0..5 must NOT be retransmitted", firstRecordedChunkIdx.get() >= 6)
+        } finally {
+            senderEngine.closeQuietly()
+            receiverEngine.closeQuietly()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun multiVCardSplitting_parsesAllContactsQuotedPrintableVietnameseAvatarAndBirthday() {
+        val fakeAvatar = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val b64Avatar = java.util.Base64.getEncoder().encodeToString(fakeAvatar)
+        val multiVcf = """
+            BEGIN:VCARD
+            VERSION:2.1
+            FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=4E=67=75=79=E1=BB=85=6E=
+            =20=56=C4=83=6E=20=41
+            TEL;CELL:0901112233
+            EMAIL:vana@example.com
+            ORG:MoveLook;Mobile
+            BDAY:1995-08-20
+            PHOTO;ENCODING=BASE64;JPEG:${b64Avatar.take(4)}
+             ${b64Avatar.drop(4)}
+            END:VCARD
+            BEGIN:VCARD
+            VERSION:3.0
+            N:Trần;Thị B;;;
+            FN:Trần Thị B
+            TEL;TYPE=CELL:0912345678
+            END:VCARD
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:Lê Hoàng C
+            TEL;TYPE=WORK:0988776655
+            EMAIL:hoangc@example.vn
+            END:VCARD
+        """.trimIndent()
+
+        val parsed = AndroidStorageAdapters.parseVCardContacts(multiVcf)
+        assertEquals("Must split all 3 contacts individually", 3, parsed.size)
+
+        assertEquals("Nguyễn Văn A", parsed[0].fn)
+        assertEquals(listOf("0901112233"), parsed[0].phones)
+        assertEquals("MoveLook - Mobile", parsed[0].organization)
+        assertEquals("1995-08-20", parsed[0].birthday)
+        assertArrayEquals(fakeAvatar, parsed[0].photoBytes)
+
+        assertEquals("Trần Thị B", parsed[1].fn)
+        assertEquals(listOf("0912345678"), parsed[1].phones)
+
+        assertEquals("Lê Hoàng C", parsed[2].fn)
+        assertEquals(listOf("0988776655"), parsed[2].phones)
+        assertEquals(listOf("hoangc@example.vn"), parsed[2].emails)
     }
 }

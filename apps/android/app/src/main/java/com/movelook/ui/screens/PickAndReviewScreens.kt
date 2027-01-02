@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -671,7 +674,6 @@ fun CategoryItemsScreen(
     val limitations = remember(state.senderPlatform, state.receiverPlatform) {
         LimitationsCatalog.buildForPair(state.senderPlatform, state.receiverPlatform)
     }
-    val scrollState = rememberScrollState()
 
     Column(
         modifier = Modifier
@@ -712,35 +714,38 @@ fun CategoryItemsScreen(
             onClick = onToggleAllInCategory,
         )
 
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .v31Measured("scroll-1")
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .padding(bottom = 14.dp),
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 14.dp),
         ) {
             if (category == DataCategory.Apps && limitations.size > 12) {
-                LockedLimitationRow(
-                    limitation = limitations[12],
-                    metrics = metrics,
-                    iconBoxSize = (0.114f * metrics.w).dp,
-                    rowMeasureKey = "blocked25-1",
-                    kindMeasureKey = "kind23-1",
-                    onExplainClick = { onExplainLimitation(12) },
-                )
+                item(key = "lim_12") {
+                    LockedLimitationRow(
+                        limitation = limitations[12],
+                        metrics = metrics,
+                        iconBoxSize = (0.114f * metrics.w).dp,
+                        rowMeasureKey = "blocked25-1",
+                        kindMeasureKey = "kind23-1",
+                        onExplainClick = { onExplainLimitation(12) },
+                    )
+                }
             } else if (category == DataCategory.Videos && limitations.size > 13) {
-                LockedLimitationRow(
-                    limitation = limitations[13],
-                    metrics = metrics,
-                    iconBoxSize = (0.114f * metrics.w).dp,
-                    rowMeasureKey = "blocked25-1",
-                    kindMeasureKey = "kind23-1",
-                    onExplainClick = { onExplainLimitation(13) },
-                )
+                item(key = "lim_13") {
+                    LockedLimitationRow(
+                        limitation = limitations[13],
+                        metrics = metrics,
+                        iconBoxSize = (0.114f * metrics.w).dp,
+                        rowMeasureKey = "blocked25-1",
+                        kindMeasureKey = "kind23-1",
+                        onExplainClick = { onExplainLimitation(13) },
+                    )
+                }
             }
 
-            items.forEachIndexed { idx, item ->
+            itemsIndexed(items, key = { _, item -> item.id }) { idx, item ->
                 val isLast = idx == items.lastIndex
                 val innerRowHeight = if (metrics.isShort637) (if (isLast) 44.dp else 43.dp) else 54.dp
                 Column(

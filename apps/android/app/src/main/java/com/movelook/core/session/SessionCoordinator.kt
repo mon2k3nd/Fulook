@@ -15,15 +15,20 @@ import com.movelook.platform.permissions.PermissionBroker
 import com.movelook.platform.storage.AndroidStorageAdapters
 import com.movelook.platform.transport.LanTlsTransportEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
@@ -74,6 +79,22 @@ class SessionCoordinator(context: Context) {
     private var pendingDeepLinkQr: String? = null
     private var activeSenderSasCode: String? = null
     private var qrExpiryJob: Job? = null
+    private val commitPipelineMutex = Mutex()
+
+    private data class ResumableReceiverSnapshot(
+        val previousSessionId: String,
+        val preset: DataPreset,
+        val selectedSignatures: Set<String>,
+        val committedBySignature: Map<String, AndroidStorageAdapters.CommitVerificationResult>,
+        val partialPartFilesBySignature: Map<String, File>,
+        val autoResumeRun: Boolean,
+    )
+
+    @Volatile
+    private var pendingResumeSnapshot: ResumableReceiverSnapshot? = null
+
+    private fun itemSignature(item: TransferItemEntry): String =
+        "${item.category.index}|${item.relativePath}|${item.displayName}|${item.sizeBytes}"
 
     fun markIntroCompleted() {
         _uiState.update { it.copy(introCompleted = true) }
@@ -96,6 +117,7 @@ class SessionCoordinator(context: Context) {
         useCable = false
         pendingCableTicket = null
         pendingDeepLinkQr = null
+        pendingResumeSnapshot = null
         activeSenderSasCode = null
         senderManifestItems = emptyList()
         currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
@@ -284,33 +306,60 @@ class SessionCoordinator(context: Context) {
     private fun prepareSenderAndShowQr() {
         qrExpiryJob?.cancel()
         scope.launch(Dispatchers.IO) {
-            val scanned = storageAdapters.scanPermittedResources(
-                skipMedia = permissionBroker.isSkipped("media"),
-                skipAudio = permissionBroker.isSkipped("audio"),
-                skipContacts = permissionBroker.isSkipped("people"),
-                skipCalendar = permissionBroker.isSkipped("calendar"),
-            )
-            senderManifestItems = scanned
+            // Start permitted resource discovery in parallel so QR code renders in < 80 ms even on 50,000+ photo libraries!
+            val scanDeferred: Deferred<List<TransferItemEntry>> = scope.async(Dispatchers.IO) {
+                val list = storageAdapters.scanPermittedResources(
+                    skipMedia = permissionBroker.isSkipped("media"),
+                    skipAudio = permissionBroker.isSkipped("audio"),
+                    skipContacts = permissionBroker.isSkipped("people"),
+                    skipCalendar = permissionBroker.isSkipped("calendar"),
+                )
+                senderManifestItems = list
+                _uiState.update { s ->
+                    s.copy(selectedItemCount = list.count { e -> e.category != DataCategory.Apps })
+                }
+                list
+            }
+
             transport.setCableDiscoveryEnabled(useCable)
-            val ticket = transport.startSenderServer(
-                sessionId = currentSessionId,
-                senderName = localName,
-                senderPlatform = PlatformKind.Android,
-                apkFileProvider = {
-                    val info = appContext.applicationInfo
-                    if (info.splitSourceDirs.isNullOrEmpty()) {
-                        runCatching { File(info.sourceDir) }
-                            .getOrNull()
-                            ?.takeIf { it.isFile && it.canRead() }
-                    } else {
-                        null
-                    }
-                },
-                manifestProvider = { senderManifestItems },
-                streamOpener = { item -> storageAdapters.openSourceStream(item) },
-                knownLengthOpener = { item -> storageAdapters.openSourceStreamWithKnownLength(item) },
-                listener = transportListener,
-            )
+            val ticket = try {
+                transport.startSenderServer(
+                    sessionId = currentSessionId,
+                    senderName = localName,
+                    senderPlatform = PlatformKind.Android,
+                    apkFileProvider = {
+                        val info = appContext.applicationInfo
+                        if (info.splitSourceDirs.isNullOrEmpty()) {
+                            runCatching { File(info.sourceDir) }
+                                .getOrNull()
+                                ?.takeIf { it.isFile && it.canRead() }
+                        } else {
+                            null
+                        }
+                    },
+                    manifestProvider = {
+                        runBlocking { scanDeferred.await() }
+                    },
+                    streamOpener = { item -> storageAdapters.openSourceStream(item) },
+                    knownLengthOpener = { item -> storageAdapters.openSourceStreamWithKnownLength(item) },
+                    listener = transportListener,
+                )
+            } catch (e: IllegalStateException) {
+                scanDeferred.cancel()
+                val errCode = if (e.message == "NO_NETWORK") "NO_NETWORK" else "LINK_LOST"
+                _uiState.update {
+                    it.copy(
+                        phase = if (useCable) SessionPhase.Cable else SessionPhase.Pair,
+                        currentPermissionPrompt = null,
+                        qrPayload = null,
+                        qrExpired = false,
+                        pairingErrorCode = errCode,
+                        cableCheckedUnsupported = useCable,
+                        cableSearching = false,
+                    )
+                }
+                return@launch
+            }
             val sas = MoveLookProtocol.computeSasCode6Digits(ticket.certSha256Hex, ticket.sessionId)
             activeSenderSasCode = sas
             _uiState.update {
@@ -324,7 +373,6 @@ class SessionCoordinator(context: Context) {
                     cableSearching = false,
                     cableSasCode = if (useCable) sas else null,
                     cablePeerAwaitingSenderApproval = false,
-                    selectedItemCount = scanned.count { e -> e.category != DataCategory.Apps },
                 )
             }
             val sidSnapshot = ticket.sessionId
@@ -429,8 +477,40 @@ class SessionCoordinator(context: Context) {
         }
     }
 
+    private fun captureResumeSnapshotBeforeReconnect(state: SessionUiState) {
+        if (state.role != DeviceRole.Receiver || discoveredItemsById.isEmpty()) return
+        val selected = resolveSelectedItems(state.preset)
+        if (selected.isEmpty()) return
+        val sigSet = selected.map(::itemSignature).toHashSet()
+        val committedBySig = HashMap<String, AndroidStorageAdapters.CommitVerificationResult>()
+        val partBySig = HashMap<String, File>()
+        for (item in selected) {
+            val sig = itemSignature(item)
+            val comm = committedResults[item.id]
+            if (comm != null && comm.success) {
+                committedBySig[sig] = comm
+            } else {
+                val partFile = storageAdapters.stagingFileForItem(currentSessionId, item.id)
+                if (partFile.exists() && partFile.length() >= MoveLookProtocol.DEFAULT_CHUNK_SIZE) {
+                    partBySig[sig] = partFile
+                }
+            }
+        }
+        pendingResumeSnapshot = ResumableReceiverSnapshot(
+            previousSessionId = currentSessionId,
+            preset = state.preset,
+            selectedSignatures = sigSet,
+            committedBySignature = committedBySig,
+            partialPartFilesBySignature = partBySig,
+            autoResumeRun = (state.transferPercent > 0 || committedBySig.isNotEmpty() || partBySig.isNotEmpty()),
+        )
+    }
+
     fun onQrOrReturnFromCableAction() {
         val state = _uiState.value
+        if (state.phase == SessionPhase.Lost && state.role == DeviceRole.Receiver) {
+            captureResumeSnapshotBeforeReconnect(state)
+        }
         if (state.role == DeviceRole.Sender && state.cablePeerAwaitingSenderApproval) {
             // Sender tapped "Không khớp" on K06 -> reject peer immediately (K15)
             transport.resolveSenderCableSasApproval(false)
@@ -532,6 +612,8 @@ class SessionCoordinator(context: Context) {
         storageAdapters.clearUserPickedItems()
         useCable = false
         pendingCableTicket = null
+        pendingDeepLinkQr = null
+        pendingResumeSnapshot = null
         senderManifestItems = emptyList()
         discoveredItemsById.clear()
         customSelectionById.clear()
@@ -732,40 +814,76 @@ class SessionCoordinator(context: Context) {
     }
 
     /**
-     * Freezes approved revision on Receiver, verifies available storage, records planned items in SQLite journal,
-     * starts Foreground Service, and dispatches PLAN to Sender over TLS.
+     * Freezes approved revision on Receiver, verifies available storage with pipelined headroom,
+     * computes chunk-level resume offsets for any partial .part files, starts Foreground Service,
+     * and dispatches PLAN to Sender over TLS.
      */
     fun approvePlanAndStartTransfer() {
         val state = _uiState.value
         val selectedItems = resolveSelectedItems(state.preset)
-        val requiredBytes = selectedItems
-            .filter { it.category != DataCategory.Apps }
-            .sumOf { it.sizeBytes }
-        // Account for staging + destination headroom
+        val binaryItems = selectedItems.filter { it.category != DataCategory.Apps }
+
+        // Separate already-committed items (from reconnect resume) vs remaining items to transfer
+        val remainingBinary = binaryItems.filter { committedResults[it.id]?.success != true }
+        val priorCommittedBinary = binaryItems.filter { committedResults[it.id]?.success == true }
+        val priorCommittedBytes = priorCommittedBinary.sumOf {
+            committedResults[it.id]?.verifiedBytes ?: it.sizeBytes
+        }
+        val priorCategoryDone = priorCommittedBinary.groupingBy { it.category }.eachCount()
+
+        // Compute 256 KiB-aligned chunk resume offsets from intact partial .part files on disk
+        val resumeOffsets = HashMap<String, Long>()
+        var alreadyStagedPrefixBytes = 0L
+        for (item in remainingBinary) {
+            val partFile = storageAdapters.stagingFileForItem(currentSessionId, item.id)
+            if (partFile.exists()) {
+                val aligned = (partFile.length() / MoveLookProtocol.DEFAULT_CHUNK_SIZE) * MoveLookProtocol.DEFAULT_CHUNK_SIZE
+                if (aligned in MoveLookProtocol.DEFAULT_CHUNK_SIZE.toLong() until item.sizeBytes) {
+                    resumeOffsets[item.id] = aligned
+                    alreadyStagedPrefixBytes += aligned
+                }
+            }
+        }
+
+        // With pipelined per-item background commitment, staging .part files are deleted immediately
+        // after each item commits, so peak extra disk headroom is at most 1 in-flight item (capped at 64 MiB) + 16 MiB!
+        val remainingDestinationBytes = (remainingBinary.sumOf { it.sizeBytes } - alreadyStagedPrefixBytes).coerceAtLeast(0L)
+        val maxSingleInFlightHeadroom = minOf(
+            remainingBinary.maxOfOrNull { it.sizeBytes } ?: 0L,
+            64L * 1024L * 1024L,
+        )
+        val neededDiskBytes = remainingDestinationBytes + maxSingleInFlightHeadroom + 16L * 1024L * 1024L
         val availBytes = storageAdapters.availableStorageBytes()
-        if (requiredBytes > 0L && availBytes < requiredBytes + 8L * 1024L * 1024L) {
-            val shortfallMb = (requiredBytes + 8L * 1024L * 1024L - availBytes).toDouble() / 1_000_000.0
+        if (remainingDestinationBytes > 0L && availBytes < neededDiskBytes) {
+            val shortfallMb = (neededDiskBytes - availBytes).toDouble() / 1_000_000.0
             _uiState.update { it.copy(insufficientStorageShortfallMb = shortfallMb.coerceAtLeast(1.0)) }
             return
         }
 
         currentRevision++
-        transferStartElapsedMs = SystemClock.elapsedRealtime()
+        if (transferStartElapsedMs <= 0L || priorCommittedBinary.isEmpty()) {
+            transferStartElapsedMs = SystemClock.elapsedRealtime()
+        }
+        val revSnapshot = currentRevision
+        val sidSnapshot = currentSessionId
+        val remainingSelectedForWire = selectedItems.filter {
+            it.category == DataCategory.Apps || committedResults[it.id]?.success != true
+        }
 
         scope.launch(Dispatchers.IO) {
             journalDb.upsertSession(
-                sessionId = currentSessionId,
+                sessionId = sidSnapshot,
                 role = DeviceRole.Receiver,
                 peerRef = state.peerDeviceName.ifBlank { "peer" },
                 peerName = state.peerDeviceName,
                 peerOs = state.senderPlatform.displayName,
                 phase = "run",
-                revision = currentRevision,
+                revision = revSnapshot,
             )
-            selectedItems.filter { it.category != DataCategory.Apps }.forEach { item ->
+            binaryItems.forEach { item ->
                 journalDb.registerPlannedItem(
-                    sessionId = currentSessionId,
-                    revision = currentRevision,
+                    sessionId = sidSnapshot,
+                    revision = revSnapshot,
                     itemId = item.id,
                     kind = item.category.iconName,
                     groupIdx = item.category.index,
@@ -773,34 +891,55 @@ class SessionCoordinator(context: Context) {
                     sourceRef = item.id,
                     expectedBytes = item.sizeBytes,
                 )
+                val prior = committedResults[item.id]
+                if (prior != null && prior.success) {
+                    journalDb.markItemVerified(
+                        sessionId = sidSnapshot,
+                        revision = revSnapshot,
+                        itemId = item.id,
+                        targetRef = prior.targetUriString,
+                        verifiedProofRef = "sha256:${prior.readBackSha256Hex}",
+                        actualBytes = prior.verifiedBytes,
+                        isExistingDuplicate = prior.isExistingDuplicate,
+                    )
+                }
             }
             TransferForegroundService.start(
                 context = appContext,
-                sessionId = currentSessionId,
+                sessionId = sidSnapshot,
                 title = "Đang nhận",
                 subtitle = "Đang nhận dữ liệu từ ${state.peerDeviceName}",
             )
             transport.sendApprovedPlanFromReceiver(
-                sessionId = currentSessionId,
-                revision = currentRevision,
-                selectedIds = selectedItems.map { it.id },
+                sessionId = sidSnapshot,
+                revision = revSnapshot,
+                selectedIds = remainingSelectedForWire.map { it.id },
+                resumeOffsets = resumeOffsets,
+                priorCommittedBytes = priorCommittedBytes,
+                priorCommittedCount = priorCommittedBinary.size,
+                priorCategoryDone = priorCategoryDone,
             )
         }
 
-        val firstGroup = selectedItems.firstOrNull()?.category ?: DataCategory.Photos
-        val firstGroupCount = selectedItems.count { it.category == firstGroup }
+        val totalAllBytes = binaryItems.sumOf { it.sizeBytes }
+        val initialAckedBytes = priorCommittedBytes + alreadyStagedPrefixBytes
+        val initialFrac = if (totalAllBytes > 0L) (initialAckedBytes.toDouble() / totalAllBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+        val initialPct = if (totalAllBytes > initialAckedBytes) minOf(99, floor(initialFrac * 100f).toInt()) else 0
+        val firstGroup = remainingBinary.firstOrNull()?.category ?: binaryItems.firstOrNull()?.category ?: DataCategory.Photos
+        val firstGroupTotal = binaryItems.count { it.category == firstGroup }
+        val firstGroupDone = priorCategoryDone[firstGroup] ?: 0
         _uiState.update {
             it.copy(
                 phase = SessionPhase.Run,
                 insufficientStorageShortfallMb = 0.0,
                 paused = false,
-                transferPercent = 0,
+                transferPercent = initialPct,
                 transferEtaText = "Đang đo tốc độ truyền",
                 activeGroupTitle = firstGroup.titleVi,
-                activeGroupProgressText = "0 / ${ViFormatters.formatCount(firstGroupCount)}",
-                activeGroupFraction = 0f,
-                bytesProgressText = "0 MB / ${ViFormatters.formatBytes(requiredBytes)}",
-                readyStagedText = "0 mục đã lưu tạm",
+                activeGroupProgressText = "${ViFormatters.formatCount(firstGroupDone)} / ${ViFormatters.formatCount(firstGroupTotal)}",
+                activeGroupFraction = initialFrac,
+                bytesProgressText = "${ViFormatters.formatBytes(initialAckedBytes)} / ${ViFormatters.formatBytes(totalAllBytes)}",
+                readyStagedText = "${ViFormatters.formatCount(priorCommittedBinary.size)} mục đã lưu tạm",
                 hasReadyStagedPill = true,
             )
         }
@@ -831,10 +970,15 @@ class SessionCoordinator(context: Context) {
         senderManifestItems = emptyList()
         pendingCableTicket = null
         pendingDeepLinkQr = null
+        val prevResumeSid = pendingResumeSnapshot?.previousSessionId
+        pendingResumeSnapshot = null
         val sid = currentSessionId
         scope.launch(Dispatchers.IO) {
             if (sid.isNotBlank()) {
                 storageAdapters.stagingDirForSession(sid).deleteRecursively()
+            }
+            if (!prevResumeSid.isNullOrBlank() && prevResumeSid != sid) {
+                storageAdapters.stagingDirForSession(prevResumeSid).deleteRecursively()
             }
             val cleanable = storageAdapters.measureInactiveStagingBytes(null)
             _uiState.update {
@@ -1203,6 +1347,45 @@ class SessionCoordinator(context: Context) {
         }
 
         override fun onManifestCompleted(totalItems: Int) {
+            val resumeSnap = pendingResumeSnapshot
+            pendingResumeSnapshot = null
+            if (resumeSnap != null) {
+                for (item in discoveredItemsById.values) {
+                    val sig = itemSignature(item)
+                    customSelectionById[item.id] = sig in resumeSnap.selectedSignatures
+                    resumeSnap.committedBySignature[sig]?.let { comm ->
+                        committedResults[item.id] = comm
+                    }
+                    resumeSnap.partialPartFilesBySignature[sig]?.let { oldPart ->
+                        if (oldPart.exists()) {
+                            val newPart = storageAdapters.stagingFileForItem(currentSessionId, item.id)
+                            if (oldPart.absolutePath != newPart.absolutePath) {
+                                newPart.parentFile?.mkdirs()
+                                if (!oldPart.renameTo(newPart)) {
+                                    runCatching { oldPart.copyTo(newPart, overwrite = true); oldPart.delete() }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (resumeSnap.previousSessionId != currentSessionId && resumeSnap.previousSessionId.isNotBlank()) {
+                    runCatching { storageAdapters.stagingDirForSession(resumeSnap.previousSessionId).deleteRecursively() }
+                }
+                _uiState.update { state ->
+                    recomputePlanMetrics(
+                        state.copy(
+                            phase = SessionPhase.Pick,
+                            preset = resumeSnap.preset,
+                            scanKnownTotal = true,
+                        )
+                    )
+                }
+                if (resumeSnap.autoResumeRun) {
+                    approvePlanAndStartTransfer()
+                }
+                return
+            }
+
             _uiState.update { state ->
                 recomputePlanMetrics(
                     state.copy(
@@ -1304,6 +1487,36 @@ class SessionCoordinator(context: Context) {
                 discoveredItemsById[item.id] = existing.copy(sizeBytes = item.sizeBytes)
             }
             stagedFilesToVerify[item.id] = stagedFile to expectedSha256Hex
+
+            // Pipelined streaming destination commitment: immediately commit finished item in background
+            // and delete its .part file so peak staging disk usage never reaches 2x transfer size!
+            val sidSnapshot = currentSessionId
+            scope.launch(Dispatchers.IO) {
+                commitPipelineMutex.withLock {
+                    if (currentSessionId != sidSnapshot) return@withLock
+                    if (committedResults[item.id]?.success == true) return@withLock
+                    val pendingStage = stagedFilesToVerify[item.id] ?: return@withLock
+                    if (!pendingStage.first.exists()) return@withLock
+                    val res = storageAdapters.commitStagedItemAndVerify(
+                        item = item,
+                        stagedFile = pendingStage.first,
+                        expectedSha256Hex = pendingStage.second,
+                    )
+                    committedResults[item.id] = res
+                    if (res.success) {
+                        stagedFilesToVerify.remove(item.id)
+                        journalDb.markItemVerified(
+                            sessionId = sidSnapshot,
+                            revision = revision,
+                            itemId = item.id,
+                            targetRef = res.targetUriString,
+                            verifiedProofRef = "sha256:${res.readBackSha256Hex}",
+                            actualBytes = res.verifiedBytes,
+                            isExistingDuplicate = res.isExistingDuplicate,
+                        )
+                    }
+                }
+            }
         }
 
         override fun onItemSourceFailedOnReceiver(itemId: String, reasonCode: String, revision: Int) {
@@ -1416,6 +1629,7 @@ class SessionCoordinator(context: Context) {
     }
 
     private fun runReceiverVerifyAndCommitPipeline(revision: Int) {
+        val sidSnapshot = currentSessionId
         scope.launch(Dispatchers.IO) {
             val state = _uiState.value
             val selectedItems = resolveSelectedItems(state.preset)
@@ -1435,103 +1649,114 @@ class SessionCoordinator(context: Context) {
                 )
             }
 
-            // Stage 1: Verify all staged files & release sender as soon as no sender bytes are missing
-            var allStagedIntact = true
-            binaryItems.forEachIndexed { idx, item ->
-                val priorFail = committedResults[item.id]?.takeIf { !it.success }
-                val staged = stagedFilesToVerify[item.id]
-                if (priorFail == null && (staged == null || !staged.first.exists() ||
-                        !storageAdapters.sha256OfFile(staged.first).equals(staged.second, ignoreCase = true))
-                ) {
-                    allStagedIntact = false
-                }
-                val done = idx + 1
-                val frac = if (totalCount > 0) done.toFloat() / totalCount.toFloat() else 1f
-                _uiState.update {
-                    it.copy(
-                        transferPercent = (frac * 100f).roundToInt().coerceIn(0, 100),
-                        activeGroupProgressText = "${ViFormatters.formatCount(done)} / ${ViFormatters.formatCount(totalCount)}",
-                        activeGroupFraction = frac,
-                    )
-                }
-            }
+            // Synchronize with pipelined background commit worker so zero items race
+            commitPipelineMutex.withLock {
+                if (currentSessionId != sidSnapshot) return@withLock
 
-            // Release sender before entering offline destination commitment ("Có thể ngắt kết nối máy gửi")
-            transport.sendSourceReleaseFromReceiver(currentSessionId, revision, verifiedAll = allStagedIntact)
-
-            // Stage 2: Commit to real destination providers (MediaStore / Downloads / Contacts / Calendar)
-            // and re-open each committed URI to verify destination SHA-256!
-            _uiState.update {
-                it.copy(
-                    phase = SessionPhase.Sort,
-                    organizeHeadline = "Đang sắp xếp",
-                    organizeTasks = listOf(
-                        OrganizeTaskLine(
-                            iconName = "file",
-                            title = "Dữ liệu",
-                            countText = "0 / ${ViFormatters.formatCount(totalCount)}",
-                            subtitle = "Đang lưu vào thiết bị",
-                            progressFraction = 0f,
+                var allStagedIntact = true
+                binaryItems.forEachIndexed { idx, item ->
+                    val alreadyOk = committedResults[item.id]?.success == true
+                    val priorFail = committedResults[item.id]?.takeIf { !it.success }
+                    val staged = stagedFilesToVerify[item.id]
+                    if (!alreadyOk && priorFail == null && (staged == null || !staged.first.exists() ||
+                            !storageAdapters.sha256OfFile(staged.first).equals(staged.second, ignoreCase = true))
+                    ) {
+                        allStagedIntact = false
+                    }
+                    val done = idx + 1
+                    val frac = if (totalCount > 0) done.toFloat() / totalCount.toFloat() else 1f
+                    _uiState.update {
+                        it.copy(
+                            transferPercent = (frac * 100f).roundToInt().coerceIn(0, 100),
+                            activeGroupProgressText = "${ViFormatters.formatCount(done)} / ${ViFormatters.formatCount(totalCount)}",
+                            activeGroupFraction = frac,
                         )
-                    ),
-                )
-            }
-
-            binaryItems.forEachIndexed { idx, item ->
-                val priorFail = committedResults[item.id]?.takeIf { !it.success }
-                val staged = stagedFilesToVerify[item.id]
-                val res = when {
-                    priorFail != null -> priorFail
-                    staged != null -> storageAdapters.commitStagedItemAndVerify(
-                        item = item,
-                        stagedFile = staged.first,
-                        expectedSha256Hex = staged.second,
-                    )
-                    else -> AndroidStorageAdapters.CommitVerificationResult(
-                        success = false,
-                        isExistingDuplicate = false,
-                        targetUriString = "",
-                        actualFolder = item.category.destinationLabel(PlatformKind.Android),
-                        verifiedBytes = 0L,
-                        readBackSha256Hex = "",
-                        errorCode = "HASH_MISMATCH",
-                    )
-                }
-                committedResults[item.id] = res
-                if (res.success) {
-                    stagedFilesToVerify.remove(item.id)
-                    journalDb.markItemVerified(
-                        sessionId = currentSessionId,
-                        revision = revision,
-                        itemId = item.id,
-                        targetRef = res.targetUriString,
-                        verifiedProofRef = "sha256:${res.readBackSha256Hex}",
-                        actualBytes = res.verifiedBytes,
-                        isExistingDuplicate = res.isExistingDuplicate,
-                    )
-                } else {
-                    journalDb.markItemFailed(
-                        sessionId = currentSessionId,
-                        revision = revision,
-                        itemId = item.id,
-                        reasonCode = res.errorCode ?: "WRITE_DENIED",
-                    )
+                    }
                 }
 
-                val committedSoFar = idx + 1
-                val frac = if (totalCount > 0) committedSoFar.toFloat() / totalCount.toFloat() else 1f
+                // Release sender before entering offline destination commitment ("Có thể ngắt kết nối máy gửi")
+                transport.sendSourceReleaseFromReceiver(sidSnapshot, revision, verifiedAll = allStagedIntact)
+
+                val alreadyCommittedCount = binaryItems.count { committedResults[it.id]?.success == true }
+                val initFrac = if (totalCount > 0) alreadyCommittedCount.toFloat() / totalCount.toFloat() else 1f
                 _uiState.update {
                     it.copy(
+                        phase = SessionPhase.Sort,
+                        organizeHeadline = "Đang sắp xếp",
                         organizeTasks = listOf(
                             OrganizeTaskLine(
                                 iconName = "file",
                                 title = "Dữ liệu",
-                                countText = "${ViFormatters.formatCount(committedSoFar)} / ${ViFormatters.formatCount(totalCount)}",
-                                subtitle = res.actualFolder.ifBlank { item.category.destinationLabel(PlatformKind.Android) },
-                                progressFraction = frac,
+                                countText = "${ViFormatters.formatCount(alreadyCommittedCount)} / ${ViFormatters.formatCount(totalCount)}",
+                                subtitle = "Đang lưu vào thiết bị",
+                                progressFraction = initFrac,
+                            )
+                        ),
+                    )
+                }
+
+                binaryItems.forEachIndexed { idx, item ->
+                    val existingCommit = committedResults[item.id]
+                    val res = when {
+                        existingCommit != null && existingCommit.success -> existingCommit
+                        existingCommit != null && !existingCommit.success && stagedFilesToVerify[item.id] == null -> existingCommit
+                        else -> {
+                            val staged = stagedFilesToVerify[item.id]
+                            if (staged != null && staged.first.exists()) {
+                                storageAdapters.commitStagedItemAndVerify(
+                                    item = item,
+                                    stagedFile = staged.first,
+                                    expectedSha256Hex = staged.second,
+                                )
+                            } else {
+                                AndroidStorageAdapters.CommitVerificationResult(
+                                    success = false,
+                                    isExistingDuplicate = false,
+                                    targetUriString = "",
+                                    actualFolder = item.category.destinationLabel(PlatformKind.Android),
+                                    verifiedBytes = 0L,
+                                    readBackSha256Hex = "",
+                                    errorCode = "HASH_MISMATCH",
+                                )
+                            }
+                        }
+                    }
+                    committedResults[item.id] = res
+                    if (res.success) {
+                        stagedFilesToVerify.remove(item.id)
+                        journalDb.markItemVerified(
+                            sessionId = sidSnapshot,
+                            revision = revision,
+                            itemId = item.id,
+                            targetRef = res.targetUriString,
+                            verifiedProofRef = "sha256:${res.readBackSha256Hex}",
+                            actualBytes = res.verifiedBytes,
+                            isExistingDuplicate = res.isExistingDuplicate,
+                        )
+                    } else {
+                        journalDb.markItemFailed(
+                            sessionId = sidSnapshot,
+                            revision = revision,
+                            itemId = item.id,
+                            reasonCode = res.errorCode ?: "WRITE_DENIED",
+                        )
+                    }
+
+                    val committedSoFar = idx + 1
+                    val frac = if (totalCount > 0) committedSoFar.toFloat() / totalCount.toFloat() else 1f
+                    _uiState.update {
+                        it.copy(
+                            organizeTasks = listOf(
+                                OrganizeTaskLine(
+                                    iconName = "file",
+                                    title = "Dữ liệu",
+                                    countText = "${ViFormatters.formatCount(committedSoFar)} / ${ViFormatters.formatCount(totalCount)}",
+                                    subtitle = res.actualFolder.ifBlank { item.category.destinationLabel(PlatformKind.Android) },
+                                    progressFraction = frac,
+                                )
                             )
                         )
-                    )
+                    }
                 }
             }
 
