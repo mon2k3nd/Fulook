@@ -269,15 +269,30 @@ public final class IOSStorageAdapters: @unchecked Sendable {
             }
         }
 
-        // 3. Contacts (CNContactStore -> RFC 6350 vCard)
+        // 3. Contacts (CNContactStore -> Safe explicit keys excluding CNContactNoteKey to avoid iOS 13+ Code=102 unauthorized key failure on ad-hoc/sideloaded IPAs!)
         if !skipContacts && Self.isContactsReadAuthorized() {
             let store = CNContactStore()
-            let keys: [CNKeyDescriptor] = [CNContactVCardSerialization.descriptorForRequiredKeys()]
-            let req = CNContactFetchRequest(keysToFetch: keys)
+            let safeKeys: [CNKeyDescriptor] = [
+                CNContactIdentifierKey as CNKeyDescriptor,
+                CNContactGivenNameKey as CNKeyDescriptor,
+                CNContactMiddleNameKey as CNKeyDescriptor,
+                CNContactFamilyNameKey as CNKeyDescriptor,
+                CNContactNamePrefixKey as CNKeyDescriptor,
+                CNContactNameSuffixKey as CNKeyDescriptor,
+                CNContactNicknameKey as CNKeyDescriptor,
+                CNContactOrganizationNameKey as CNKeyDescriptor,
+                CNContactDepartmentNameKey as CNKeyDescriptor,
+                CNContactJobTitleKey as CNKeyDescriptor,
+                CNContactPhoneNumbersKey as CNKeyDescriptor,
+                CNContactEmailAddressesKey as CNKeyDescriptor,
+                CNContactPostalAddressesKey as CNKeyDescriptor,
+                CNContactUrlAddressesKey as CNKeyDescriptor,
+                CNContactBirthdayKey as CNKeyDescriptor
+            ]
+            let req = CNContactFetchRequest(keysToFetch: safeKeys)
             try? store.enumerateContacts(with: req) { contact, _ in
-                guard let vcfData = try? CNContactVCardSerialization.data(with: [contact]), !vcfData.isEmpty else {
-                    return
-                }
+                let vcfData = Self.serializeSafeVCard3(contact)
+                guard !vcfData.isEmpty else { return }
                 let fullName = "\(contact.familyName) \(contact.givenName)".trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = fullName.isEmpty ? (contact.organizationName.isEmpty ? "Liên hệ" : contact.organizationName) : fullName
                 let itemId = "cnt_\(contact.identifier.replacingOccurrences(of: ":", with: "_"))"
@@ -473,13 +488,13 @@ public final class IOSStorageAdapters: @unchecked Sendable {
                 isVideo: true
             )
         case .contacts:
-            return commitContactAndVerify(
+            return await commitContactAndVerify(
                 stagedURL: stagedURL,
                 stagedBytes: stagedBytes,
                 expectedSha256Hex: expectedSha256Hex
             )
         case .calendar:
-            return commitCalendarEventAndVerify(
+            return await commitCalendarEventAndVerify(
                 stagedURL: stagedURL,
                 stagedBytes: stagedBytes,
                 expectedSha256Hex: expectedSha256Hex
@@ -531,8 +546,12 @@ public final class IOSStorageAdapters: @unchecked Sendable {
         isVideo: Bool
     ) async -> IOSDestinationVerifier.CommitResult {
         let folderLabel = item.category.destinationLabel(receiver: .ios)
-        let rwStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        let addStatus = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        var rwStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        var addStatus = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if rwStatus == .notDetermined && addStatus == .notDetermined {
+            addStatus = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            rwStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        }
         guard rwStatus == .authorized || rwStatus == .limited || addStatus == .authorized || addStatus == .limited else {
             return IOSDestinationVerifier.CommitResult(
                 success: false,
@@ -626,7 +645,10 @@ public final class IOSStorageAdapters: @unchecked Sendable {
         stagedURL: URL,
         stagedBytes: Int64,
         expectedSha256Hex: String
-    ) -> IOSDestinationVerifier.CommitResult {
+    ) async -> IOSDestinationVerifier.CommitResult {
+        if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined {
+            _ = try? await CNContactStore().requestAccess(for: .contacts)
+        }
         guard Self.isContactsWriteAuthorized() else {
             return IOSDestinationVerifier.CommitResult(
                 success: false,
@@ -724,7 +746,17 @@ public final class IOSStorageAdapters: @unchecked Sendable {
         stagedURL: URL,
         stagedBytes: Int64,
         expectedSha256Hex: String
-    ) -> IOSDestinationVerifier.CommitResult {
+    ) async -> IOSDestinationVerifier.CommitResult {
+        if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
+            let promptStore = EKEventStore()
+            if #available(iOS 17.0, *) {
+                _ = try? await promptStore.requestFullAccessToEvents()
+            } else {
+                _ = await withCheckedContinuation { cont in
+                    promptStore.requestAccess(to: .event) { ok, _ in cont.resume(returning: ok) }
+                }
+            }
+        }
         guard Self.isCalendarWriteAuthorized() else {
             return IOSDestinationVerifier.CommitResult(
                 success: false,
@@ -945,12 +977,102 @@ public final class IOSStorageAdapters: @unchecked Sendable {
         return nil
     }
 
+    private static func serializeSafeVCard3(_ c: CNContact) -> Data {
+        func esc(_ s: String) -> String {
+            s.replacingOccurrences(of: "\\", with: "\\\\")
+             .replacingOccurrences(of: ";", with: "\\;")
+             .replacingOccurrences(of: ",", with: "\\,")
+             .replacingOccurrences(of: "\r\n", with: "\\n")
+             .replacingOccurrences(of: "\n", with: "\\n")
+        }
+        let full = [c.namePrefix, c.familyName, c.middleName, c.givenName, c.nameSuffix]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let displayFn = full.isEmpty ? (c.organizationName.isEmpty ? "Liên hệ" : c.organizationName) : full
+
+        var lines = [
+            "BEGIN:VCARD",
+            "VERSION:3.0",
+            "N:\(esc(c.familyName));\(esc(c.givenName));\(esc(c.middleName));\(esc(c.namePrefix));\(esc(c.nameSuffix))",
+            "FN:\(esc(displayFn))"
+        ]
+        if !c.nickname.isEmpty {
+            lines.append("NICKNAME:\(esc(c.nickname))")
+        }
+        if !c.organizationName.isEmpty || !c.departmentName.isEmpty {
+            lines.append("ORG:\(esc(c.organizationName));\(esc(c.departmentName))")
+        }
+        if !c.jobTitle.isEmpty {
+            lines.append("TITLE:\(esc(c.jobTitle))")
+        }
+        for ph in c.phoneNumbers {
+            let num = ph.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !num.isEmpty {
+                lines.append("TEL;TYPE=CELL:\(esc(num))")
+            }
+        }
+        for em in c.emailAddresses {
+            let addr = (em.value as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !addr.isEmpty {
+                lines.append("EMAIL;TYPE=INTERNET:\(esc(addr))")
+            }
+        }
+        for postal in c.postalAddresses {
+            let p = postal.value
+            lines.append("ADR;TYPE=HOME:;;\(esc(p.street));\(esc(p.city));\(esc(p.state));\(esc(p.postalCode));\(esc(p.country))")
+        }
+        for u in c.urlAddresses {
+            let urlStr = (u.value as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !urlStr.isEmpty {
+                lines.append("URL:\(esc(urlStr))")
+            }
+        }
+        if let bday = c.birthday, let m = bday.month, let d = bday.day {
+            let y = bday.year ?? 1900
+            lines.append(String(format: "BDAY:%04d-%02d-%02d", y, m, d))
+        }
+        lines.append("END:VCARD")
+        return Data((lines.joined(separator: "\r\n") + "\r\n").utf8)
+    }
+
+    private static func decodeQuotedPrintableUtf8(_ s: String) -> String {
+        var bytes = [UInt8]()
+        let chars = Array(s.utf8)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == 0x3D && i + 2 < chars.count,
+               let hi = hexVal(chars[i + 1]),
+               let lo = hexVal(chars[i + 2]) {
+                bytes.append((hi << 4) | lo)
+                i += 3
+                continue
+            }
+            bytes.append(chars[i])
+            i += 1
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func hexVal(_ b: UInt8) -> UInt8? {
+        switch b {
+        case 0x30...0x39: return b - 0x30
+        case 0x41...0x46: return b - 0x41 + 10
+        case 0x61...0x66: return b - 0x61 + 10
+        default: return nil
+        }
+    }
+
     private static func parseFallbackVCard(_ data: Data) -> CNMutableContact? {
         guard let str = String(data: data, encoding: .utf8) else { return nil }
         var unfolded = [String]()
         for rawLine in str.components(separatedBy: .newlines) {
             if (rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t")), !unfolded.isEmpty {
                 unfolded[unfolded.count - 1] += String(rawLine.dropFirst())
+            } else if !unfolded.isEmpty,
+                      unfolded[unfolded.count - 1].uppercased().contains("QUOTED-PRINTABLE"),
+                      unfolded[unfolded.count - 1].hasSuffix("=") {
+                unfolded[unfolded.count - 1] = String(unfolded[unfolded.count - 1].dropLast()) + rawLine
             } else if !rawLine.isEmpty {
                 unfolded.append(rawLine)
             }
@@ -960,7 +1082,10 @@ public final class IOSStorageAdapters: @unchecked Sendable {
         for line in unfolded {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let prop = line[..<colon].split(separator: ".").last.map(String.init)?.uppercased() ?? ""
-            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawVal = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let val = prop.contains("QUOTED-PRINTABLE")
+                ? decodeQuotedPrintableUtf8(rawVal)
+                : rawVal.replacingOccurrences(of: "\\;", with: ";").replacingOccurrences(of: "\\,", with: ",")
             guard !val.isEmpty else { continue }
             if prop == "FN" || prop.hasPrefix("FN;") {
                 contact.givenName = val

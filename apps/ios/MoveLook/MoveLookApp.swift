@@ -25,21 +25,70 @@ struct MoveLookApp: App {
 
 public struct MoveLookRootView: View {
     @ObservedObject public var coordinator: IOSSessionCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var enterProgress: CGFloat = 1.0
 
     public init(coordinator: IOSSessionCoordinator) {
         self.coordinator = coordinator
     }
 
+    private var rootBackgroundGradient: LinearGradient {
+        let isHome = (coordinator.phase == .home)
+        let isReceiverReport = (coordinator.phase == .report && coordinator.role == .receiver)
+        let isWork = (coordinator.phase == .scanManifest && coordinator.role == .receiver) ||
+            coordinator.phase == .run ||
+            coordinator.phase == .verify
+
+        if isHome {
+            return LinearGradient(
+                stops: [
+                    .init(color: .white, location: 0.12),
+                    .init(color: Color(hex: 0xEAF6FF), location: 0.54),
+                    .init(color: Color(hex: 0xFAFDFF), location: 0.85)
+                ],
+                startPoint: UnitPoint(x: 0.37, y: 0.0),
+                endPoint: UnitPoint(x: 0.63, y: 1.0)
+            )
+        } else if isWork {
+            return LinearGradient(
+                stops: [
+                    .init(color: .white, location: 0.0),
+                    .init(color: Color(hex: 0xF7FBFF), location: 0.50),
+                    .init(color: Color(hex: 0xEDF7FF), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else if isReceiverReport {
+            return LinearGradient(
+                stops: [
+                    .init(color: Color(hex: 0xF5FAFF), location: 0.0),
+                    .init(color: .white, location: 0.29),
+                    .init(color: .white, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            return LinearGradient(
+                stops: [
+                    .init(color: Color(hex: 0xF4F9FF), location: 0.0),
+                    .init(color: .white, location: 0.44),
+                    .init(color: .white, location: 1.0)
+                ],
+                startPoint: UnitPoint(x: 0.43, y: 0.0),
+                endPoint: UnitPoint(x: 0.57, y: 1.0)
+            )
+        }
+    }
+
     public var body: some View {
         GeometryReader { geo in
             let metrics = MoveLookMetrics(width: geo.size.width, height: geo.size.height)
+            let isHome = (coordinator.phase == .home)
             ZStack {
-                LinearGradient(
-                    colors: [MoveLookColors.pageTop, MoveLookColors.pageBottom],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
+                rootBackgroundGradient
+                    .ignoresSafeArea()
 
                 Group {
                     switch coordinator.phase {
@@ -170,6 +219,18 @@ public struct MoveLookRootView: View {
                         } else {
                             HomeScreenView(coordinator: coordinator, metrics: metrics)
                         }
+                    }
+                }
+                .opacity(isHome ? 1.0 : (0.28 + 0.72 * enterProgress))
+                .offset(y: isHome ? 0.0 : (1.0 - enterProgress) * 10.0)
+            }
+            .onChange(of: coordinator.phase) { nextPhase in
+                if reduceMotion || nextPhase == .home {
+                    enterProgress = 1.0
+                } else {
+                    enterProgress = 0.0
+                    withAnimation(.timingCurve(0.20, 0.77, 0.22, 1.0, duration: 0.30)) {
+                        enterProgress = 1.0
                     }
                 }
             }
@@ -323,12 +384,12 @@ struct MoveLookSheetView: View {
                         Section("Phiên gần đây") {
                             ForEach(coordinator.historyRows) { row in
                                 Button {
-                                    coordinator.reopenPreviousReport()
+                                    coordinator.reopenHistoryEntry(row)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text("\(row.headline) · \(row.peerName)")
                                             .font(.headline)
-                                        Text(ViFormatters.formatBytes(row.savedBytes))
+                                        Text("\(row.dateLabel) · \(ViFormatters.formatBytes(row.savedBytes))")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }

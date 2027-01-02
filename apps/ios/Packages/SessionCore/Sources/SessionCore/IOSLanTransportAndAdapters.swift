@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CommonCrypto
 import CryptoKit
 import Network
 import Security
@@ -253,7 +254,11 @@ public final class IOSSessionJournal: @unchecked Sendable {
         public let role: DeviceRole
         public let peerName: String
         public let createdMs: Int64
+        public let dateLabel: String
         public let savedBytes: Int64
+        public let savedCount: Int
+        public let existingCount: Int
+        public let failedCount: Int
         public let headline: String
     }
 
@@ -294,10 +299,12 @@ public final class IOSSessionJournal: @unchecked Sendable {
     public func loadHistorySummaries() -> [HistoryRow] {
         lock.lock()
         defer { lock.unlock() }
-        let sql = "SELECT sid, role, peer_name, created_ms, saved_bytes, headline FROM report_history ORDER BY created_ms DESC LIMIT 20;"
+        let sql = "SELECT sid, role, peer_name, created_ms, saved_bytes, saved_count, existing_count, failed_count, headline FROM report_history ORDER BY created_ms DESC LIMIT 20;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm · dd/MM"
         var out = [HistoryRow]()
         while sqlite3_step(stmt) == SQLITE_ROW {
             let sid = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
@@ -305,13 +312,21 @@ public final class IOSSessionJournal: @unchecked Sendable {
             let peer = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
             let ts = sqlite3_column_int64(stmt, 3)
             let bytes = sqlite3_column_int64(stmt, 4)
-            let head = sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? ""
+            let savedCnt = Int(sqlite3_column_int(stmt, 5))
+            let existCnt = Int(sqlite3_column_int(stmt, 6))
+            let failCnt = Int(sqlite3_column_int(stmt, 7))
+            let head = sqlite3_column_text(stmt, 8).map { String(cString: $0) } ?? ""
+            let dateStr = ts > 0 ? fmt.string(from: Date(timeIntervalSince1970: Double(ts) / 1000.0)) : "Gần đây"
             out.append(HistoryRow(
                 sessionId: sid,
                 role: roleStr == "send" ? .sender : .receiver,
                 peerName: peer,
                 createdMs: ts,
+                dateLabel: dateStr,
                 savedBytes: bytes,
+                savedCount: savedCnt,
+                existingCount: existCnt,
+                failedCount: failCnt,
                 headline: head
             ))
         }
@@ -331,18 +346,21 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
     public let certificateSha256Hex: String
     fileprivate let keychainTag: String?
     fileprivate let tempKeychainURL: URL?
+    fileprivate let tempKeychainRef: AnyObject?
 
     public static func generate() throws -> IOSEphemeralTlsIdentity {
         let privateKey = P256.Signing.PrivateKey()
-        let certDer = try buildSelfSignedEcP256CertDer(privateKey: privateKey)
-        let pkcs8Der = buildPkcs8EcP256PrivateKeyDer(privateKey: privateKey)
+        let pubKeySha1 = Data(Insecure.SHA1.hash(data: privateKey.publicKey.x963Representation))
+        let certDer = try buildSelfSignedEcP256CertDer(privateKey: privateKey, pubKeySha1: pubKeySha1)
+        let pkcs8Der = privateKey.pkcs8Representation
         let certShaHex = SHA256.hash(data: certDer).map { String(format: "%02x", $0) }.joined()
 
-        // Strategy 1: Standard RFC 7292 PKCS#12 import via public SecPKCS12Import with canonical RFC 5208 PKCS#8 keyBag
+        // Strategy 1: Standard RFC 7292 PKCS#12 import via public SecPKCS12Import with pkcs8ShroudedKeyBag
         let passphrase = UUID().uuidString
-        let p12Data = buildPkcs12Der(
+        let p12Data = try buildPkcs12Der(
             pkcs8PrivateKeyDer: pkcs8Der,
             certDer: certDer,
+            localKeyId: pubKeySha1,
             passphrase: passphrase
         )
         let importOpts: [String: Any] = [kSecImportExportPassphrase as String: passphrase]
@@ -360,7 +378,8 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
                     certificateDer: certDer,
                     certificateSha256Hex: certShaHex,
                     keychainTag: nil,
-                    tempKeychainURL: nil
+                    tempKeychainURL: nil,
+                    tempKeychainRef: nil
                 )
             }
         }
@@ -388,7 +407,8 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
                         certificateDer: certDer,
                         certificateSha256Hex: certShaHex,
                         keychainTag: nil,
-                        tempKeychainURL: kcURL
+                        tempKeychainURL: kcURL,
+                        tempKeychainRef: kc as AnyObject
                     )
                 }
             }
@@ -412,12 +432,8 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         }
         let tag = "com.movelook.ephemeral.\(UUID().uuidString)"
         let tagData = Data(tag.utf8)
-        let pubKeySha1 = Data(Insecure.SHA1.hash(data: privateKey.publicKey.x963Representation))
 
         _ = SecItemAdd([
-            kSecClass as String: kSecClassKey,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecAttrApplicationTag as String: tagData,
             kSecAttrApplicationLabel as String: pubKeySha1,
             kSecAttrLabel as String: tag,
@@ -425,7 +441,6 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         ] as CFDictionary, nil)
 
         _ = SecItemAdd([
-            kSecClass as String: kSecClassCertificate,
             kSecAttrLabel as String: tag,
             kSecValueRef as String: secCert
         ] as CFDictionary, nil)
@@ -452,7 +467,8 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
             certificateDer: certDer,
             certificateSha256Hex: certShaHex,
             keychainTag: tag,
-            tempKeychainURL: nil
+            tempKeychainURL: nil,
+            tempKeychainRef: nil
         )
     }
 
@@ -460,27 +476,15 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         if let tag = keychainTag {
             Self.cleanupKeychain(tag: tag)
         }
+        #if os(macOS)
+        if let kcObj = tempKeychainRef {
+            let kc = unsafeBitCast(kcObj, to: SecKeychain.self)
+            SecKeychainDelete(kc)
+        }
+        #endif
         if let kcURL = tempKeychainURL {
             try? FileManager.default.removeItem(at: kcURL)
         }
-    }
-
-    private static func buildPkcs8EcP256PrivateKeyDer(privateKey: P256.Signing.PrivateKey) -> Data {
-        // RFC 5915 ECPrivateKey wrapped inside canonical RFC 5208 PKCS#8 PrivateKeyInfo
-        let sec1 = derSequence([
-            derInteger(Data([0x01])),
-            derOctetString(privateKey.rawRepresentation),
-            derExplicit(0, derOid([1, 2, 840, 10045, 3, 1, 7])),
-            derExplicit(1, derBitString(privateKey.publicKey.x963Representation))
-        ])
-        return derSequence([
-            derInteger(Data([0x00])),
-            derSequence([
-                derOid([1, 2, 840, 10045, 2, 1]),
-                derOid([1, 2, 840, 10045, 3, 1, 7])
-            ]),
-            derOctetString(sec1)
-        ])
     }
 
     private static func cleanupKeychain(tag: String) {
@@ -497,7 +501,10 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
 
     // MARK: - ASN.1 DER X.509v3 Self-Signed ECDSA-SHA256 Certificate Builder
 
-    private static func buildSelfSignedEcP256CertDer(privateKey: P256.Signing.PrivateKey) throws -> Data {
+    private static func buildSelfSignedEcP256CertDer(
+        privateKey: P256.Signing.PrivateKey,
+        pubKeySha1: Data
+    ) throws -> Data {
         let now = Date()
         let notBefore = now.addingTimeInterval(-300)
         let notAfter = now.addingTimeInterval(86_400)
@@ -533,7 +540,11 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
             derBitString(privateKey.publicKey.x963Representation)
         ])
 
-        // Extensions: BasicConstraints (CA=FALSE) & KeyUsage (digitalSignature)
+        // Extensions: SubjectKeyIdentifier (2.5.29.14), BasicConstraints (CA=FALSE), KeyUsage (digitalSignature)
+        let skiExt = derSequence([
+            derOid([2, 5, 29, 14]),
+            derOctetString(derOctetString(pubKeySha1))
+        ])
         let basicConstraintsExt = derSequence([
             derOid([2, 5, 29, 19]),
             derOctetString(derSequence([]))
@@ -544,7 +555,7 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
             derTag(0x01, Data([0xFF])),
             derOctetString(derTag(0x03, keyUsageBits))
         ])
-        let extensions = derExplicit(3, derSequence([basicConstraintsExt, keyUsageExt]))
+        let extensions = derExplicit(3, derSequence([skiExt, basicConstraintsExt, keyUsageExt]))
 
         let tbsCert = derSequence([
             derExplicit(0, derInteger(Data([0x02]))), // v3
@@ -565,16 +576,20 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         ])
     }
 
-    // MARK: - RFC 7292 PKCS#12 PFX Container Builder (PBES-free SafeContents + HMAC-SHA1 MacData)
+    // MARK: - RFC 7292 PKCS#12 PFX Container Builder (pkcs8ShroudedKeyBag + certBag + HMAC-SHA1 MacData)
 
     private static func buildPkcs12Der(
         pkcs8PrivateKeyDer: Data,
         certDer: Data,
+        localKeyId: Data,
         passphrase: String
-    ) -> Data {
+    ) throws -> Data {
+        let iterations = 2048
+        let iterDer = derPositiveInt(iterations)
+
         let localKeyIdAttr = derSequence([
             derOid([1, 2, 840, 113549, 1, 9, 21]),
-            derSet([derOctetString(Data([0x01, 0x02, 0x03, 0x04]))])
+            derSet([derOctetString(localKeyId)])
         ])
         let friendlyNameAttr = derSequence([
             derOid([1, 2, 840, 113549, 1, 9, 20]),
@@ -582,10 +597,30 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         ])
         let bagAttrs = derSet([localKeyIdAttr, friendlyNameAttr])
 
-        // keyBag (1.2.840.113549.1.12.10.1.1)
-        let keyBag = derSequence([
-            derOid([1, 2, 840, 113549, 1, 12, 10, 1, 1]),
-            derExplicit(0, pkcs8PrivateKeyDer),
+        // Encrypt PKCS#8 private key with pbeWithSHAAnd3-KeyTripleDES-CBC (1.2.840.113549.1.12.1.3)
+        // required by Apple SecPKCS12Import across iOS 16+ and macOS 13+ (unencrypted keyBag is skipped by libsecurity_pkcs12).
+        var keySalt = [UInt8](repeating: 0, count: 8)
+        _ = SecRandomCopyBytes(kSecRandomDefault, keySalt.count, &keySalt)
+        let keySaltData = Data(keySalt)
+        let des3Key = derivePkcs12Sha1Bytes(passphrase: passphrase, salt: keySaltData, iterations: iterations, idByte: 1, outputLength: 24)
+        let des3Iv = derivePkcs12Sha1Bytes(passphrase: passphrase, salt: keySaltData, iterations: iterations, idByte: 2, outputLength: 8)
+        let encryptedPkcs8 = try tripleDesCbcEncrypt(plaintext: pkcs8PrivateKeyDer, key24: des3Key, iv8: des3Iv)
+
+        let encryptedPrivateKeyInfo = derSequence([
+            derSequence([
+                derOid([1, 2, 840, 113549, 1, 12, 1, 3]),
+                derSequence([
+                    derOctetString(keySaltData),
+                    iterDer
+                ])
+            ]),
+            derOctetString(encryptedPkcs8)
+        ])
+
+        // pkcs8ShroudedKeyBag (1.2.840.113549.1.12.10.1.2)
+        let shroudedKeyBag = derSequence([
+            derOid([1, 2, 840, 113549, 1, 12, 10, 1, 2]),
+            derExplicit(0, encryptedPrivateKeyInfo),
             bagAttrs
         ])
 
@@ -600,18 +635,17 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
             bagAttrs
         ])
 
-        let safeContents = derSequence([keyBag, certBag])
+        let safeContents = derSequence([shroudedKeyBag, certBag])
         let dataContentInfo = derSequence([
             derOid([1, 2, 840, 113549, 1, 7, 1]),
             derExplicit(0, derOctetString(safeContents))
         ])
         let authSafeBytes = derSequence([dataContentInfo])
 
-        var salt = [UInt8](repeating: 0, count: 8)
-        _ = SecRandomCopyBytes(kSecRandomDefault, salt.count, &salt)
-        let saltData = Data(salt)
-        let iterations = 2048
-        let macKey = derivePkcs12Sha1MacKey(passphrase: passphrase, salt: saltData, iterations: iterations)
+        var macSalt = [UInt8](repeating: 0, count: 8)
+        _ = SecRandomCopyBytes(kSecRandomDefault, macSalt.count, &macSalt)
+        let macSaltData = Data(macSalt)
+        let macKey = derivePkcs12Sha1Bytes(passphrase: passphrase, salt: macSaltData, iterations: iterations, idByte: 3, outputLength: 20)
         let macTag = Data(HMAC<Insecure.SHA1>.authenticationCode(for: authSafeBytes, using: SymmetricKey(data: macKey)))
 
         // DigestInfo { AlgorithmIdentifier { id-sha1 (1.3.14.3.2.26), NULL }, OCTET STRING macTag }
@@ -622,22 +656,10 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
             ]),
             derOctetString(macTag)
         ])
-        let iterBytes: Data = {
-            var v = iterations
-            var arr = [UInt8]()
-            while v > 0 {
-                arr.insert(UInt8(v & 0xFF), at: 0)
-                v >>= 8
-            }
-            if let first = arr.first, (first & 0x80) != 0 {
-                arr.insert(0x00, at: 0)
-            }
-            return Data(arr)
-        }()
         let macData = derSequence([
             digestInfo,
-            derOctetString(saltData),
-            derInteger(iterBytes)
+            derOctetString(macSaltData),
+            iterDer
         ])
 
         let outerAuthSafe = derSequence([
@@ -652,10 +674,60 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         ])
     }
 
-    /// RFC 7292 Appendix B.2 PKCS#12 KDF for SHA-1 (v=64, u=20, ID=3 for MAC key).
-    private static func derivePkcs12Sha1MacKey(passphrase: String, salt: Data, iterations: Int) -> Data {
+    private static func tripleDesCbcEncrypt(plaintext: Data, key24: Data, iv8: Data) throws -> Data {
+        let outCap = plaintext.count + kCCBlockSize3DES
+        var outBuf = [UInt8](repeating: 0, count: outCap)
+        var outMoved: Int = 0
+        let cryptStatus = plaintext.withUnsafeBytes { ptPtr in
+            key24.withUnsafeBytes { keyPtr in
+                iv8.withUnsafeBytes { ivPtr in
+                    CCCrypt(
+                        CCOperation(kCCEncrypt),
+                        CCAlgorithm(kCCAlgorithm3DES),
+                        CCOptions(kCCOptionPKCS7Padding),
+                        keyPtr.baseAddress,
+                        kCCKeySize3DES,
+                        ivPtr.baseAddress,
+                        ptPtr.baseAddress,
+                        plaintext.count,
+                        &outBuf,
+                        outCap,
+                        &outMoved
+                    )
+                }
+            }
+        }
+        guard cryptStatus == kCCSuccess else {
+            throw NSError(domain: "MoveLookTLS", code: Int(cryptStatus), userInfo: [NSLocalizedDescriptionKey: "PKCS#12 3DES wrap failed"])
+        }
+        return Data(bytes: outBuf, count: outMoved)
+    }
+
+    private static func derPositiveInt(_ value: Int) -> Data {
+        var v = value
+        var arr = [UInt8]()
+        if v == 0 {
+            arr.append(0)
+        } else {
+            while v > 0 {
+                arr.insert(UInt8(v & 0xFF), at: 0)
+                v >>= 8
+            }
+        }
+        return derInteger(Data(arr))
+    }
+
+    /// RFC 7292 Appendix B.2 General Multi-Block PKCS#12 KDF for SHA-1 (v=64, u=20; ID=1 key, ID=2 IV, ID=3 MAC).
+    private static func derivePkcs12Sha1Bytes(
+        passphrase: String,
+        salt: Data,
+        iterations: Int,
+        idByte: UInt8,
+        outputLength: Int
+    ) -> Data {
         let v = 64
-        let d = [UInt8](repeating: 3, count: v)
+        let u = 20
+        let d = [UInt8](repeating: idByte, count: v)
         var passBytes = [UInt8]()
         for cu in passphrase.utf16 {
             passBytes.append(UInt8((cu >> 8) & 0xFF))
@@ -673,14 +745,36 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         var p = [UInt8](repeating: 0, count: pLen)
         for idx in 0..<pLen { p[idx] = passBytes[idx % passBytes.count] }
 
-        let iBuf = d + s + p
-        var ai = Array(Insecure.SHA1.hash(data: Data(iBuf)))
-        if iterations > 1 {
-            for _ in 1..<iterations {
-                ai = Array(Insecure.SHA1.hash(data: Data(ai)))
+        var iBuf = s + p
+        let c = (outputLength + u - 1) / u
+        var derived = Data(capacity: outputLength)
+
+        for blk in 1...c {
+            var ai = Array(Insecure.SHA1.hash(data: Data(d + iBuf)))
+            if iterations > 1 {
+                for _ in 1..<iterations {
+                    ai = Array(Insecure.SHA1.hash(data: Data(ai)))
+                }
+            }
+            let take = min(u, outputLength - derived.count)
+            derived.append(contentsOf: ai.prefix(take))
+
+            if blk < c {
+                var b = [UInt8](repeating: 0, count: v)
+                for idx in 0..<v { b[idx] = ai[idx % u] }
+                var j = 0
+                while j < iBuf.count {
+                    var carry: Int = 1
+                    for k in stride(from: v - 1, through: 0, by: -1) {
+                        let sum = Int(iBuf[j + k]) + Int(b[k]) + carry
+                        iBuf[j + k] = UInt8(sum & 0xFF)
+                        carry = sum >> 8
+                    }
+                    j += v
+                }
             }
         }
-        return Data(ai) // 20 bytes == SHA-1 key size
+        return derived
     }
 
     // MARK: - ASN.1 DER Helpers
@@ -1269,6 +1363,13 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
 
     public init() {}
 
+    @inline(__always)
+    private func withStateLock<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
+    }
+
     public func setCableDiscoveryEnabled(_ enabled: Bool) {
         stateLock.lock()
         cableDiscoveryAllowed = enabled
@@ -1316,7 +1417,13 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         if let secIdent = sec_identity_create(identity.secIdentity) {
             sec_protocol_options_set_local_identity(tlsOpts.securityProtocolOptions, secIdent)
         }
-        let params = NWParameters(tls: tlsOpts, tcp: NWProtocolTCP.Options())
+        let tcpOpts = NWProtocolTCP.Options()
+        tcpOpts.noDelay = true
+        tcpOpts.enableKeepalive = true
+        tcpOpts.keepaliveIdle = 20
+        tcpOpts.keepaliveInterval = 10
+        tcpOpts.keepaliveCount = 4
+        let params = NWParameters(tls: tlsOpts, tcp: tcpOpts)
         let nwListener = try NWListener(using: params, on: .any)
         stateLock.lock()
         serverListener = nwListener
@@ -1487,12 +1594,12 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
             }
 
             // Close listener & UDP cable responder now that the single peer is accepted
-            self.stateLock.lock()
-            self.serverListener?.cancel()
-            self.serverListener = nil
-            self.activeFramed = framed
-            self.closeCableUdpLocked()
-            self.stateLock.unlock()
+            self.withStateLock {
+                self.serverListener?.cancel()
+                self.serverListener = nil
+                self.activeFramed = framed
+                self.closeCableUdpLocked()
+            }
 
             await self.runAuthenticatedSenderLoop(
                 token: token,
@@ -1735,7 +1842,8 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         type: "SOURCE_RELEASE_ACK",
                         payload: ["released": true]
                     )
-                    listener.onSourceReleasedOnSender(sentBytes: max(ackedBytes, totalPlannedBytes))
+                    let reportedSentBytes = ackedBytes > 0 ? ackedBytes : 0
+                    listener.onSourceReleasedOnSender(sentBytes: reportedSentBytes)
                     closeQuietly()
                     return
 
@@ -1795,10 +1903,9 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     }
                 }
 
-                let (itemShaHex, actualLen): (String, Int64)
-                do {
-                    (itemShaHex, actualLen) = try IOSDestinationVerifier.sha256Hex(of: fileURL)
-                } catch {
+                // O(1) stat + single-pass constant-memory POSIX read (zero ObjC autorelease growth on multi-GB 4K videos!)
+                let fd = open(fileURL.path, O_RDONLY)
+                guard fd >= 0 else {
                     try? await framed.sendControl(
                         sessionId: sessionId,
                         revision: revision,
@@ -1811,11 +1918,30 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     )
                     continue
                 }
+                defer { close(fd) }
+
+                var st = stat()
+                guard fstat(fd, &st) == 0, st.st_size >= 0 else {
+                    try? await framed.sendControl(
+                        sessionId: sessionId,
+                        revision: revision,
+                        type: "VERIFY_RESULT",
+                        payload: [
+                            "itemId": item.id,
+                            "ok": false,
+                            "reason": "SOURCE_CHANGED"
+                        ]
+                    )
+                    continue
+                }
+                let actualLen = Int64(st.st_size)
+
                 if actualLen == 0 {
                     while token.isPaused && !token.isCancelled {
                         try? await Task.sleep(nanoseconds: 80_000_000)
                     }
                     if token.isCancelled { return }
+                    let emptySha = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
                     let hdr = IOSChunkHeader(
                         sessionId: sessionId,
                         revision: revision,
@@ -1823,43 +1949,75 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         chunkIndex: 0,
                         offsetBytes: 0,
                         lengthBytes: 0,
-                        chunkSha256Hex: itemShaHex,
+                        chunkSha256Hex: emptySha,
                         itemTotalBytes: 0,
-                        itemSha256Hex: itemShaHex
+                        itemSha256Hex: emptySha
                     )
                     try await framed.sendBinaryChunk(header: hdr, chunkBytes: Data())
                     continue
                 }
 
-                let handle = try FileHandle(forReadingFrom: fileURL)
-                defer { try? handle.close() }
-
+                var fullHasher = SHA256()
+                var readBuf = [UInt8](repeating: 0, count: PairingTicket.defaultChunkSize)
                 var offset: Int64 = 0
                 var chunkIdx = 0
+                var prematureEof = false
+
                 while offset < actualLen && !token.isCancelled {
                     while token.isPaused && !token.isCancelled {
                         try? await Task.sleep(nanoseconds: 80_000_000)
                     }
                     if token.isCancelled { return }
                     let want = Int(min(Int64(PairingTicket.defaultChunkSize), actualLen - offset))
-                    let chunkData = try handle.read(upToCount: want) ?? Data()
-                    if chunkData.isEmpty { break }
+                    var got = 0
+                    while got < want {
+                        let r = readBuf.withUnsafeMutableBytes { rawPtr -> Int in
+                            guard let base = rawPtr.baseAddress else { return -1 }
+                            return Darwin.read(fd, base.advanced(by: got), want - got)
+                        }
+                        if r < 0 && errno == EINTR { continue }
+                        if r <= 0 { break }
+                        got += r
+                    }
+                    if got <= 0 {
+                        prematureEof = true
+                        break
+                    }
+
+                    let chunkData = Data(bytes: readBuf, count: got)
+                    fullHasher.update(data: chunkData)
                     let chunkSha = SHA256.hash(data: chunkData).map { String(format: "%02x", $0) }.joined()
-                    let isLast = (offset + Int64(chunkData.count)) >= actualLen
+                    let isLast = (offset + Int64(got)) >= actualLen
+                    let finalItemSha = isLast ? fullHasher.finalize().map { String(format: "%02x", $0) }.joined() : nil
                     let hdr = IOSChunkHeader(
                         sessionId: sessionId,
                         revision: revision,
                         itemId: item.id,
                         chunkIndex: chunkIdx,
                         offsetBytes: offset,
-                        lengthBytes: chunkData.count,
+                        lengthBytes: got,
                         chunkSha256Hex: chunkSha,
                         itemTotalBytes: actualLen,
-                        itemSha256Hex: isLast ? itemShaHex : nil
+                        itemSha256Hex: finalItemSha
                     )
                     try await framed.sendBinaryChunk(header: hdr, chunkBytes: chunkData)
-                    offset += Int64(chunkData.count)
+                    offset += Int64(got)
                     chunkIdx += 1
+                }
+
+                if prematureEof && offset == 0 {
+                    try? await framed.sendControl(
+                        sessionId: sessionId,
+                        revision: revision,
+                        type: "VERIFY_RESULT",
+                        payload: [
+                            "itemId": item.id,
+                            "ok": false,
+                            "reason": "SOURCE_CHANGED"
+                        ]
+                    )
+                } else if prematureEof {
+                    throw NSError(domain: "MoveLookWire", code: 108, userInfo: [NSLocalizedDescriptionKey: "Source truncated mid-stream"])
                 }
             }
         } catch {
@@ -1911,9 +2069,9 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
             }
 
             let framed = IOSFramedTlsConnection(connection: conn)
-            self.stateLock.lock()
-            self.activeFramed = framed
-            self.stateLock.unlock()
+            self.withStateLock {
+                self.activeFramed = framed
+            }
 
             await self.runAuthenticatedReceiverLoop(
                 token: token,
@@ -2098,11 +2256,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                         listener.onManifestCompleted(totalItems: manifestMap.count)
 
                     case "READY":
-                        stateLock.lock()
-                        let approvedIds = approvedPlanIdsOnReceiver
-                        let approvedSet = approvedPlanSetOnReceiver
-                        stateLock.unlock()
-                        _ = approvedSet
+                        let approvedIds = withStateLock { approvedPlanIdsOnReceiver }
                         let approvedBinary = approvedIds.compactMap { manifestMap[$0] }.filter { $0.category != .apps }
                         expectedBinaryItemCount = approvedBinary.count
                         totalPlannedBytes = approvedBinary.reduce(0) { $0 + $1.sizeBytes }
@@ -2123,9 +2277,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     case "VERIFY_RESULT":
                         let itemId = (p["itemId"] as? String) ?? ""
                         let ok = (p["ok"] as? Bool) ?? true
-                        stateLock.lock()
-                        let isApprovedItem = approvedPlanSetOnReceiver.contains(itemId)
-                        stateLock.unlock()
+                        let isApprovedItem = withStateLock { approvedPlanSetOnReceiver.contains(itemId) }
                         if !ok && isApprovedItem && sourceFailedItemIds.insert(itemId).inserted {
                             sourceFailedItemsCount = sourceFailedItemIds.count
                             if let failedItem = manifestMap[itemId] {
@@ -2163,10 +2315,9 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                     }
 
                 case .chunk(let hdr):
-                    stateLock.lock()
-                    let isApproved = approvedPlanSetOnReceiver.contains(hdr.itemId)
-                    let approvedIds = approvedPlanIdsOnReceiver
-                    stateLock.unlock()
+                    let (isApproved, approvedIds) = withStateLock {
+                        (approvedPlanSetOnReceiver.contains(hdr.itemId), approvedPlanIdsOnReceiver)
+                    }
 
                     guard hdr.sessionId == ticket.sessionId,
                           isApproved,
@@ -2297,7 +2448,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         }
     }
 
-    public func sendSourceReleaseFromReceiver(sessionId: String, revision: Int) {
+    public func sendSourceReleaseFromReceiver(sessionId: String, revision: Int, verifiedAll: Bool = true) {
         stateLock.lock()
         let framed = activeFramed
         stateLock.unlock()
@@ -2307,7 +2458,7 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
                 sessionId: sessionId,
                 revision: revision,
                 type: "SOURCE_RELEASE",
-                payload: ["verifiedAll": true]
+                payload: ["verifiedAll": verifiedAll]
             )
         }
     }
@@ -2568,6 +2719,13 @@ public final class IOSOnboardingHttpServer: @unchecked Sendable {
 
     public init() {}
 
+    @inline(__always)
+    private func withStateLock<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
+    }
+
     public func start(senderName: String, onReady: @escaping @Sendable (UInt16) -> Void) {
         stop()
         guard let lst = try? NWListener(using: .tcp, on: .any) else {
@@ -2698,15 +2856,29 @@ public enum IOSDestinationVerifier {
     }
 
     public static func sha256Hex(of url: URL) throws -> (hex: String, bytes: Int64) {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else {
+            throw NSError(domain: "MoveLookStorage", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Cannot open file for SHA-256"])
+        }
+        defer { close(fd) }
         var hasher = SHA256()
         var total: Int64 = 0
+        var buf = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let data = try handle.read(upToCount: 64 * 1024) ?? Data()
-            if data.isEmpty { break }
-            hasher.update(data: data)
-            total += Int64(data.count)
+            let n = buf.withUnsafeMutableBytes { rawPtr -> Int in
+                guard let base = rawPtr.baseAddress else { return -1 }
+                return Darwin.read(fd, base, 64 * 1024)
+            }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw NSError(domain: "MoveLookStorage", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Read error during SHA-256"])
+            }
+            if n == 0 { break }
+            buf.withUnsafeBytes { rawPtr in
+                let slice = UnsafeRawBufferPointer(start: rawPtr.baseAddress, count: n)
+                hasher.update(bufferPointer: slice)
+            }
+            total += Int64(n)
         }
         let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return (hex, total)
@@ -2840,6 +3012,12 @@ public enum IOSTlsPinning {
             },
             DispatchQueue.global(qos: .userInitiated)
         )
-        return NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = 20
+        tcpOptions.keepaliveInterval = 10
+        tcpOptions.keepaliveCount = 4
+        return NWParameters(tls: tlsOptions, tcp: tcpOptions)
     }
 }

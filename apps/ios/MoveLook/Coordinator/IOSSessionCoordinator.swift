@@ -257,6 +257,7 @@ public final class IOSSessionCoordinator: ObservableObject {
     private var transferStartDate = Date()
     private var lastValidReport: IOSReportModel? = nil
     private var pendingCableTicket: PairingTicket? = nil
+    private var pendingDeepLinkQr: String? = nil
     private var activeSenderSasCode: String? = nil
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
 
@@ -319,6 +320,7 @@ public final class IOSSessionCoordinator: ObservableObject {
         onboardingHttp.stop()
         transport.setCableDiscoveryEnabled(false)
         transport.closeQuietly()
+        storageAdapters.clearPickedCache()
 
         role = newRole
         useCable = false
@@ -333,6 +335,7 @@ public final class IOSSessionCoordinator: ObservableObject {
         cableSasCode = nil
         cablePeerAwaitingSenderApproval = false
         pendingCableTicket = nil
+        pendingDeepLinkQr = nil
         activeSenderSasCode = nil
         stagedReadyCountBeforeLost = 0
         isPaused = false
@@ -485,7 +488,8 @@ public final class IOSSessionCoordinator: ObservableObject {
     }
 
     private func advancePermissionsOrEnterPairing(autoPromptNotDetermined: Bool) async {
-        for key in orderedPermissionKeys(for: role, useCable: useCable) {
+        let skipCam = useCable || (role == .receiver && pendingDeepLinkQr != nil)
+        for key in orderedPermissionKeys(for: role, useCable: skipCam) {
             if skippedPermissionKeys.contains(key) { continue }
             let state = await checkPermissionState(key, role: role)
             if state.granted { continue }
@@ -520,6 +524,12 @@ public final class IOSSessionCoordinator: ObservableObject {
         if role == .sender {
             await prepareSenderPairingSession()
         } else {
+            if let deepLink = pendingDeepLinkQr {
+                pendingDeepLinkQr = nil
+                phase = .scan
+                handleScannedQrPayload(deepLink)
+                return
+            }
             qrScannerEpoch += 1
             phase = useCable ? .cable : .scan
         }
@@ -543,7 +553,12 @@ public final class IOSSessionCoordinator: ObservableObject {
     public func onPermissionSecondaryAction() {
         guard let key = activePermissionKey else { return }
         if key == "cam" {
-            enterCableScreen()
+            // Enable Cable mode and continue requesting destination write permissions (Photos, Contacts, Calendar)!
+            useCable = true
+            pendingCableTicket = nil
+            activePermissionKey = nil
+            currentPermissionPrompt = nil
+            Task { await advancePermissionsOrEnterPairing(autoPromptNotDetermined: true) }
             return
         }
         skippedPermissionKeys.insert(key)
@@ -787,10 +802,17 @@ public final class IOSSessionCoordinator: ObservableObject {
     // MARK: - Receiver QR Handling & TLS Connection
 
     public func handleIncomingDeepLink(_ rawUrl: String) {
-        guard PairingTicket.parseQrString(rawUrl) != nil else { return }
+        guard let ticket = PairingTicket.parseQrString(rawUrl) else { return }
         resetSessionWorkingState(newRole: .receiver)
-        phase = .scan
-        handleScannedQrPayload(rawUrl)
+        senderPlatform = ticket.senderOs.caseInsensitiveCompare("iOS") == .orderedSame ? .ios : .android
+        receiverPlatform = .ios
+        if ticket.isExpired() {
+            pairingErrorCode = "PAIR_EXPIRED"
+            phase = .scan
+            return
+        }
+        pendingDeepLinkQr = rawUrl
+        Task { await advancePermissionsOrEnterPairing(autoPromptNotDetermined: true) }
     }
 
     public func handleScannedQrPayload(_ raw: String) {
@@ -863,6 +885,12 @@ public final class IOSSessionCoordinator: ObservableObject {
         }
         selectedPreset = preset
         recomputePlanMetrics()
+        phase = .pick
+    }
+
+    public func returnFromCustomToPick() {
+        recomputePlanMetrics()
+        phase = .pick
     }
 
     public func toggleSelectAllEligible() {
@@ -1050,6 +1078,10 @@ public final class IOSSessionCoordinator: ObservableObject {
         onboardingHttp.stop()
         transport.setCableDiscoveryEnabled(false)
         transport.cancelActiveSession(sessionId: sessionId, revision: currentRevision)
+        storageAdapters.clearPickedCache()
+        senderManifestItems.removeAll()
+        pendingCableTicket = nil
+        pendingDeepLinkQr = nil
         let sidCopy = sessionId
         let adapters = storageAdapters
         activeSheet = nil
@@ -1110,9 +1142,12 @@ public final class IOSSessionCoordinator: ObservableObject {
             activeGroupFraction = frac
         }
 
-        if allStagedIntact {
-            transport.sendSourceReleaseFromReceiver(sessionId: sessionId, revision: revision)
-        }
+        // Always release Sender before entering offline destination commitment ("Có thể ngắt kết nối máy gửi")
+        transport.sendSourceReleaseFromReceiver(
+            sessionId: sessionId,
+            revision: revision,
+            verifiedAll: allStagedIntact
+        )
 
         phase = .sort
         organizeCountText = "0 / \(ViFormatters.formatCount(totalCount))"
@@ -1485,6 +1520,8 @@ public final class IOSSessionCoordinator: ObservableObject {
         }
         onboardingHttp.stop()
         transport.closeQuietly()
+        storageAdapters.clearPickedCache()
+        senderManifestItems.removeAll()
         activeSheet = nil
         reportExpandedAllRows = false
         historyRows = journal.loadHistorySummaries()
@@ -1492,10 +1529,41 @@ public final class IOSSessionCoordinator: ObservableObject {
         phase = .home
     }
 
-    public func reopenPreviousReport() {
-        guard let prev = lastValidReport else { return }
-        role = .receiver
-        report = prev
+    public func reopenHistoryEntry(_ row: IOSSessionJournal.HistoryRow? = nil) {
+        if let prev = lastValidReport, (row == nil || prev.sessionId == row?.sessionId) {
+            role = row?.role ?? .receiver
+            report = prev
+            activeSheet = nil
+            phase = .report
+            return
+        }
+        guard let row else { return }
+        let savedMb = Double(row.savedBytes) / 1_000_000.0
+        let checked = row.savedCount + row.existingCount
+        let planned = checked + row.failedCount
+        report = IOSReportModel(
+            sessionId: row.sessionId,
+            senderName: row.role == .receiver ? (row.peerName.isEmpty ? "Thiết bị gửi" : row.peerName) : localDeviceName,
+            receiverName: row.role == .sender ? (row.peerName.isEmpty ? "Thiết bị nhận" : row.peerName) : localDeviceName,
+            durationText: row.dateLabel,
+            isComplete: row.failedCount == 0,
+            isAppsOnly: false,
+            headline: row.headline,
+            newSavedSizeMb: savedMb,
+            newSavedCount: row.savedCount,
+            existingCount: row.existingCount,
+            totalCheckedCount: checked,
+            totalPlannedCount: planned,
+            plannedAppsCount: 0,
+            storageSegments: [],
+            categoryRows: [],
+            folderReceipts: [],
+            appReceipts: [],
+            followUpTasks: [],
+            hasRecoverableBlock: false,
+            sentTotalSizeMb: savedMb
+        )
+        role = row.role
         activeSheet = nil
         phase = .report
     }

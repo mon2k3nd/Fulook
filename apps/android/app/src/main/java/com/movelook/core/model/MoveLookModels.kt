@@ -277,6 +277,10 @@ data class HistorySummaryEntry(
     val sizeText: String,
     val headline: String,
     val report: ReportUiModel?,
+    val savedBytes: Long = 0L,
+    val savedCount: Int = 0,
+    val existingCount: Int = 0,
+    val failedCount: Int = 0,
 )
 
 @Immutable

@@ -610,6 +610,7 @@ struct AVFoundationQrScannerRepresentable: UIViewRepresentable {
     final class ScannerCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         private let onDetected: (String) -> Void
         private let session = AVCaptureSession()
+        private let captureQueue = DispatchQueue(label: "com.movelook.qr.capture", qos: .userInitiated)
         private var didEmit = false
         private var currentEpoch = -1
         private var configured = false
@@ -623,20 +624,26 @@ struct AVFoundationQrScannerRepresentable: UIViewRepresentable {
             view.previewLayer.videoGravity = .resizeAspectFill
             guard !configured else { return }
             configured = true
-            guard let device = AVCaptureDevice.default(for: .video),
-                  let input = try? AVCaptureDeviceInput(device: device),
-                  session.canAddInput(input) else { return }
-            session.addInput(input)
-
-            let output = AVCaptureMetadataOutput()
-            guard session.canAddOutput(output) else { return }
-            session.addOutput(output)
-            output.setMetadataObjectsDelegate(self, queue: .main)
-            if output.availableMetadataObjectTypes.contains(.qr) {
-                output.metadataObjectTypes = [.qr]
-            }
-            DispatchQueue.global(qos: .userInitiated).async { [session] in
-                session.startRunning()
+            captureQueue.async { [weak self] in
+                guard let self else { return }
+                self.session.beginConfiguration()
+                if let device = AVCaptureDevice.default(for: .video),
+                   let input = try? AVCaptureDeviceInput(device: device),
+                   self.session.canAddInput(input) {
+                    self.session.addInput(input)
+                }
+                let output = AVCaptureMetadataOutput()
+                if self.session.canAddOutput(output) {
+                    self.session.addOutput(output)
+                    output.setMetadataObjectsDelegate(self, queue: .main)
+                    if output.availableMetadataObjectTypes.contains(.qr) {
+                        output.metadataObjectTypes = [.qr]
+                    }
+                }
+                self.session.commitConfiguration()
+                if !self.session.isRunning {
+                    self.session.startRunning()
+                }
             }
         }
 
@@ -644,18 +651,17 @@ struct AVFoundationQrScannerRepresentable: UIViewRepresentable {
             guard epoch != currentEpoch else { return }
             currentEpoch = epoch
             didEmit = false
-            if configured && !session.isRunning {
-                DispatchQueue.global(qos: .userInitiated).async { [session] in
-                    session.startRunning()
-                }
+            guard configured else { return }
+            captureQueue.async { [weak self] in
+                guard let self, !self.session.isRunning else { return }
+                self.session.startRunning()
             }
         }
 
         func stop() {
-            if session.isRunning {
-                DispatchQueue.global(qos: .utility).async { [session] in
-                    session.stopRunning()
-                }
+            captureQueue.async { [weak self] in
+                guard let self, self.session.isRunning else { return }
+                self.session.stopRunning()
             }
         }
 
@@ -670,8 +676,10 @@ struct AVFoundationQrScannerRepresentable: UIViewRepresentable {
                   let raw = obj.stringValue,
                   !raw.isEmpty else { return }
             didEmit = true
-            DispatchQueue.global(qos: .utility).async { [session] in
-                session.stopRunning()
+            captureQueue.async { [weak self] in
+                if let self, self.session.isRunning {
+                    self.session.stopRunning()
+                }
             }
             onDetected(raw)
         }

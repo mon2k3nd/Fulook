@@ -288,8 +288,9 @@ class SessionJournalDb(
     fun loadHistorySummaries(formatSize: (Long) -> String): List<HistorySummaryEntry> {
         val db = readableDatabase
         val list = mutableListOf<HistorySummaryEntry>()
+        val fmt = java.text.SimpleDateFormat("HH:mm · dd/MM", java.util.Locale.getDefault())
         db.rawQuery(
-            "SELECT sid, role, peer_name, created_ms, saved_bytes, headline FROM report_history ORDER BY created_ms DESC LIMIT 20",
+            "SELECT sid, role, peer_name, created_ms, saved_bytes, saved_count, existing_count, failed_count, headline FROM report_history ORDER BY created_ms DESC LIMIT 20",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -298,17 +299,25 @@ class SessionJournalDb(
                 val peer = c.getString(2)
                 val ts = c.getLong(3)
                 val bytes = c.getLong(4)
-                val head = c.getString(5)
+                val savedCnt = c.getInt(5)
+                val existingCnt = c.getInt(6)
+                val failedCnt = c.getInt(7)
+                val head = c.getString(8)
+                val dateStr = if (ts > 0L) fmt.format(java.util.Date(ts)) else "Gần đây"
                 list.add(
                     HistorySummaryEntry(
                         sessionId = sid,
                         timestampEpochMs = ts,
-                        dateLabel = "Gần đây",
+                        dateLabel = dateStr,
                         peerName = peer,
                         role = role,
                         sizeText = formatSize(bytes),
                         headline = head,
                         report = null,
+                        savedBytes = bytes,
+                        savedCount = savedCnt,
+                        existingCount = existingCnt,
+                        failedCount = failedCnt,
                     )
                 )
             }

@@ -58,7 +58,7 @@ fun MoveLookModalOverlay(
     onConfirmCancelSession: () -> Unit,
     onOpenSystemSettings: () -> Unit,
     onPickAdditionalFiles: () -> Unit = {},
-    onReopenPreviousReport: () -> Unit,
+    onReopenPreviousReport: (HistorySummaryEntry?) -> Unit,
     onClearHistory: () -> Unit,
     onCleanStaging: () -> Unit,
 ) {
@@ -222,7 +222,7 @@ fun MoveLookModalOverlay(
                                     title = "${h.headline} · ${h.peerName}",
                                     subtitle = "${h.dateLabel} · ${h.sizeText}",
                                     metrics = metrics,
-                                    onClick = onReopenPreviousReport,
+                                    onClick = { onReopenPreviousReport(h) },
                                 )
                             }
                             Spacer(modifier = Modifier.height(10.dp))

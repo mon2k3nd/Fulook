@@ -243,6 +243,7 @@ private fun CameraXPreviewAndAnalyzer(
                         if (!delivered.get() && imageProxy.format == ImageFormat.YUV_420_888) {
                             val plane = imageProxy.planes[0]
                             val buf = plane.buffer
+                            buf.rewind()
                             val bytes = ByteArray(buf.remaining())
                             buf.get(bytes)
                             val w = imageProxy.width
@@ -293,11 +294,12 @@ private fun CameraXPreviewAndAnalyzer(
         }, mainExec)
 
         onDispose {
-            try {
-                future.get()?.unbindAll()
-            } catch (_: Exception) {
-            }
             executor.shutdownNow()
+            if (future.isDone) {
+                runCatching { future.get()?.unbindAll() }
+            } else {
+                future.addListener({ runCatching { future.get()?.unbindAll() } }, mainExec)
+            }
         }
     }
 

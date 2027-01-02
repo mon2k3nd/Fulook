@@ -161,6 +161,31 @@ class AndroidStorageAdapters(private val context: Context) {
             ?: throw IllegalStateException("Cannot open source stream for ${item.id}")
     }
 
+    /**
+     * Opens source stream together with its exact OS-reported byte length via fstat/AssetFileDescriptor
+     * when deterministically available (avoiding pre-reading multi-GB videos twice before streaming!).
+     */
+    fun openSourceStreamWithKnownLength(item: TransferItemEntry): Pair<InputStream, Long>? {
+        inMemoryPayloads[item.id]?.let { bytes ->
+            return ByteArrayInputStream(bytes) to bytes.size.toLong()
+        }
+        if (item.localUriString.isBlank()) return null
+        val uri = Uri.parse(item.localUriString)
+        val afd = resolver.openAssetFileDescriptor(uri, "r") ?: return null
+        val exactLen = afd.length
+        return if (exactLen >= 0L) {
+            afd.createInputStream() to exactLen
+        } else {
+            val statSize = afd.parcelFileDescriptor?.statSize ?: -1L
+            if (statSize >= 0L) {
+                afd.createInputStream() to statSize
+            } else {
+                runCatching { afd.close() }
+                null
+            }
+        }
+    }
+
     fun computeSourceSha256(item: TransferItemEntry): Pair<String, Long> {
         openSourceStream(item).use { input ->
             val md = MessageDigest.getInstance("SHA-256")
@@ -542,11 +567,16 @@ class AndroidStorageAdapters(private val context: Context) {
         }
         return try {
             val rawVcf = stagedFile.readText(Charsets.UTF_8)
-            // Unfold RFC 6350 folded vCard lines (CRLF/LF followed by space or tab)
+            // Unfold RFC 6350 / Quoted-Printable soft-wrapped vCard lines
             val unfoldedLines = mutableListOf<String>()
             rawVcf.lineSequence().forEach { rawLine ->
                 if ((rawLine.startsWith(" ") || rawLine.startsWith("\t")) && unfoldedLines.isNotEmpty()) {
                     unfoldedLines[unfoldedLines.lastIndex] = unfoldedLines.last() + rawLine.drop(1)
+                } else if (unfoldedLines.isNotEmpty() &&
+                    unfoldedLines.last().contains("QUOTED-PRINTABLE", ignoreCase = true) &&
+                    unfoldedLines.last().endsWith("=")
+                ) {
+                    unfoldedLines[unfoldedLines.lastIndex] = unfoldedLines.last().dropLast(1) + rawLine
                 } else {
                     unfoldedLines.add(rawLine)
                 }
@@ -558,7 +588,12 @@ class AndroidStorageAdapters(private val context: Context) {
                 val colonIdx = line.indexOf(':')
                 if (colonIdx <= 0) return@forEach
                 val propPart = line.substring(0, colonIdx).substringAfter('.').uppercase(Locale.ROOT)
-                val valuePart = line.substring(colonIdx + 1).trim()
+                val rawValuePart = line.substring(colonIdx + 1).trim()
+                val valuePart = if (propPart.contains("QUOTED-PRINTABLE")) {
+                    decodeQuotedPrintableUtf8(rawValuePart)
+                } else {
+                    rawValuePart.replace("\\;", ";").replace("\\,", ",").replace("\\n", " ")
+                }.trim()
                 if (valuePart.isEmpty()) return@forEach
                 when {
                     propPart == "FN" || propPart.startsWith("FN;") -> fn = valuePart
@@ -903,6 +938,27 @@ class AndroidStorageAdapters(private val context: Context) {
             put("dtEnd", if (dtEnd > 0L) dtEnd else dtStart + 3_600_000L)
             put("rrule", rrule)
         }
+    }
+
+    private fun decodeQuotedPrintableUtf8(input: String): String {
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '=' && i + 2 < input.length) {
+                val hi = Character.digit(input[i + 1], 16)
+                val lo = Character.digit(input[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            val b = ch.toString().toByteArray(Charsets.UTF_8)
+            out.write(b)
+            i++
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     private fun parseIcsTimestampMs(raw: String): Long? {
@@ -1356,9 +1412,11 @@ class AndroidStorageAdapters(private val context: Context) {
                 while (c.moveToNext()) {
                     val cid = c.getLong(0)
                     val name = c.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: "Liên hệ $cid"
+                    val escapedName = name.replace("\\", "\\\\").replace(";", "\\;").replace("\n", " ")
                     val vcf = buildString {
                         append("BEGIN:VCARD\r\nVERSION:3.0\r\n")
-                        append("FN:").append(name.replace("\n", " ")).append("\r\n")
+                        append("N:;").append(escapedName).append(";;;\r\n")
+                        append("FN:").append(escapedName).append("\r\n")
                         phonesByContact[cid].orEmpty().distinct().forEach { ph ->
                             append("TEL;TYPE=CELL:").append(ph).append("\r\n")
                         }

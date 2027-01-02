@@ -71,6 +71,7 @@ class SessionCoordinator(context: Context) {
     private var transferStartElapsedMs: Long = 0L
     private var lastValidReport: ReportUiModel? = null
     private var pendingCableTicket: MoveLookProtocol.PairingTicket? = null
+    private var pendingDeepLinkQr: String? = null
     private var activeSenderSasCode: String? = null
     private var qrExpiryJob: Job? = null
 
@@ -91,7 +92,12 @@ class SessionCoordinator(context: Context) {
         transport.setCableDiscoveryEnabled(false)
         transport.closeQuietly()
         permissionBroker.resetSessionSkips()
+        storageAdapters.clearUserPickedItems()
         useCable = false
+        pendingCableTicket = null
+        pendingDeepLinkQr = null
+        activeSenderSasCode = null
+        senderManifestItems = emptyList()
         currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
         currentRevision = 1
         discoveredItemsById.clear()
@@ -192,12 +198,28 @@ class SessionCoordinator(context: Context) {
         advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
     }
 
+    /**
+     * When Receiver taps "Dùng cáp USB" from the Camera permission denial screen (P03),
+     * enable Cable mode and continue resolving remaining destination write permissions
+     * (Contacts, Calendar, Notifications) BEFORE entering SessionPhase.Cable!
+     */
+    fun switchToUsbFromCameraPermission(
+        activity: Activity?,
+        requestPermissionsLauncher: (Array<String>) -> Unit,
+    ) {
+        useCable = true
+        pendingCableTicket = null
+        activePermissionStep = null
+        advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+    }
+
     private fun advancePermissionsOrEnterPairing(
         activity: Activity?,
         requestPermissionsLauncher: (Array<String>) -> Unit,
     ) {
         val role = _uiState.value.role
-        val next = permissionBroker.nextUnresolvedStep(role, useCable)
+        val skipCameraForDeepLink = (role == DeviceRole.Receiver && pendingDeepLinkQr != null)
+        val next = permissionBroker.nextUnresolvedStep(role, useCable || skipCameraForDeepLink)
         if (next != null) {
             activePermissionStep = next
             if (permissionBroker.isBlockedInSettings(activity, next, role)) {
@@ -214,16 +236,33 @@ class SessionCoordinator(context: Context) {
             return
         }
 
-        // All required/unskipped permissions resolved -> proceed to Pairing!
+        // All required/unskipped permissions resolved -> proceed to Pairing or Deep-Link connection!
         if (role == DeviceRole.Sender) {
             prepareSenderAndShowQr()
         } else {
+            val deepLink = pendingDeepLinkQr
+            if (deepLink != null) {
+                pendingDeepLinkQr = null
+                _uiState.update {
+                    it.copy(
+                        phase = SessionPhase.Pair,
+                        currentPermissionPrompt = null,
+                        pairingErrorCode = null,
+                        qrExpired = false,
+                    )
+                }
+                onReceiverQrScanned(deepLink)
+                return
+            }
             _uiState.update {
                 it.copy(
                     phase = if (useCable) SessionPhase.Cable else SessionPhase.Pair,
                     currentPermissionPrompt = null,
                     qrPayload = null,
                     pairingErrorCode = null,
+                    cableCheckedUnsupported = false,
+                    cableSearching = false,
+                    cableSasCode = null,
                 )
             }
         }
@@ -233,7 +272,10 @@ class SessionCoordinator(context: Context) {
         if (uris.isEmpty()) return
         scope.launch(Dispatchers.IO) {
             storageAdapters.addUserPickedUris(uris)
-            if (_uiState.value.role == DeviceRole.Sender && _uiState.value.phase == SessionPhase.Pair) {
+            if (_uiState.value.role == DeviceRole.Sender &&
+                _uiState.value.phase in setOf(SessionPhase.Pair, SessionPhase.Cable)
+            ) {
+                currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
                 prepareSenderAndShowQr()
             }
         }
@@ -266,6 +308,7 @@ class SessionCoordinator(context: Context) {
                 },
                 manifestProvider = { senderManifestItems },
                 streamOpener = { item -> storageAdapters.openSourceStream(item) },
+                knownLengthOpener = { item -> storageAdapters.openSourceStreamWithKnownLength(item) },
                 listener = transportListener,
             )
             val sas = MoveLookProtocol.computeSasCode6Digits(ticket.certSha256Hex, ticket.sessionId)
@@ -476,20 +519,60 @@ class SessionCoordinator(context: Context) {
         }
     }
 
-    fun handleIncomingPairingDeepLink(rawUri: String) {
+    fun handleIncomingPairingDeepLink(
+        rawUri: String,
+        activity: Activity? = null,
+        requestPermissionsLauncher: ((Array<String>) -> Unit)? = null,
+    ) {
         val ticket = MoveLookProtocol.PairingTicket.parseQrString(rawUri) ?: return
+        qrExpiryJob?.cancel()
+        transport.setCableDiscoveryEnabled(false)
+        transport.closeQuietly()
+        permissionBroker.resetSessionSkips()
+        storageAdapters.clearUserPickedItems()
         useCable = false
-        _uiState.update {
-            it.copy(
-                role = DeviceRole.Receiver,
-                phase = SessionPhase.Pair,
-                pairingErrorCode = null,
-                qrExpired = false,
-            )
-        }
-        onReceiverQrScanned(rawUri)
+        pendingCableTicket = null
+        senderManifestItems = emptyList()
+        discoveredItemsById.clear()
+        customSelectionById.clear()
+        stagedFilesToVerify.clear()
+        committedResults.clear()
+        userMarkedFollowUps.clear()
+
         if (ticket.isExpired()) {
-            _uiState.update { it.copy(pairingErrorCode = "PAIR_EXPIRED") }
+            pendingDeepLinkQr = null
+            _uiState.update {
+                it.copy(
+                    role = DeviceRole.Receiver,
+                    phase = SessionPhase.Pair,
+                    pairingErrorCode = "PAIR_EXPIRED",
+                    qrExpired = false,
+                )
+            }
+            return
+        }
+
+        if (requestPermissionsLauncher != null) {
+            pendingDeepLinkQr = rawUri
+            _uiState.update {
+                it.copy(
+                    role = DeviceRole.Receiver,
+                    pairingErrorCode = null,
+                    qrExpired = false,
+                )
+            }
+            advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+        } else {
+            pendingDeepLinkQr = null
+            _uiState.update {
+                it.copy(
+                    role = DeviceRole.Receiver,
+                    phase = SessionPhase.Pair,
+                    pairingErrorCode = null,
+                    qrExpired = false,
+                )
+            }
+            onReceiverQrScanned(rawUri)
         }
     }
 
@@ -569,7 +652,26 @@ class SessionCoordinator(context: Context) {
             }
             return
         }
-        _uiState.update { recomputePlanMetrics(it.copy(preset = preset)) }
+        _uiState.update {
+            recomputePlanMetrics(
+                it.copy(
+                    preset = preset,
+                    phase = SessionPhase.Pick,
+                )
+            )
+        }
+    }
+
+    /**
+     * Navigates from "Tùy chọn" (Custom) back to "Chọn dữ liệu" (Pick) while preserving
+     * the user's custom selections!
+     */
+    fun returnFromCustomToPick() {
+        _uiState.update {
+            recomputePlanMetrics(
+                it.copy(phase = SessionPhase.Pick)
+            )
+        }
     }
 
     fun selectCustomTab(tab: CustomTab) {
@@ -725,6 +827,10 @@ class SessionCoordinator(context: Context) {
         transport.cancelActiveSession(currentSessionId, currentRevision)
         TransferForegroundService.stop(appContext)
         NotificationRouter.cancelAll(appContext)
+        storageAdapters.clearUserPickedItems()
+        senderManifestItems = emptyList()
+        pendingCableTicket = null
+        pendingDeepLinkQr = null
         val sid = currentSessionId
         scope.launch(Dispatchers.IO) {
             if (sid.isNotBlank()) {
@@ -848,6 +954,8 @@ class SessionCoordinator(context: Context) {
         TransferForegroundService.stop(appContext)
         NotificationRouter.cancelAll(appContext)
         transport.closeQuietly()
+        storageAdapters.clearUserPickedItems()
+        senderManifestItems = emptyList()
         scope.launch(Dispatchers.IO) {
             val history = journalDb.loadHistorySummaries(ViFormatters::formatBytes)
             val cleanable = storageAdapters.measureInactiveStagingBytes(null)
@@ -863,13 +971,56 @@ class SessionCoordinator(context: Context) {
         }
     }
 
-    fun reopenPreviousReport() {
-        val prev = lastValidReport ?: return
+    fun reopenPreviousReport(entry: HistorySummaryEntry? = null) {
+        val matchInMemory = if (entry == null || lastValidReport?.sessionId == entry.sessionId) {
+            lastValidReport
+        } else {
+            null
+        }
+        if (matchInMemory != null) {
+            val openRole = entry?.role ?: DeviceRole.Receiver
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Report,
+                    role = openRole,
+                    report = matchInMemory,
+                    sheetType = null,
+                )
+            }
+            return
+        }
+        val e = entry ?: return
+        val savedMb = e.savedBytes.toDouble() / 1_000_000.0
+        val checked = e.savedCount + e.existingCount
+        val planned = checked + e.failedCount
+        val reconstructed = ReportUiModel(
+            sessionId = e.sessionId,
+            senderName = if (e.role == DeviceRole.Receiver) e.peerName.ifBlank { "Thiết bị gửi" } else localName,
+            receiverName = if (e.role == DeviceRole.Sender) e.peerName.ifBlank { "Thiết bị nhận" } else localName,
+            durationText = e.dateLabel,
+            isComplete = e.failedCount == 0,
+            isAppsOnly = false,
+            headline = e.headline,
+            newSavedSizeMb = savedMb,
+            newSavedCount = e.savedCount,
+            existingCount = e.existingCount,
+            totalCheckedCount = checked,
+            totalPlannedCount = planned,
+            installedAppsCount = 0,
+            plannedAppsCount = 0,
+            storageSegments = emptyList(),
+            categoryRows = emptyList(),
+            folderReceipts = emptyList(),
+            appReceipts = emptyList(),
+            followUpTasks = emptyList(),
+            hasRecoverableBlock = false,
+            sentTotalSizeMb = savedMb,
+        )
         _uiState.update {
             it.copy(
                 phase = SessionPhase.Report,
-                role = DeviceRole.Receiver,
-                report = prev,
+                role = e.role,
+                report = reconstructed,
                 sheetType = null,
             )
         }
@@ -1305,10 +1456,8 @@ class SessionCoordinator(context: Context) {
                 }
             }
 
-            if (allStagedIntact) {
-                // Sender is ONLY released once all source bytes are durably verified on Receiver!
-                transport.sendSourceReleaseFromReceiver(currentSessionId, revision)
-            }
+            // Release sender before entering offline destination commitment ("Có thể ngắt kết nối máy gửi")
+            transport.sendSourceReleaseFromReceiver(currentSessionId, revision, verifiedAll = allStagedIntact)
 
             // Stage 2: Commit to real destination providers (MediaStore / Downloads / Contacts / Calendar)
             // and re-open each committed URI to verify destination SHA-256!

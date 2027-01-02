@@ -52,11 +52,17 @@ public struct LiveTransferScreenView: View {
                         .monospacedDigit()
                         .foregroundStyle(MoveLookColors.textPrimary)
                 } else {
-                    Text("\(coordinator.progressPercent)%")
-                        .font(MoveLookFont.bold(metrics.bigPercentSize))
-                        .tracking(-0.055 * metrics.bigPercentSize)
-                        .monospacedDigit()
-                        .foregroundStyle(MoveLookColors.textPrimary)
+                    let hasReadyPill = !coordinator.readyStagedText.isEmpty
+                    (
+                        Text("\(coordinator.progressPercent)")
+                            .font(MoveLookFont.bold(metrics.bigPercentSize))
+                            .foregroundColor(MoveLookColors.textPrimary)
+                        + Text("%")
+                            .font(MoveLookFont.bold(hasReadyPill ? metrics.bigPercentSize : metrics.bigPercentSize * 0.5))
+                            .foregroundColor(hasReadyPill ? MoveLookColors.textPrimary : MoveLookColors.textMuted)
+                    )
+                    .tracking(-0.055 * metrics.bigPercentSize)
+                    .monospacedDigit()
                 }
 
                 Text(subtitleText)
@@ -223,6 +229,13 @@ public struct OrganizeSortScreenView: View {
             }
 
             Spacer()
+
+            VStack(spacing: 10) {
+                Divider().overlay(MoveLookColors.footRule)
+                SecondaryActionButton(label: "Xem chi tiết", metrics: metrics) {
+                    coordinator.activeSheet = .reportReceipts
+                }
+            }
         }
     }
 }

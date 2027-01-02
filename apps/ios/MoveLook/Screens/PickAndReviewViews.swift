@@ -164,15 +164,14 @@ public struct CustomCategoriesScreenView: View {
         let canProceed = coordinator.selectedItemCount > 0 || coordinator.selectedAppCount > 0
         let showEligible = coordinator.customTab != .attention
         let showBlocked = coordinator.customTab != .transferable
+        let catByIndex = Dictionary(uniqueKeysWithValues: coordinator.categories.map { ($0.category.rawValue, $0) })
+        let lims = coordinator.limitationsList
 
         VStack(spacing: 0) {
             NavTopBar(
                 title: "Máy nhận",
                 metrics: metrics,
-                onBack: {
-                    coordinator.applyPreset(.all)
-                    coordinator.phase = .pick
-                },
+                onBack: { coordinator.returnFromCustomToPick() },
                 onHelp: { coordinator.activeSheet = .help }
             )
 
@@ -202,21 +201,26 @@ public struct CustomCategoriesScreenView: View {
             }
             .frame(height: 36)
 
-            // 3-tab segmented control (.tabs25)
-            HStack(spacing: 4) {
-                CustomTabPill(title: "Tất cả", isActive: coordinator.customTab == .all, metrics: metrics) {
-                    coordinator.customTab = .all
+            // 3-tab segmented control (.tabs25: 1 : 1.42 : 1 proportional widths)
+            GeometryReader { tabGeo in
+                let totalW = max(100, tabGeo.size.width - 16)
+                let unit = totalW / 3.42
+                HStack(spacing: 4) {
+                    CustomTabPill(title: "Tất cả", width: unit, isActive: coordinator.customTab == .all, metrics: metrics) {
+                        coordinator.customTab = .all
+                    }
+                    CustomTabPill(title: "Có thể chuyển", width: unit * 1.42, isActive: coordinator.customTab == .transferable, metrics: metrics) {
+                        coordinator.customTab = .transferable
+                    }
+                    CustomTabPill(title: "Cần lưu ý", width: unit, isActive: coordinator.customTab == .attention, metrics: metrics) {
+                        coordinator.customTab = .attention
+                    }
                 }
-                CustomTabPill(title: "Có thể chuyển", isActive: coordinator.customTab == .transferable, metrics: metrics) {
-                    coordinator.customTab = .transferable
-                }
-                CustomTabPill(title: "Cần lưu ý", isActive: coordinator.customTab == .attention, metrics: metrics) {
-                    coordinator.customTab = .attention
-                }
+                .padding(4)
             }
-            .padding(4)
+            .frame(height: 48)
             .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(MoveLookColors.segBg))
-            .padding(.top, 8)
+            .padding(.top, 10)
             .padding(.bottom, 6)
 
             ScrollView {
@@ -229,76 +233,32 @@ public struct CustomCategoriesScreenView: View {
                     }
 
                     if showEligible {
-                        ForEach(coordinator.categories) { group in
-                            HStack(spacing: 4) {
-                                Button {
-                                    coordinator.openCategoryItems(group.category)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        MoveLookIcon(name: group.category.iconName, size: 24)
-                                            .frame(width: 38, height: 38)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(group.category.titleVi)
-                                                .font(MoveLookFont.bold(metrics.baseFont))
-                                                .foregroundStyle(MoveLookColors.textPrimary)
-                                            Text("\(ViFormatters.formatCount(group.selectedCount)) / \(ViFormatters.formatCount(group.totalCount)) · \(ViFormatters.formatMb(group.selectedSizeMb))")
-                                                .font(MoveLookFont.regular(metrics.smallFont))
-                                                .foregroundStyle(MoveLookColors.textSecondary)
-                                        }
-                                        Spacer()
-                                        MoveLookIcon(name: "next", size: 16)
-                                    }
-                                    .frame(minHeight: 56)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    coordinator.toggleCategory(group.category)
-                                } label: {
-                                    TriStateTickView(
-                                        state: group.selectedCount <= 0
-                                            ? .unchecked
-                                            : (group.selectedCount >= group.totalCount ? .checked : .partial)
-                                    )
-                                    .frame(width: 44, height: 48)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
+                        ForEach(0..<5, id: \.self) { idx in
+                            if let group = catByIndex[idx] {
+                                EligibleGroupRowView(coordinator: coordinator, group: group, metrics: metrics)
                             }
-                            Divider().overlay(MoveLookColors.lineDivider)
                         }
                     }
 
-                    if showBlocked {
-                        ForEach(coordinator.limitationsList) { lim in
-                            HStack(spacing: 4) {
-                                HStack(spacing: 12) {
-                                    MoveLookIcon(name: lim.iconName, size: 24, tone: .disabled)
-                                        .frame(width: 38, height: 38)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(lim.title)
-                                            .font(MoveLookFont.bold(metrics.baseFont))
-                                            .foregroundStyle(Color(hex: 0x455670))
-                                        Text(lim.shortWhy)
-                                            .font(MoveLookFont.regular(metrics.smallFont))
-                                            .foregroundStyle(MoveLookColors.textSecondary)
-                                    }
-                                    Spacer()
-                                }
-                                .opacity(0.65)
-                                .padding(.vertical, 9)
+                    if showBlocked, let firstLim = lims.first {
+                        LimitationBoundaryRowView(limitation: firstLim, metrics: metrics) {
+                            coordinator.activeSheet = .limitationWhy(firstLim.index)
+                        }
+                    }
 
-                                Button {
-                                    coordinator.activeSheet = .limitationWhy(lim.index)
-                                } label: {
-                                    MoveLookIcon(name: "alert", size: 21)
-                                        .frame(width: 44, height: 48)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
+                    if showEligible {
+                        ForEach(5..<10, id: \.self) { idx in
+                            if let group = catByIndex[idx] {
+                                EligibleGroupRowView(coordinator: coordinator, group: group, metrics: metrics)
                             }
-                            Divider().overlay(MoveLookColors.lineDivider)
+                        }
+                    }
+
+                    if showBlocked && lims.count > 1 {
+                        ForEach(Array(lims.dropFirst())) { lim in
+                            LimitationBoundaryRowView(limitation: lim, metrics: metrics) {
+                                coordinator.activeSheet = .limitationWhy(lim.index)
+                            }
                         }
                     }
                 }
@@ -324,8 +284,100 @@ public struct CustomCategoriesScreenView: View {
     }
 }
 
+private struct EligibleGroupRowView: View {
+    @ObservedObject var coordinator: IOSSessionCoordinator
+    let group: IOSCategoryGroup
+    let metrics: MoveLookMetrics
+
+    var body: some View {
+        let extraSuffix: String = {
+            switch group.category {
+            case .apps: return " · Tìm bản phù hợp"
+            case .wallpaper: return " · Chỉ tệp ảnh"
+            default: return " · \(ViFormatters.formatMb(group.selectedSizeMb))"
+            }
+        }()
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Button {
+                    coordinator.openCategoryItems(group.category)
+                } label: {
+                    HStack(spacing: 12) {
+                        MoveLookIcon(name: group.category.iconName, size: 24)
+                            .frame(width: 38, height: 38)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.category.titleVi)
+                                .font(MoveLookFont.bold(metrics.baseFont))
+                                .foregroundStyle(MoveLookColors.textPrimary)
+                            Text("\(ViFormatters.formatCount(group.selectedCount)) / \(ViFormatters.formatCount(group.totalCount))\(extraSuffix)")
+                                .font(MoveLookFont.regular(metrics.smallFont))
+                                .foregroundStyle(MoveLookColors.textSecondary)
+                        }
+                        Spacer()
+                        MoveLookIcon(name: "next", size: 16)
+                    }
+                    .frame(minHeight: 64)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    coordinator.toggleCategory(group.category)
+                } label: {
+                    TriStateTickView(
+                        state: group.selectedCount <= 0
+                            ? .unchecked
+                            : (group.selectedCount >= group.totalCount ? .checked : .partial)
+                    )
+                    .frame(width: 44, height: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Divider().overlay(MoveLookColors.lineDivider)
+        }
+    }
+}
+
+private struct LimitationBoundaryRowView: View {
+    let limitation: IOSLimitationItem
+    let metrics: MoveLookMetrics
+    let onExplain: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                HStack(spacing: 12) {
+                    MoveLookIcon(name: limitation.iconName, size: 24, tone: .disabled)
+                        .frame(width: 38, height: 38)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(limitation.title)
+                            .font(MoveLookFont.bold(metrics.baseFont))
+                            .foregroundStyle(Color(hex: 0x455670))
+                        Text(limitation.shortWhy)
+                            .font(MoveLookFont.regular(metrics.smallFont))
+                            .foregroundStyle(MoveLookColors.textSecondary)
+                    }
+                    Spacer()
+                }
+                .opacity(0.6)
+                .padding(.vertical, 9)
+
+                Button(action: onExplain) {
+                    MoveLookIcon(name: "alert", size: 21)
+                        .frame(width: 44, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Divider().overlay(MoveLookColors.lineDivider)
+        }
+    }
+}
+
 private struct CustomTabPill: View {
     let title: String
+    let width: CGFloat
     let isActive: Bool
     let metrics: MoveLookMetrics
     let onTap: () -> Void
@@ -334,12 +386,14 @@ private struct CustomTabPill: View {
         Button(action: onTap) {
             Text(title)
                 .font(MoveLookFont.bold(metrics.baseFont * 0.88))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .foregroundStyle(isActive ? MoveLookColors.textPrimary : MoveLookColors.textSecondary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 40)
+                .frame(width: width, height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
                         .fill(isActive ? Color.white : Color.clear)
+                        .shadow(color: isActive ? Color(hex: 0x193263, alpha: 0.07) : .clear, radius: 2, x: 0, y: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -380,6 +434,16 @@ public struct CategoryItemsScreenView: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    if cat == .apps, coordinator.limitationsList.count > 12 {
+                        LimitationBoundaryRowView(limitation: coordinator.limitationsList[12], metrics: metrics) {
+                            coordinator.activeSheet = .limitationWhy(12)
+                        }
+                    } else if cat == .videos, coordinator.limitationsList.count > 13 {
+                        LimitationBoundaryRowView(limitation: coordinator.limitationsList[13], metrics: metrics) {
+                            coordinator.activeSheet = .limitationWhy(13)
+                        }
+                    }
+
                     ForEach(items) { item in
                         Button {
                             coordinator.toggleSingleItem(item.id)

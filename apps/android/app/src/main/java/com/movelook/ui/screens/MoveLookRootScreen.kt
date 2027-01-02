@@ -47,6 +47,7 @@ fun MoveLookRootScreen(
     onPermissionPrimary: () -> Unit = {},
     onPermissionSecondary: () -> Unit = {},
     onSelectPreset: (DataPreset) -> Unit = {},
+    onReturnFromCustom: () -> Unit = { onSelectPreset(DataPreset.All) },
     onSelectCustomTab: (CustomTab) -> Unit = {},
     onToggleSelectAll: () -> Unit = {},
     onOpenCategory: (Int) -> Unit = {},
@@ -72,7 +73,7 @@ fun MoveLookRootScreen(
     onOpenReceivedUri: (String, String?) -> Unit = { _, _ -> },
     onOpenSystemSettings: () -> Unit = {},
     onOpenUsbTetherSettings: () -> Unit = {},
-    onReopenPreviousReport: () -> Unit = {},
+    onReopenPreviousReport: (HistorySummaryEntry?) -> Unit = {},
     onClearHistory: () -> Unit = {},
     onCleanStaging: () -> Unit = {},
 ) {
@@ -363,7 +364,7 @@ fun MoveLookRootScreen(
                 SessionPhase.Custom -> CustomSelectionScreen(
                     state = state,
                     metrics = metrics,
-                    onBackClick = { onSelectPreset(DataPreset.All) },
+                    onBackClick = onReturnFromCustom,
                     onHelpClick = { onOpenSheet(SheetOverlay.Help) },
                     onSelectTab = onSelectCustomTab,
                     onToggleSelectAll = onToggleSelectAll,

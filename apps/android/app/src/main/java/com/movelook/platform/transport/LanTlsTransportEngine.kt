@@ -66,6 +66,13 @@ class LanTlsTransportEngine {
         val paused = AtomicBoolean(false)
         val cableApprovalLatch = java.util.concurrent.CountDownLatch(1)
         val cableApproved = AtomicBoolean(false)
+        val seqCounter = AtomicInteger(0)
+        val lastAckSeq = AtomicInteger(0)
+        val writeLock = Any()
+        @Volatile
+        var activeSocket: SSLSocket? = null
+        @Volatile
+        var dataOut: DataOutputStream? = null
     }
 
     @Volatile
@@ -78,12 +85,6 @@ class LanTlsTransportEngine {
     private var onboardHttpSocket: java.net.ServerSocket? = null
     @Volatile
     private var cableDiscoverySocket: java.net.DatagramSocket? = null
-    @Volatile
-    private var activeSocket: SSLSocket? = null
-    @Volatile
-    private var dataOut: DataOutputStream? = null
-    private val seqCounter = AtomicInteger(0)
-    private val lastAckSeq = AtomicInteger(0)
     private val ticketConsumed = AtomicBoolean(false)
 
     fun setCableDiscoveryEnabled(enabled: Boolean) {
@@ -167,14 +168,13 @@ class LanTlsTransportEngine {
         apkFileProvider: (() -> File?)? = null,
         manifestProvider: () -> List<TransferItemEntry>,
         streamOpener: (TransferItemEntry) -> InputStream,
+        knownLengthOpener: ((TransferItemEntry) -> Pair<InputStream, Long>?)? = null,
         listener: Listener,
     ): MoveLookProtocol.PairingTicket {
         closeQuietly()
         val token = RunToken()
         currentToken = token
         ticketConsumed.set(false)
-        seqCounter.set(0)
-        lastAckSeq.set(0)
 
         val identity = EphemeralTlsIdentity.generate()
         activeIdentity = identity
@@ -241,6 +241,7 @@ class LanTlsTransportEngine {
                 senderPlatform = senderPlatform,
                 manifestProvider = manifestProvider,
                 streamOpener = streamOpener,
+                knownLengthOpener = knownLengthOpener,
                 listener = listener,
             )
         }, "MoveLook-TLS-Sender").apply { isDaemon = true }.start()
@@ -395,12 +396,15 @@ $apkBtn
         senderPlatform: PlatformKind,
         manifestProvider: () -> List<TransferItemEntry>,
         streamOpener: (TransferItemEntry) -> InputStream,
+        knownLengthOpener: ((TransferItemEntry) -> Pair<InputStream, Long>?)?,
         listener: Listener,
     ) {
         try {
             while (!token.cancelled.get() && !srv.isClosed) {
                 val client = (srv.accept() as SSLSocket).apply {
-                    soTimeout = 30_000
+                    soTimeout = 15_000
+                    keepAlive = true
+                    tcpNoDelay = true
                     val preferred = enabledProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
                     if (preferred.isNotEmpty()) enabledProtocols = preferred.toTypedArray()
                 }
@@ -415,6 +419,7 @@ $apkBtn
                         client.startHandshake()
                         val out = DataOutputStream(client.outputStream)
                         sendControl(
+                            token = token,
                             out = out,
                             sessionId = ticket.sessionId,
                             revision = 0,
@@ -440,12 +445,13 @@ $apkBtn
                     senderPlatform = senderPlatform,
                     manifestProvider = manifestProvider,
                     streamOpener = streamOpener,
+                    knownLengthOpener = knownLengthOpener,
                     listener = listener,
                 )
                 return
             }
         } catch (_: Exception) {
-            if (!token.cancelled.get() && activeSocket == null) {
+            if (!token.cancelled.get() && token.activeSocket == null) {
                 listener.onTransportDisconnected("LINK_LOST")
             }
         }
@@ -459,14 +465,15 @@ $apkBtn
         senderPlatform: PlatformKind,
         manifestProvider: () -> List<TransferItemEntry>,
         streamOpener: (TransferItemEntry) -> InputStream,
+        knownLengthOpener: ((TransferItemEntry) -> Pair<InputStream, Long>?)?,
         listener: Listener,
     ) {
         try {
             sock.startHandshake()
             val input = DataInputStream(sock.inputStream)
             val output = DataOutputStream(sock.outputStream)
-            activeSocket = sock
-            dataOut = output
+            token.activeSocket = sock
+            token.dataOut = output
 
             // 1. Verify Receiver HELLO proof
             val first = MoveLookProtocol.readFrameHeader(input)
@@ -474,12 +481,12 @@ $apkBtn
                 first.envelope.type != "HELLO" ||
                 first.envelope.sessionId != ticket.sessionId
             ) {
-                sendControl(output, ticket.sessionId, 0, "ERROR", JSONObject().put("code", "PEER_MISMATCH"))
+                sendControl(token, output, ticket.sessionId, 0, "ERROR", JSONObject().put("code", "PEER_MISMATCH"))
                 sock.closeQuietly()
                 listener.onPairingRejected("PEER_MISMATCH")
                 return
             }
-            lastAckSeq.set(first.envelope.seq)
+            token.lastAckSeq.set(first.envelope.seq)
             val expectedReceiverProof = MoveLookProtocol.computeHandshakeProofHex(
                 nonceHex = ticket.nonceHex,
                 sessionId = ticket.sessionId,
@@ -487,11 +494,11 @@ $apkBtn
             )
             val providedProof = first.envelope.payload.optString("proof", "")
             if (!MessageDigest.isEqual(
-                    providedProof.toByteArray(Charsets.UTF_8),
-                    expectedReceiverProof.toByteArray(Charsets.UTF_8),
+                    providedProof.lowercase().toByteArray(Charsets.UTF_8),
+                    expectedReceiverProof.lowercase().toByteArray(Charsets.UTF_8),
                 )
             ) {
-                sendControl(output, ticket.sessionId, 0, "ERROR", JSONObject().put("code", "PEER_MISMATCH"))
+                sendControl(token, output, ticket.sessionId, 0, "ERROR", JSONObject().put("code", "PEER_MISMATCH"))
                 sock.closeQuietly()
                 listener.onPairingRejected("PEER_MISMATCH")
                 return
@@ -509,6 +516,7 @@ $apkBtn
                 role = "send",
             )
             sendControl(
+                token = token,
                 out = output,
                 sessionId = ticket.sessionId,
                 revision = 0,
@@ -527,7 +535,7 @@ $apkBtn
                 val waited = token.cableApprovalLatch.await(90, java.util.concurrent.TimeUnit.SECONDS)
                 if (!waited || !token.cableApproved.get() || token.cancelled.get()) {
                     runCatching {
-                        sendControl(output, ticket.sessionId, 0, "ERROR", JSONObject().put("code", "PEER_MISMATCH"))
+                        sendControl(token, output, ticket.sessionId, 0, "ERROR", JSONObject().put("code", "PEER_MISMATCH"))
                     }
                     sock.closeQuietly()
                     if (!token.cancelled.get()) {
@@ -537,7 +545,10 @@ $apkBtn
                 }
             }
 
-            sock.soTimeout = 120_000
+            // Disable read timeout after authentication so long Custom selection, Pause, or iCloud video exports never drop!
+            sock.keepAlive = true
+            sock.tcpNoDelay = true
+            sock.soTimeout = 0
             listener.onPeerAuthenticated(receiverName, receiverOs)
 
             // 2. Stream paginated manifest (50 items per page) ONLY after mutual authentication
@@ -562,6 +573,7 @@ $apkBtn
                     )
                 }
                 sendControl(
+                    token = token,
                     out = output,
                     sessionId = ticket.sessionId,
                     revision = 1,
@@ -573,6 +585,7 @@ $apkBtn
                 )
             }
             sendControl(
+                token = token,
                 out = output,
                 sessionId = ticket.sessionId,
                 revision = 1,
@@ -595,7 +608,7 @@ $apkBtn
                 if (frame is MoveLookProtocol.IncomingFrame.Control) {
                     val env = frame.envelope
                     if (env.sessionId != ticket.sessionId) continue
-                    lastAckSeq.set(env.seq)
+                    token.lastAckSeq.set(env.seq)
                     when (env.type) {
                         "PLAN" -> {
                             planRevision = env.revision
@@ -608,6 +621,7 @@ $apkBtn
                                 .sumOf { it.sizeBytes }
                             listener.onPlanReceivedOnSender(ids, planRevision)
                             sendControl(
+                                token = token,
                                 out = output,
                                 sessionId = ticket.sessionId,
                                 revision = planRevision,
@@ -625,6 +639,7 @@ $apkBtn
                                     revision = planRevision,
                                     items = chosenItems,
                                     streamOpener = streamOpener,
+                                    knownLengthOpener = knownLengthOpener,
                                     listener = listener,
                                 )
                             }, "MoveLook-ChunkStreamer").apply { isDaemon = true }.start()
@@ -681,13 +696,15 @@ $apkBtn
                         }
                         "SOURCE_RELEASE" -> {
                             sendControl(
+                                token = token,
                                 out = output,
                                 sessionId = ticket.sessionId,
                                 revision = env.revision,
                                 type = "SOURCE_RELEASE_ACK",
                                 payload = JSONObject().put("released", true),
                             )
-                            listener.onSourceReleasedOnSender(ackedBytes.coerceAtLeast(totalPlannedBytes))
+                            val reportedSentBytes = if (ackedBytes > 0L) ackedBytes else 0L
+                            listener.onSourceReleasedOnSender(reportedSentBytes)
                             closeQuietly()
                             return
                         }
@@ -708,6 +725,7 @@ $apkBtn
         revision: Int,
         items: List<TransferItemEntry>,
         streamOpener: (TransferItemEntry) -> InputStream,
+        knownLengthOpener: ((TransferItemEntry) -> Pair<InputStream, Long>?)?,
         listener: Listener,
     ) {
         try {
@@ -724,11 +742,114 @@ $apkBtn
                 DataCategory.Videos,
             )
             val ordered = items.sortedBy { priorityOrder.indexOf(it.category).let { idx -> if (idx < 0) 99 else idx } }
+            val chunkBuf = ByteArray(MoveLookProtocol.DEFAULT_CHUNK_SIZE)
 
             for (item in ordered) {
                 if (token.cancelled.get()) return
-                // Per-item source open isolation: if one source file was deleted or revoked mid-session,
-                // report VERIFY_RESULT(ok=false) for THIS item only and continue transferring all other items!
+                // Fast-path single-pass streaming when exact byte size is known via fstat/AFD (0 pre-read freeze on multi-GB 4K videos!)
+                val fastPair = try {
+                    knownLengthOpener?.invoke(item)
+                } catch (_: Exception) {
+                    null
+                }
+                if (fastPair != null && fastPair.second >= 0L) {
+                    val (fastStream, exactLen) = fastPair
+                    var streamFailedBeforeFirstChunk = true
+                    try {
+                        fastStream.use { input ->
+                            val fullMd = MessageDigest.getInstance("SHA-256")
+                            if (exactLen == 0L) {
+                                waitIfPaused(token)
+                                if (token.cancelled.get()) return
+                                val emptySha = EphemeralTlsIdentity.toHex(fullMd.digest())
+                                streamFailedBeforeFirstChunk = false
+                                writeBinaryChunk(
+                                    token = token,
+                                    out = output,
+                                    header = MoveLookProtocol.ChunkHeader(
+                                        sessionId = sessionId,
+                                        revision = revision,
+                                        itemId = item.id,
+                                        chunkIndex = 0,
+                                        offsetBytes = 0L,
+                                        lengthBytes = 0,
+                                        chunkSha256Hex = emptySha,
+                                        itemTotalBytes = 0L,
+                                        itemSha256Hex = emptySha,
+                                    ),
+                                    chunkBytes = ByteArray(0),
+                                    length = 0,
+                                )
+                            } else {
+                                var offset = 0L
+                                var chunkIdx = 0
+                                while (offset < exactLen && !token.cancelled.get()) {
+                                    waitIfPaused(token)
+                                    if (token.cancelled.get()) return
+                                    val want = minOf(chunkBuf.size.toLong(), exactLen - offset).toInt()
+                                    var readSoFar = 0
+                                    while (readSoFar < want) {
+                                        val r = input.read(chunkBuf, readSoFar, want - readSoFar)
+                                        if (r <= 0) break
+                                        readSoFar += r
+                                    }
+                                    if (readSoFar <= 0) {
+                                        throw IllegalStateException("Premature EOF on source item ${item.id}")
+                                    }
+                                    fullMd.update(chunkBuf, 0, readSoFar)
+                                    val chunkSha = EphemeralTlsIdentity.toHex(
+                                        MessageDigest.getInstance("SHA-256").apply {
+                                            update(chunkBuf, 0, readSoFar)
+                                        }.digest()
+                                    )
+                                    val isLast = (offset + readSoFar) >= exactLen
+                                    val finalItemSha = if (isLast) EphemeralTlsIdentity.toHex(fullMd.digest()) else null
+                                    streamFailedBeforeFirstChunk = false
+                                    writeBinaryChunk(
+                                        token = token,
+                                        out = output,
+                                        header = MoveLookProtocol.ChunkHeader(
+                                            sessionId = sessionId,
+                                            revision = revision,
+                                            itemId = item.id,
+                                            chunkIndex = chunkIdx,
+                                            offsetBytes = offset,
+                                            lengthBytes = readSoFar,
+                                            chunkSha256Hex = chunkSha,
+                                            itemTotalBytes = exactLen,
+                                            itemSha256Hex = finalItemSha,
+                                        ),
+                                        chunkBytes = chunkBuf,
+                                        length = readSoFar,
+                                    )
+                                    offset += readSoFar
+                                    chunkIdx++
+                                }
+                            }
+                        }
+                        continue
+                    } catch (e: Exception) {
+                        if (streamFailedBeforeFirstChunk) {
+                            sendControl(
+                                token = token,
+                                out = output,
+                                sessionId = sessionId,
+                                revision = revision,
+                                type = "VERIFY_RESULT",
+                                payload = JSONObject().apply {
+                                    put("itemId", item.id)
+                                    put("ok", false)
+                                    put("reason", "SOURCE_CHANGED")
+                                },
+                            )
+                            continue
+                        } else {
+                            throw e
+                        }
+                    }
+                }
+
+                // Fallback 2-pass path for virtual/unknown-length streams
                 val (itemShaHex, actualLen) = try {
                     val fullMd = MessageDigest.getInstance("SHA-256")
                     var len = 0L
@@ -744,6 +865,7 @@ $apkBtn
                     EphemeralTlsIdentity.toHex(fullMd.digest()) to len
                 } catch (_: Exception) {
                     sendControl(
+                        token = token,
                         out = output,
                         sessionId = sessionId,
                         revision = revision,
@@ -761,6 +883,7 @@ $apkBtn
                     waitIfPaused(token)
                     if (token.cancelled.get()) return
                     writeBinaryChunk(
+                        token = token,
                         out = output,
                         header = MoveLookProtocol.ChunkHeader(
                             sessionId = sessionId,
@@ -780,7 +903,6 @@ $apkBtn
                 }
 
                 streamOpener(item).use { input ->
-                    val chunkBuf = ByteArray(MoveLookProtocol.DEFAULT_CHUNK_SIZE)
                     var offset = 0L
                     var chunkIdx = 0
                     while (offset < actualLen && !token.cancelled.get()) {
@@ -801,6 +923,7 @@ $apkBtn
                         )
                         val isLast = (offset + readSoFar) >= actualLen
                         writeBinaryChunk(
+                            token = token,
                             out = output,
                             header = MoveLookProtocol.ChunkHeader(
                                 sessionId = sessionId,
@@ -843,8 +966,6 @@ $apkBtn
         closeQuietly()
         val token = RunToken()
         currentToken = token
-        seqCounter.set(0)
-        lastAckSeq.set(0)
         activeTicket = ticket
 
         if (ticket.isExpired()) {
@@ -862,8 +983,10 @@ $apkBtn
                         val s = (sslCtx.socketFactory.createSocket() as SSLSocket).apply {
                             val preferred = enabledProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
                             if (preferred.isNotEmpty()) enabledProtocols = preferred.toTypedArray()
+                            keepAlive = true
+                            tcpNoDelay = true
                             connect(InetSocketAddress(ip, ticket.port), 2_800)
-                            soTimeout = 30_000
+                            soTimeout = if (viaCable) 95_000 else 15_000
                             startHandshake()
                         }
                         connectedSock = s
@@ -880,8 +1003,8 @@ $apkBtn
 
                 val input = DataInputStream(sock.inputStream)
                 val output = DataOutputStream(sock.outputStream)
-                activeSocket = sock
-                dataOut = output
+                token.activeSocket = sock
+                token.dataOut = output
 
                 // 1. Send Receiver HELLO with single-use nonce HMAC proof
                 val receiverProof = MoveLookProtocol.computeHandshakeProofHex(
@@ -890,6 +1013,7 @@ $apkBtn
                     role = "receive",
                 )
                 sendControl(
+                    token = token,
                     out = output,
                     sessionId = ticket.sessionId,
                     revision = 0,
@@ -922,19 +1046,21 @@ $apkBtn
                 val actualSenderProof = reply.envelope.payload.optString("proof", "")
                 if (reply.envelope.type != "HELLO" ||
                     !MessageDigest.isEqual(
-                        actualSenderProof.toByteArray(Charsets.UTF_8),
-                        expectedSenderProof.toByteArray(Charsets.UTF_8),
+                        actualSenderProof.lowercase().toByteArray(Charsets.UTF_8),
+                        expectedSenderProof.lowercase().toByteArray(Charsets.UTF_8),
                     )
                 ) {
                     sock.closeQuietly()
                     listener.onPairingRejected("PEER_MISMATCH")
                     return@Thread
                 }
-                lastAckSeq.set(reply.envelope.seq)
+                token.lastAckSeq.set(reply.envelope.seq)
                 val senderName = reply.envelope.payload.optString("deviceName", ticket.senderName)
                 val senderOsStr = reply.envelope.payload.optString("os", ticket.senderOs)
                 val senderPlatform = if (senderOsStr.equals("iOS", true)) PlatformKind.IOS else PlatformKind.Android
-                sock.soTimeout = 120_000
+                sock.keepAlive = true
+                sock.tcpNoDelay = true
+                sock.soTimeout = 0
                 listener.onPeerAuthenticated(senderName, senderPlatform)
 
                 // 3. Receiver main frame loop: MANIFEST_PAGE -> MANIFEST_END -> READY -> binary chunks
@@ -959,7 +1085,7 @@ $apkBtn
                         is MoveLookProtocol.IncomingFrame.Control -> {
                             val env = frame.envelope
                             if (env.sessionId != ticket.sessionId) continue
-                            lastAckSeq.set(env.seq)
+                            token.lastAckSeq.set(env.seq)
                             when (env.type) {
                                 "ERROR" -> {
                                     val code = env.payload.optString("code", "PEER_MISMATCH")
@@ -1154,6 +1280,7 @@ $apkBtn
                             val catDoneCount = doneByCategory[item.category] ?: 0
                             val effectiveTotal = maxOf(receivedDurableBytes, totalPlannedBytes)
                             sendControl(
+                                token = token,
                                 out = output,
                                 sessionId = ticket.sessionId,
                                 revision = hdr.revision,
@@ -1204,10 +1331,12 @@ $apkBtn
     fun sendApprovedPlanFromReceiver(sessionId: String, revision: Int, selectedIds: List<String>) {
         approvedPlanIdsOnReceiver = selectedIds
         approvedPlanSetOnReceiver = selectedIds.toHashSet()
-        val out = dataOut ?: return
+        val tok = currentToken
+        val out = tok.dataOut ?: return
         Thread({
             try {
                 sendControl(
+                    token = tok,
                     out = out,
                     sessionId = sessionId,
                     revision = revision,
@@ -1219,16 +1348,18 @@ $apkBtn
         }, "MoveLook-SendPlan").start()
     }
 
-    fun sendSourceReleaseFromReceiver(sessionId: String, revision: Int) {
-        val out = dataOut ?: return
+    fun sendSourceReleaseFromReceiver(sessionId: String, revision: Int, verifiedAll: Boolean = true) {
+        val tok = currentToken
+        val out = tok.dataOut ?: return
         Thread({
             try {
                 sendControl(
+                    token = tok,
                     out = out,
                     sessionId = sessionId,
                     revision = revision,
                     type = "SOURCE_RELEASE",
-                    payload = JSONObject().put("verifiedAll", true),
+                    payload = JSONObject().put("verifiedAll", verifiedAll),
                 )
             } catch (_: Exception) {
             }
@@ -1236,11 +1367,13 @@ $apkBtn
     }
 
     fun setPaused(sessionId: String, revision: Int, paused: Boolean) {
-        currentToken.paused.set(paused)
-        val out = dataOut ?: return
+        val tok = currentToken
+        tok.paused.set(paused)
+        val out = tok.dataOut ?: return
         Thread({
             try {
                 sendControl(
+                    token = tok,
                     out = out,
                     sessionId = sessionId,
                     revision = revision,
@@ -1257,11 +1390,11 @@ $apkBtn
         tok.cancelled.set(true)
         tok.paused.set(false)
         tok.cableApprovalLatch.countDown()
-        val out = dataOut
+        val out = tok.dataOut
         if (out != null && sessionId.length >= 16) {
             Thread({
                 try {
-                    sendControl(out, sessionId, revision, "CANCEL", JSONObject())
+                    sendControl(tok, out, sessionId, revision, "CANCEL", JSONObject())
                 } catch (_: Exception) {
                 } finally {
                     closeQuietly()
@@ -1272,40 +1405,44 @@ $apkBtn
         }
     }
 
-    @Synchronized
     private fun sendControl(
+        token: RunToken,
         out: DataOutputStream,
         sessionId: String,
         revision: Int,
         type: String,
         payload: JSONObject,
     ) {
-        val env = MoveLookProtocol.ControlEnvelope.create(
-            sessionId = sessionId,
-            seq = seqCounter.incrementAndGet(),
-            ack = lastAckSeq.get(),
-            revision = revision,
-            type = type,
-            payload = payload,
-        )
-        MoveLookProtocol.writeControlFrame(out, env)
+        synchronized(token.writeLock) {
+            val env = MoveLookProtocol.ControlEnvelope.create(
+                sessionId = sessionId,
+                seq = token.seqCounter.incrementAndGet(),
+                ack = token.lastAckSeq.get(),
+                revision = revision,
+                type = type,
+                payload = payload,
+            )
+            MoveLookProtocol.writeControlFrame(out, env)
+        }
     }
 
-    @Synchronized
     private fun writeBinaryChunk(
+        token: RunToken,
         out: DataOutputStream,
         header: MoveLookProtocol.ChunkHeader,
         chunkBytes: ByteArray,
         length: Int,
     ) {
-        val hdrBytes = header.toJsonBytes()
-        out.writeByte(MoveLookProtocol.FRAME_BINARY_CHUNK)
-        out.writeInt(hdrBytes.size)
-        out.write(hdrBytes)
-        if (length > 0) {
-            out.write(chunkBytes, 0, length)
+        synchronized(token.writeLock) {
+            val hdrBytes = header.toJsonBytes()
+            out.writeByte(MoveLookProtocol.FRAME_BINARY_CHUNK)
+            out.writeInt(hdrBytes.size)
+            out.write(hdrBytes)
+            if (length > 0) {
+                out.write(chunkBytes, 0, length)
+            }
+            out.flush()
         }
-        out.flush()
     }
 
     private fun waitIfPaused(token: RunToken) {
@@ -1456,9 +1593,9 @@ $apkBtn
         tok.cableApprovalLatch.countDown()
         activeIdentity = null
         activeTicket = null
-        dataOut = null
-        activeSocket.closeQuietly()
-        activeSocket = null
+        tok.dataOut = null
+        tok.activeSocket.closeQuietly()
+        tok.activeSocket = null
         serverSocket.closeQuietly()
         serverSocket = null
         onboardHttpSocket.closeQuietly()

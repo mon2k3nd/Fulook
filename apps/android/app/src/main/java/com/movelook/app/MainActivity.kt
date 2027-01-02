@@ -15,7 +15,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.movelook.core.model.SessionPhase
@@ -26,6 +28,7 @@ import com.movelook.ui.theme.MoveLookTheme
 class MainActivity : ComponentActivity() {
 
     private lateinit var coordinator: SessionCoordinator
+    private var incomingDeepLink by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -42,7 +45,7 @@ class MainActivity : ComponentActivity() {
 
         coordinator = (application as MoveLookApplication).sessionCoordinator
         if (savedInstanceState == null) {
-            intent?.dataString?.let { coordinator.handleIncomingPairingDeepLink(it) }
+            incomingDeepLink = intent?.dataString
         }
 
         setContent {
@@ -51,6 +54,8 @@ class MainActivity : ComponentActivity() {
                 MoveLookAppHost(
                     activity = this@MainActivity,
                     coordinator = coordinator,
+                    deepLinkUri = incomingDeepLink,
+                    onDeepLinkConsumed = { incomingDeepLink = null },
                 )
             }
         }
@@ -66,9 +71,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (::coordinator.isInitialized) {
-            intent.dataString?.let { coordinator.handleIncomingPairingDeepLink(it) }
-        }
+        intent.dataString?.let { incomingDeepLink = it }
     }
 
     private fun isSystemAnimatorDisabled(): Boolean {
@@ -89,6 +92,8 @@ class MainActivity : ComponentActivity() {
 private fun MoveLookAppHost(
     activity: ComponentActivity,
     coordinator: SessionCoordinator,
+    deepLinkUri: String? = null,
+    onDeepLinkConsumed: () -> Unit = {},
 ) {
     val state by coordinator.uiState.collectAsState()
 
@@ -113,6 +118,18 @@ private fun MoveLookAppHost(
     }
     launchPermissions = { perms -> permissionsLauncher.launch(perms) }
 
+    androidx.compose.runtime.LaunchedEffect(deepLinkUri) {
+        if (!deepLinkUri.isNullOrBlank()) {
+            val raw = deepLinkUri
+            onDeepLinkConsumed()
+            coordinator.handleIncomingPairingDeepLink(
+                rawUri = raw,
+                activity = activity,
+                requestPermissionsLauncher = launchPermissions,
+            )
+        }
+    }
+
     val settingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
@@ -133,7 +150,7 @@ private fun MoveLookAppHost(
             state.sheetType != null -> coordinator.openSheet(null)
             state.phase == SessionPhase.Items -> coordinator.returnFromCategoryItems()
             state.phase == SessionPhase.Review -> coordinator.backFromReview()
-            state.phase == SessionPhase.Custom -> coordinator.selectPreset(com.movelook.core.model.DataPreset.All)
+            state.phase == SessionPhase.Custom -> coordinator.returnFromCustomToPick()
             state.phase == SessionPhase.Report -> coordinator.finishAndCloseReport()
             state.phase in setOf(SessionPhase.Pair, SessionPhase.Access, SessionPhase.Cable) ->
                 coordinator.confirmCancelSession()
@@ -171,7 +188,10 @@ private fun MoveLookAppHost(
         },
         onPermissionSecondary = {
             if (state.currentPermissionPrompt?.key == "cam") {
-                coordinator.onUsbCableAction()
+                coordinator.switchToUsbFromCameraPermission(
+                    activity = activity,
+                    requestPermissionsLauncher = launchPermissions,
+                )
             } else {
                 coordinator.skipCurrentPermission(
                     activity = activity,
@@ -180,6 +200,7 @@ private fun MoveLookAppHost(
             }
         },
         onSelectPreset = coordinator::selectPreset,
+        onReturnFromCustom = coordinator::returnFromCustomToPick,
         onSelectCustomTab = coordinator::selectCustomTab,
         onToggleSelectAll = coordinator::toggleSelectEveryEligibleItem,
         onOpenCategory = coordinator::openCategoryItems,
