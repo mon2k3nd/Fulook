@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="staging/" />
+    <exclude domain="database" path="movelook_journal.db" />
+    <exclude domain="sharedpref" path="movelook_secrets.xml" />
+</full-backup-content>

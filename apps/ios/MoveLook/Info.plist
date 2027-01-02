@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>vi</string>
+	<key>CFBundleDisplayName</key>
+	<string>MoveLook</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>MoveLook</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>31</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Manrope-400.ttf</string>
+		<string>Manrope-700.ttf</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Quét mã trên máy gửi để kết nối hai điện thoại.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Kết nối trực tiếp hai điện thoại để chuyển dữ liệu bạn chọn.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_movelook._tcp</string>
+	</array>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Đọc ảnh và video bạn chọn để chuyển sang điện thoại nhận.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Lưu ảnh và video đã nhận vào thư viện.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Chuyển các liên hệ bạn chọn giữa hai máy.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Đọc và ghi các sự kiện lịch bạn chọn khi chuyển dữ liệu.</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>Lưu các sự kiện lịch đã nhận vào Lịch.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Chuyển các sự kiện lịch bạn chọn giữa hai máy.</string>
+</dict>
+</plist>

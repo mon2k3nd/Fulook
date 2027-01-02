@@ -1,0 +1,1444 @@
+package com.movelook.core.session
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import com.movelook.core.journal.SessionJournalDb
+import com.movelook.core.model.*
+import com.movelook.core.protocol.MoveLookProtocol
+import com.movelook.platform.notifications.NotificationRouter
+import com.movelook.platform.notifications.TransferForegroundService
+import com.movelook.platform.permissions.PermissionBroker
+import com.movelook.platform.storage.AndroidStorageAdapters
+import com.movelook.platform.transport.LanTlsTransportEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+/**
+ * Single serialized SessionCoordinator driving immutable SessionUiState snapshots.
+ * Zero fake timers, zero mock fixtures in release, 100% real OS permissions,
+ * TLS 1.3 LAN pairing, streaming chunk verification, MediaStore/Downloads read-back checks,
+ * and durable SQLite journal report accounting.
+ */
+class SessionCoordinator(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val permissionBroker = PermissionBroker(appContext)
+    val storageAdapters = AndroidStorageAdapters(appContext)
+    val journalDb = SessionJournalDb(appContext)
+    private val transport = LanTlsTransportEngine()
+
+    private val localName: String = resolveRealDeviceName(appContext)
+
+    private val _uiState = MutableStateFlow(
+        SessionUiState(
+            localDeviceName = localName,
+            usbSupported = permissionBroker.isUsbHostDataSupported(),
+            historyEntries = journalDb.loadHistorySummaries(ViFormatters::formatBytes),
+            cleanableStagingBytes = storageAdapters.measureInactiveStagingBytes(null),
+        )
+    )
+    val uiState: StateFlow<SessionUiState> = _uiState.asStateFlow()
+
+    // Session working state
+    private var currentSessionId: String = ""
+    private var currentRevision: Int = 1
+    private var useCable: Boolean = false
+    private var activePermissionStep: PermissionBroker.CapabilityStep? = null
+    private var senderManifestItems: List<TransferItemEntry> = emptyList()
+    private val discoveredItemsById = LinkedHashMap<String, TransferItemEntry>()
+    private val customSelectionById = ConcurrentHashMap<String, Boolean>()
+    private val stagedFilesToVerify = ConcurrentHashMap<String, Pair<File, String>>()
+    private val committedResults = ConcurrentHashMap<String, AndroidStorageAdapters.CommitVerificationResult>()
+    private val userMarkedFollowUps = ConcurrentHashMap.newKeySet<String>()
+    private var transferStartElapsedMs: Long = 0L
+    private var lastValidReport: ReportUiModel? = null
+
+    fun markIntroCompleted() {
+        _uiState.update { it.copy(introCompleted = true) }
+    }
+
+    /**
+     * Triggered when user taps "Gửi" or "Nhận" on H01.
+     * Immediately evaluates real OS permissions in sequence (one system callback at a time).
+     */
+    fun selectRoleAndStart(
+        role: DeviceRole,
+        activity: Activity?,
+        requestPermissionsLauncher: (Array<String>) -> Unit,
+    ) {
+        permissionBroker.resetSessionSkips()
+        useCable = false
+        currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
+        currentRevision = 1
+        discoveredItemsById.clear()
+        customSelectionById.clear()
+        stagedFilesToVerify.clear()
+        committedResults.clear()
+        userMarkedFollowUps.clear()
+
+        _uiState.update {
+            it.copy(
+                sessionId = currentSessionId,
+                role = role,
+                senderPlatform = PlatformKind.Android,
+                receiverPlatform = PlatformKind.Android,
+                usbSupported = permissionBroker.isUsbHostDataSupported(),
+                pairingErrorCode = null,
+                qrExpired = false,
+                paused = false,
+                sheetType = null,
+            )
+        }
+        advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+    }
+
+    fun onSystemPermissionCallback(
+        activity: Activity?,
+        requestPermissionsLauncher: (Array<String>) -> Unit,
+    ) {
+        val step = activePermissionStep ?: run {
+            advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+            return
+        }
+        val role = _uiState.value.role
+        if (permissionBroker.isStepGranted(step, role)) {
+            activePermissionStep = null
+            advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+        } else {
+            // Pause permission chain at this exact denied capability — NEVER auto-loop!
+            val promptUi = permissionBroker.buildDeniedPromptUi(activity, step, role)
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Access,
+                    currentPermissionPrompt = promptUi,
+                )
+            }
+        }
+    }
+
+    fun retryCurrentPermission(
+        activity: Activity?,
+        requestPermissionsLauncher: (Array<String>) -> Unit,
+        openAppSettingsLauncher: () -> Unit,
+    ) {
+        val step = activePermissionStep ?: return
+        val role = _uiState.value.role
+        if (permissionBroker.isStepGranted(step, role)) {
+            activePermissionStep = null
+            advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+            return
+        }
+        if (permissionBroker.isBlockedInSettings(activity, step, role)) {
+            openAppSettingsLauncher()
+        } else {
+            val perms = step.androidPermissions(role).toTypedArray()
+            permissionBroker.markPrompted(step.key)
+            requestPermissionsLauncher(perms)
+        }
+    }
+
+    fun onReturnedFromAppSettings(
+        activity: Activity?,
+        requestPermissionsLauncher: (Array<String>) -> Unit,
+    ) {
+        val step = activePermissionStep ?: return
+        val role = _uiState.value.role
+        if (permissionBroker.isStepGranted(step, role)) {
+            activePermissionStep = null
+            advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+        } else {
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Access,
+                    currentPermissionPrompt = permissionBroker.buildDeniedPromptUi(activity, step, role),
+                )
+            }
+        }
+    }
+
+    fun skipCurrentPermission(
+        activity: Activity?,
+        requestPermissionsLauncher: (Array<String>) -> Unit,
+    ) {
+        val step = activePermissionStep ?: return
+        permissionBroker.skipCapability(step.key)
+        activePermissionStep = null
+        advancePermissionsOrEnterPairing(activity, requestPermissionsLauncher)
+    }
+
+    private fun advancePermissionsOrEnterPairing(
+        activity: Activity?,
+        requestPermissionsLauncher: (Array<String>) -> Unit,
+    ) {
+        val role = _uiState.value.role
+        val next = permissionBroker.nextUnresolvedStep(role, useCable)
+        if (next != null) {
+            activePermissionStep = next
+            if (permissionBroker.isBlockedInSettings(activity, next, role)) {
+                _uiState.update {
+                    it.copy(
+                        phase = SessionPhase.Access,
+                        currentPermissionPrompt = permissionBroker.buildDeniedPromptUi(activity, next, role),
+                    )
+                }
+            } else {
+                permissionBroker.markPrompted(next.key)
+                requestPermissionsLauncher(next.androidPermissions(role).toTypedArray())
+            }
+            return
+        }
+
+        // All required/unskipped permissions resolved -> proceed to Pairing!
+        if (role == DeviceRole.Sender) {
+            prepareSenderAndShowQr()
+        } else {
+            _uiState.update {
+                it.copy(
+                    phase = if (useCable) SessionPhase.Cable else SessionPhase.Pair,
+                    currentPermissionPrompt = null,
+                    qrPayload = null,
+                    pairingErrorCode = null,
+                )
+            }
+        }
+    }
+
+    fun onUserPickedAdditionalFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            storageAdapters.addUserPickedUris(uris)
+            if (_uiState.value.role == DeviceRole.Sender && _uiState.value.phase == SessionPhase.Pair) {
+                prepareSenderAndShowQr()
+            }
+        }
+    }
+
+    private fun prepareSenderAndShowQr() {
+        scope.launch(Dispatchers.IO) {
+            val scanned = storageAdapters.scanPermittedResources(
+                skipMedia = permissionBroker.isSkipped("media"),
+                skipContacts = permissionBroker.isSkipped("people"),
+                skipCalendar = permissionBroker.isSkipped("calendar"),
+            )
+            senderManifestItems = scanned
+            val ticket = transport.startSenderServer(
+                sessionId = currentSessionId,
+                senderName = localName,
+                senderPlatform = PlatformKind.Android,
+                apkFileProvider = {
+                    runCatching { File(appContext.applicationInfo.sourceDir) }
+                        .getOrNull()
+                        ?.takeIf { it.isFile && it.canRead() }
+                },
+                manifestProvider = { senderManifestItems },
+                streamOpener = { item -> storageAdapters.openSourceStream(item) },
+                listener = transportListener,
+            )
+            _uiState.update {
+                it.copy(
+                    phase = if (useCable) SessionPhase.Cable else SessionPhase.Pair,
+                    currentPermissionPrompt = null,
+                    qrPayload = ticket.encodeQrString(),
+                    qrExpired = false,
+                    pairingErrorCode = null,
+                    cableCheckedUnsupported = false,
+                    selectedItemCount = scanned.count { e -> e.category != DataCategory.Apps },
+                )
+            }
+        }
+    }
+
+    fun onUsbCableAction() {
+        val state = _uiState.value
+        if (state.phase != SessionPhase.Cable) {
+            useCable = true
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Cable,
+                    cableCheckedUnsupported = false,
+                    pairingErrorCode = null,
+                )
+            }
+            return
+        }
+        // User tapped "Đã nối cáp" on K10 -> verify real UsbManager bulk data capability
+        val supported = permissionBroker.isUsbHostDataSupported()
+        _uiState.update {
+            it.copy(
+                usbSupported = supported,
+                cableCheckedUnsupported = !supported,
+            )
+        }
+    }
+
+    fun onQrOrReturnFromCableAction() {
+        val state = _uiState.value
+        useCable = false
+        if (state.phase == SessionPhase.Cable) {
+            if (state.role == DeviceRole.Sender && (state.qrPayload.isNullOrBlank() || state.qrExpired)) {
+                currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
+                prepareSenderAndShowQr()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        phase = SessionPhase.Pair,
+                        cableCheckedUnsupported = false,
+                        pairingErrorCode = null,
+                    )
+                }
+            }
+            return
+        }
+        if (state.role == DeviceRole.Sender) {
+            currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
+            prepareSenderAndShowQr()
+        } else {
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Pair,
+                    qrExpired = false,
+                    pairingErrorCode = null,
+                )
+            }
+        }
+    }
+
+    fun handleIncomingPairingDeepLink(rawUri: String) {
+        val ticket = MoveLookProtocol.PairingTicket.parseQrString(rawUri) ?: return
+        useCable = false
+        _uiState.update {
+            it.copy(
+                role = DeviceRole.Receiver,
+                phase = SessionPhase.Pair,
+                pairingErrorCode = null,
+                qrExpired = false,
+            )
+        }
+        onReceiverQrScanned(rawUri)
+        if (ticket.isExpired()) {
+            _uiState.update { it.copy(pairingErrorCode = "PAIR_EXPIRED") }
+        }
+    }
+
+    fun regenerateSenderQr() {
+        onQrOrReturnFromCableAction()
+    }
+
+    /**
+     * Triggered when Receiver CameraX + ZXing decodes a live QR string from Sender.
+     */
+    fun onReceiverQrScanned(rawQr: String) {
+        val state = _uiState.value
+        if (state.role != DeviceRole.Receiver || state.phase != SessionPhase.Pair) return
+        val ticket = MoveLookProtocol.PairingTicket.parseQrString(rawQr)
+        if (ticket == null) {
+            _uiState.update { it.copy(pairingErrorCode = "PEER_MISMATCH") }
+            return
+        }
+        if (ticket.isExpired()) {
+            _uiState.update { it.copy(pairingErrorCode = "PAIR_EXPIRED") }
+            return
+        }
+
+        currentSessionId = ticket.sessionId
+        val senderOs = if (ticket.senderOs.equals("iOS", true)) PlatformKind.IOS else PlatformKind.Android
+        discoveredItemsById.clear()
+        customSelectionById.clear()
+        stagedFilesToVerify.clear()
+        committedResults.clear()
+
+        _uiState.update {
+            it.copy(
+                sessionId = ticket.sessionId,
+                phase = SessionPhase.Link,
+                peerDeviceName = ticket.senderName,
+                senderPlatform = senderOs,
+                receiverPlatform = PlatformKind.Android,
+                pairingErrorCode = null,
+            )
+        }
+
+        transport.connectReceiverToSender(
+            ticket = ticket,
+            receiverName = localName,
+            receiverPlatform = PlatformKind.Android,
+            stagingFileProvider = { itemId -> storageAdapters.stagingFileForItem(ticket.sessionId, itemId) },
+            onChunkDurableRecord = { rev, itemId, idx, off, len, digest ->
+                if (len > 0) {
+                    journalDb.recordDurableChunk(ticket.sessionId, rev, itemId, idx, off, len, digest)
+                }
+            },
+            listener = transportListener,
+        )
+    }
+
+    fun selectPreset(preset: DataPreset) {
+        if (preset == DataPreset.Custom) {
+            _uiState.update {
+                recomputePlanMetrics(
+                    it.copy(
+                        preset = DataPreset.Custom,
+                        customTab = CustomTab.All,
+                        phase = SessionPhase.Custom,
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update { recomputePlanMetrics(it.copy(preset = preset)) }
+    }
+
+    fun selectCustomTab(tab: CustomTab) {
+        _uiState.update { it.copy(customTab = tab) }
+    }
+
+    fun toggleCategoryGroupSelection(category: DataCategory) {
+        val catItems = discoveredItemsById.values.filter { it.category == category }
+        val allSelected = catItems.all { customSelectionById[it.id] != false }
+        val newTarget = !allSelected
+        catItems.forEach { customSelectionById[it.id] = newTarget }
+        _uiState.update { recomputePlanMetrics(it.copy(preset = DataPreset.Custom)) }
+    }
+
+    fun toggleSelectEveryEligibleItem() {
+        val allItems = discoveredItemsById.values
+        val allOn = allItems.all { customSelectionById[it.id] != false }
+        val next = !allOn
+        allItems.forEach { customSelectionById[it.id] = next }
+        _uiState.update { recomputePlanMetrics(it.copy(preset = DataPreset.Custom)) }
+    }
+
+    fun openCategoryItems(categoryIndex: Int) {
+        _uiState.update {
+            recomputePlanMetrics(
+                it.copy(
+                    preset = DataPreset.Custom,
+                    activeCategoryIndex = categoryIndex,
+                    phase = SessionPhase.Items,
+                )
+            )
+        }
+    }
+
+    fun returnFromCategoryItems() {
+        _uiState.update { recomputePlanMetrics(it.copy(phase = SessionPhase.Custom)) }
+    }
+
+    fun toggleSingleItem(itemId: String) {
+        val cur = customSelectionById[itemId] != false
+        customSelectionById[itemId] = !cur
+        _uiState.update { recomputePlanMetrics(it.copy(preset = DataPreset.Custom)) }
+    }
+
+    fun toggleAllItemsInActiveCategory() {
+        val cat = DataCategory.fromIndex(_uiState.value.activeCategoryIndex)
+        toggleCategoryGroupSelection(cat)
+    }
+
+    fun proceedToReview() {
+        _uiState.update { recomputePlanMetrics(it.copy(phase = SessionPhase.Review)) }
+    }
+
+    fun backFromReview() {
+        _uiState.update {
+            it.copy(phase = if (it.preset == DataPreset.Custom) SessionPhase.Custom else SessionPhase.Pick)
+        }
+    }
+
+    /**
+     * Freezes approved revision on Receiver, verifies available storage, records planned items in SQLite journal,
+     * starts Foreground Service, and dispatches PLAN to Sender over TLS.
+     */
+    fun approvePlanAndStartTransfer() {
+        val state = _uiState.value
+        val selectedItems = resolveSelectedItems(state.preset)
+        val requiredBytes = selectedItems
+            .filter { it.category != DataCategory.Apps }
+            .sumOf { it.sizeBytes }
+        // Account for staging + destination headroom
+        val availBytes = storageAdapters.availableStorageBytes()
+        if (requiredBytes > 0L && availBytes < requiredBytes + 8L * 1024L * 1024L) {
+            val shortfallMb = (requiredBytes + 8L * 1024L * 1024L - availBytes).toDouble() / 1_000_000.0
+            _uiState.update { it.copy(insufficientStorageShortfallMb = shortfallMb.coerceAtLeast(1.0)) }
+            return
+        }
+
+        currentRevision++
+        transferStartElapsedMs = SystemClock.elapsedRealtime()
+
+        scope.launch(Dispatchers.IO) {
+            journalDb.upsertSession(
+                sessionId = currentSessionId,
+                role = DeviceRole.Receiver,
+                peerRef = state.peerDeviceName.ifBlank { "peer" },
+                peerName = state.peerDeviceName,
+                peerOs = state.senderPlatform.displayName,
+                phase = "run",
+                revision = currentRevision,
+            )
+            selectedItems.filter { it.category != DataCategory.Apps }.forEach { item ->
+                journalDb.registerPlannedItem(
+                    sessionId = currentSessionId,
+                    revision = currentRevision,
+                    itemId = item.id,
+                    kind = item.category.iconName,
+                    groupIdx = item.category.index,
+                    relFolder = item.relativePath,
+                    sourceRef = item.id,
+                    expectedBytes = item.sizeBytes,
+                )
+            }
+            TransferForegroundService.start(
+                context = appContext,
+                sessionId = currentSessionId,
+                title = "Đang nhận",
+                subtitle = "Đang nhận dữ liệu từ ${state.peerDeviceName}",
+            )
+            transport.sendApprovedPlanFromReceiver(
+                sessionId = currentSessionId,
+                revision = currentRevision,
+                selectedIds = selectedItems.map { it.id },
+            )
+        }
+
+        val firstGroup = selectedItems.firstOrNull()?.category ?: DataCategory.Photos
+        val firstGroupCount = selectedItems.count { it.category == firstGroup }
+        _uiState.update {
+            it.copy(
+                phase = SessionPhase.Run,
+                insufficientStorageShortfallMb = 0.0,
+                paused = false,
+                transferPercent = 0,
+                transferEtaText = "Đang đo tốc độ truyền",
+                activeGroupTitle = firstGroup.titleVi,
+                activeGroupProgressText = "0 / ${ViFormatters.formatCount(firstGroupCount)}",
+                activeGroupFraction = 0f,
+                bytesProgressText = "0 MB / ${ViFormatters.formatBytes(requiredBytes)}",
+                readyStagedText = "0 mục đã lưu tạm",
+                hasReadyStagedPill = true,
+            )
+        }
+    }
+
+    fun togglePauseResume() {
+        val nextPaused = !_uiState.value.paused
+        transport.setPaused(currentSessionId, currentRevision, nextPaused)
+        _uiState.update {
+            it.copy(
+                paused = nextPaused,
+                transferEtaText = if (nextPaused) "Tiến độ đã được giữ" else it.transferEtaText,
+            )
+        }
+    }
+
+    fun requestCancelConfirmation() {
+        _uiState.update { it.copy(sheetType = SheetOverlay.CancelSession) }
+    }
+
+    fun confirmCancelSession() {
+        transport.cancelActiveSession(currentSessionId, currentRevision)
+        TransferForegroundService.stop(appContext)
+        NotificationRouter.cancelAll(appContext)
+        val sid = currentSessionId
+        scope.launch(Dispatchers.IO) {
+            if (sid.isNotBlank()) {
+                storageAdapters.stagingDirForSession(sid).deleteRecursively()
+            }
+            val cleanable = storageAdapters.measureInactiveStagingBytes(null)
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Home,
+                    sheetType = null,
+                    paused = false,
+                    cleanableStagingBytes = cleanable,
+                )
+            }
+        }
+    }
+
+    fun toggleReportExpandAll() {
+        _uiState.update { it.copy(reportExpandedAllRows = !it.reportExpandedAllRows) }
+    }
+
+    fun toggleFollowUpUserNote(taskIndex: Int) {
+        val rep = _uiState.value.report ?: return
+        val task = rep.followUpTasks.getOrNull(taskIndex) ?: return
+        if (task.id in userMarkedFollowUps) {
+            userMarkedFollowUps.remove(task.id)
+        } else {
+            userMarkedFollowUps.add(task.id)
+        }
+        // User note NEVER alters verified receipt counts (docs/07-REPORT.md & qa/run.py)!
+        val updatedTasks = rep.followUpTasks.map { t ->
+            t.copy(userMarkedDone = t.id in userMarkedFollowUps)
+        }
+        _uiState.update {
+            it.copy(
+                report = rep.copy(followUpTasks = updatedTasks),
+                sheetType = SheetOverlay.FollowUps,
+            )
+        }
+    }
+
+    fun retryFailedItemsFromReport() {
+        val state = _uiState.value
+        val selectedItems = resolveSelectedItems(state.preset)
+        val failedIds = committedResults.filterValues { !it.success }.keys
+        if (failedIds.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                phase = SessionPhase.Sort,
+                sheetType = null,
+                organizeHeadline = "Đang sắp xếp",
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            for (id in failedIds) {
+                val item = selectedItems.find { it.id == id } ?: continue
+                val staged = stagedFilesToVerify[id] ?: continue
+                val res = storageAdapters.commitStagedItemAndVerify(
+                    item = item,
+                    stagedFile = staged.first,
+                    expectedSha256Hex = staged.second,
+                )
+                committedResults[id] = res
+                if (res.success) {
+                    stagedFilesToVerify.remove(id)
+                    journalDb.markItemVerified(
+                        sessionId = currentSessionId,
+                        revision = currentRevision,
+                        itemId = id,
+                        targetRef = res.targetUriString,
+                        verifiedProofRef = "sha256:${res.readBackSha256Hex}",
+                        actualBytes = res.verifiedBytes,
+                        isExistingDuplicate = res.isExistingDuplicate,
+                    )
+                } else {
+                    journalDb.markItemFailed(
+                        sessionId = currentSessionId,
+                        revision = currentRevision,
+                        itemId = id,
+                        reasonCode = res.errorCode ?: "WRITE_DENIED",
+                        incrementRetry = true,
+                    )
+                }
+            }
+            finalizeReceiverReport()
+        }
+    }
+
+    fun finishAndCloseReport() {
+        val rep = _uiState.value.report
+        if (rep != null) {
+            lastValidReport = rep
+        }
+        TransferForegroundService.stop(appContext)
+        NotificationRouter.cancelAll(appContext)
+        transport.closeQuietly()
+        scope.launch(Dispatchers.IO) {
+            val history = journalDb.loadHistorySummaries(ViFormatters::formatBytes)
+            val cleanable = storageAdapters.measureInactiveStagingBytes(null)
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Home,
+                    sheetType = null,
+                    reportExpandedAllRows = false,
+                    historyEntries = history,
+                    cleanableStagingBytes = cleanable,
+                )
+            }
+        }
+    }
+
+    fun reopenPreviousReport() {
+        val prev = lastValidReport ?: return
+        _uiState.update {
+            it.copy(
+                phase = SessionPhase.Report,
+                role = DeviceRole.Receiver,
+                report = prev,
+                sheetType = null,
+            )
+        }
+    }
+
+    fun clearSavedHistory() {
+        lastValidReport = null
+        scope.launch(Dispatchers.IO) {
+            journalDb.clearHistorySummaries()
+            _uiState.update {
+                it.copy(
+                    historyEntries = emptyList(),
+                    sheetType = SheetOverlay.History,
+                )
+            }
+        }
+    }
+
+    fun cleanInactiveStagingFiles() {
+        val activeSid = if (_uiState.value.phase in setOf(SessionPhase.Run, SessionPhase.Verify, SessionPhase.Sort)) {
+            currentSessionId
+        } else {
+            null
+        }
+        scope.launch(Dispatchers.IO) {
+            storageAdapters.cleanInactiveStaging(activeSid)
+            val remaining = storageAdapters.measureInactiveStagingBytes(activeSid)
+            _uiState.update {
+                it.copy(
+                    cleanableStagingBytes = remaining,
+                    sheetType = SheetOverlay.Privacy,
+                )
+            }
+        }
+    }
+
+    fun openSheet(sheet: SheetOverlay?) {
+        _uiState.update { it.copy(sheetType = sheet) }
+    }
+
+    fun openReceivedFileFromReport(targetUriString: String, mimeType: String? = null) {
+        storageAdapters.openDestinationUri(targetUriString, mimeType)
+    }
+
+    private fun resolveSelectedItems(preset: DataPreset): List<TransferItemEntry> {
+        val all = discoveredItemsById.values
+        return when (preset) {
+            DataPreset.All -> all.toList()
+            DataPreset.Basic -> all.filter { it.category.basicIncluded }
+            DataPreset.Custom -> all.filter { customSelectionById[it.id] != false }
+        }
+    }
+
+    private fun recomputePlanMetrics(base: SessionUiState): SessionUiState {
+        val grouped = DataCategory.entries.mapNotNull { cat ->
+            val items = discoveredItemsById.values.filter { it.category == cat }
+            if (items.isEmpty()) return@mapNotNull null
+            val selected = items.filter { item ->
+                when (base.preset) {
+                    DataPreset.All -> true
+                    DataPreset.Basic -> cat.basicIncluded
+                    DataPreset.Custom -> customSelectionById[item.id] != false
+                }
+            }
+            val totalMb = items.sumOf { it.sizeBytes }.toDouble() / 1_000_000.0
+            val selMb = selected.sumOf { it.sizeBytes }.toDouble() / 1_000_000.0
+            CategoryGroupSummary(
+                category = cat,
+                totalCount = items.size,
+                selectedCount = selected.size,
+                totalSizeMb = totalMb,
+                selectedSizeMb = selMb,
+                items = items.map { e -> e.copy(selected = e in selected) },
+            )
+        }
+
+        val nonAppSelectedCount = grouped.filter { it.category != DataCategory.Apps }.sumOf { it.selectedCount }
+        val appSelectedCount = grouped.firstOrNull { it.category == DataCategory.Apps }?.selectedCount ?: 0
+        val totalSelectedMb = grouped.filter { it.category != DataCategory.Apps }.sumOf { it.selectedSizeMb }
+
+        val priorityNames = grouped
+            .filter { it.selectedCount > 0 && it.category != DataCategory.Apps }
+            .sortedBy {
+                listOf(
+                    DataCategory.Contacts,
+                    DataCategory.Calendar,
+                    DataCategory.Notes,
+                    DataCategory.Wallpaper,
+                    DataCategory.Documents,
+                    DataCategory.Recordings,
+                    DataCategory.Music,
+                    DataCategory.Photos,
+                    DataCategory.Videos,
+                ).indexOf(it.category)
+            }
+            .take(3)
+            .joinToString(", ") { it.category.titleVi.lowercase() }
+
+        val estSec = if (totalSelectedMb > 0.0) {
+            ceil(totalSelectedMb / 28.0 + nonAppSelectedCount * 0.008).toInt().coerceAtLeast(1)
+        } else {
+            null
+        }
+
+        return base.copy(
+            categories = grouped,
+            selectedItemCount = nonAppSelectedCount,
+            selectedAppCount = appSelectedCount,
+            selectedTotalSizeMb = totalSelectedMb,
+            transferNeededSizeMb = totalSelectedMb,
+            estimatedSeconds = estSec,
+            priorityGroupsSummary = priorityNames,
+        )
+    }
+
+    private val transportListener = object : LanTlsTransportEngine.Listener {
+        override fun onPeerAuthenticated(peerName: String, peerPlatform: PlatformKind) {
+            _uiState.update { state ->
+                if (state.role == DeviceRole.Sender) {
+                    state.copy(
+                        phase = SessionPhase.Scan,
+                        peerDeviceName = peerName,
+                        receiverPlatform = peerPlatform,
+                    )
+                } else {
+                    state.copy(
+                        phase = SessionPhase.Scan,
+                        peerDeviceName = peerName,
+                        senderPlatform = peerPlatform,
+                        scanKnownTotal = false,
+                        scanOverallFound = 0,
+                        scanSubtitle = "Đang đọc danh sách",
+                    )
+                }
+            }
+        }
+
+        override fun onPairingRejected(errorCode: String) {
+            _uiState.update { state ->
+                state.copy(
+                    phase = SessionPhase.Pair,
+                    pairingErrorCode = errorCode,
+                    qrExpired = (errorCode == "PAIR_EXPIRED"),
+                )
+            }
+        }
+
+        override fun onManifestPageReceived(page: Int, items: List<TransferItemEntry>) {
+            items.forEach { item ->
+                discoveredItemsById[item.id] = item
+                customSelectionById.putIfAbsent(item.id, true)
+            }
+            val latestCat = items.lastOrNull()?.category ?: DataCategory.Photos
+            val catCount = discoveredItemsById.values.count { it.category == latestCat }
+            val totalFound = discoveredItemsById.values.count { it.category != DataCategory.Apps }
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Scan,
+                    scanKnownTotal = false,
+                    scanCurrentCategoryName = latestCat.titleVi,
+                    scanCategoryFound = catCount,
+                    scanOverallFound = totalFound,
+                    scanSubtitle = "Đã tìm thấy ${ViFormatters.formatCount(totalFound)} mục",
+                )
+            }
+        }
+
+        override fun onManifestCompleted(totalItems: Int) {
+            _uiState.update { state ->
+                recomputePlanMetrics(
+                    state.copy(
+                        phase = SessionPhase.Pick,
+                        preset = DataPreset.All,
+                        scanKnownTotal = true,
+                    )
+                )
+            }
+        }
+
+        override fun onPlanReceivedOnSender(selectedIds: List<String>, revision: Int) {
+            currentRevision = revision
+            transferStartElapsedMs = SystemClock.elapsedRealtime()
+            val itemMap = senderManifestItems.associateBy { it.id }
+            val chosen = selectedIds.mapNotNull { itemMap[it] }.filter { it.category != DataCategory.Apps }
+            val totalBytes = chosen.sumOf { it.sizeBytes }
+            val firstCat = chosen.firstOrNull()?.category ?: DataCategory.Photos
+            val firstCatCount = chosen.count { it.category == firstCat }
+
+            TransferForegroundService.start(
+                context = appContext,
+                sessionId = currentSessionId,
+                title = "Đang gửi",
+                subtitle = "Đang gửi dữ liệu đến ${_uiState.value.peerDeviceName}",
+            )
+
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Run,
+                    transferPercent = 0,
+                    transferEtaText = "Đang đo tốc độ truyền",
+                    activeGroupTitle = firstCat.titleVi,
+                    activeGroupProgressText = "0 / ${ViFormatters.formatCount(firstCatCount)}",
+                    activeGroupFraction = 0f,
+                    bytesProgressText = "0 MB / ${ViFormatters.formatBytes(totalBytes)}",
+                    readyStagedText = "0 mục đã xác nhận",
+                    hasReadyStagedPill = true,
+                )
+            }
+        }
+
+        override fun onTransferProgress(
+            activeCategory: DataCategory,
+            categoryDoneItems: Int,
+            categoryTotalItems: Int,
+            ackedBytes: Long,
+            totalBytes: Long,
+            durableItemsCount: Int,
+            goodputBytesPerSec: Double,
+        ) {
+            val frac = if (totalBytes > 0L) {
+                (ackedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+            val pct = floor(frac * 100f + 1e-6f).toInt().coerceIn(0, 100)
+            val remainingBytes = (totalBytes - ackedBytes).coerceAtLeast(0L)
+            val etaStr = when {
+                _uiState.value.paused -> "Tiến độ đã được giữ"
+                remainingBytes == 0L -> "Đang kiểm tra dữ liệu"
+                goodputBytesPerSec > 1024.0 -> {
+                    val remSec = ceil(remainingBytes / goodputBytesPerSec).toInt().coerceAtLeast(1)
+                    "Còn khoảng ${ViFormatters.formatDurationSeconds(remSec)}"
+                }
+                else -> "Đang đo tốc độ truyền"
+            }
+
+            NotificationRouter.updateProgressThrottled(
+                context = appContext,
+                sessionId = currentSessionId,
+                title = if (_uiState.value.role == DeviceRole.Sender) "Đang gửi · $pct%" else "Đang nhận · $pct%",
+                subtitle = etaStr,
+                percent = pct,
+            )
+
+            _uiState.update {
+                it.copy(
+                    transferPercent = pct,
+                    transferEtaText = etaStr,
+                    activeGroupTitle = activeCategory.titleVi,
+                    activeGroupProgressText = "${ViFormatters.formatCount(categoryDoneItems)} / ${ViFormatters.formatCount(categoryTotalItems)}",
+                    activeGroupFraction = frac,
+                    bytesProgressText = "${ViFormatters.formatBytes(ackedBytes)} / ${ViFormatters.formatBytes(totalBytes)}",
+                    readyStagedText = "${ViFormatters.formatCount(durableItemsCount)} mục đã lưu tạm",
+                    hasReadyStagedPill = true,
+                )
+            }
+        }
+
+        override fun onItemStagedOnReceiver(
+            item: TransferItemEntry,
+            stagedFile: File,
+            expectedSha256Hex: String,
+            revision: Int,
+        ) {
+            stagedFilesToVerify[item.id] = stagedFile to expectedSha256Hex
+        }
+
+        override fun onAllChunksStagedOnReceiver(revision: Int) {
+            runReceiverVerifyAndCommitPipeline(revision)
+        }
+
+        override fun onSourceReleasedOnSender(sentBytes: Long) {
+            val elapsedSec = ((SystemClock.elapsedRealtime() - transferStartElapsedMs) / 1000L)
+                .toInt().coerceAtLeast(1)
+            val peer = _uiState.value.peerDeviceName
+            val sentMb = sentBytes.toDouble() / 1_000_000.0
+            TransferForegroundService.stop(appContext)
+            NotificationRouter.postCompletionNotification(
+                context = appContext,
+                sessionId = currentSessionId,
+                title = "Đã gửi xong",
+                subtitle = "Bạn có thể ngắt kết nối.",
+                openReport = false,
+            )
+            scope.launch(Dispatchers.IO) {
+                journalDb.saveHistorySummary(
+                    sessionId = currentSessionId,
+                    role = DeviceRole.Sender,
+                    peerName = peer,
+                    savedBytes = sentBytes,
+                    savedCount = 0,
+                    existingCount = 0,
+                    failedCount = 0,
+                    headline = "Đã gửi xong",
+                )
+                val history = journalDb.loadHistorySummaries(ViFormatters::formatBytes)
+                _uiState.update {
+                    it.copy(
+                        phase = SessionPhase.Report,
+                        report = ReportUiModel(
+                            sessionId = currentSessionId,
+                            senderName = localName,
+                            receiverName = peer,
+                            durationText = ViFormatters.formatDurationSeconds(elapsedSec),
+                            isComplete = true,
+                            isAppsOnly = false,
+                            headline = "Đã gửi xong",
+                            newSavedSizeMb = sentMb,
+                            newSavedCount = 0,
+                            existingCount = 0,
+                            totalCheckedCount = 0,
+                            totalPlannedCount = 0,
+                            installedAppsCount = 0,
+                            plannedAppsCount = 0,
+                            storageSegments = emptyList(),
+                            categoryRows = emptyList(),
+                            folderReceipts = emptyList(),
+                            appReceipts = emptyList(),
+                            followUpTasks = emptyList(),
+                            hasRecoverableBlock = false,
+                            sentTotalSizeMb = sentMb,
+                        ),
+                        historyEntries = history,
+                    )
+                }
+            }
+        }
+
+        override fun onRemotePaused(paused: Boolean) {
+            _uiState.update {
+                it.copy(
+                    paused = paused,
+                    transferEtaText = if (paused) "Tiến độ đã được giữ" else it.transferEtaText,
+                )
+            }
+        }
+
+        override fun onRemoteCancelled() {
+            TransferForegroundService.stop(appContext)
+            NotificationRouter.cancelAll(appContext)
+            val sid = currentSessionId
+            scope.launch(Dispatchers.IO) {
+                if (sid.isNotBlank()) storageAdapters.stagingDirForSession(sid).deleteRecursively()
+                _uiState.update { it.copy(phase = SessionPhase.Home, paused = false, sheetType = null) }
+            }
+        }
+
+        override fun onTransportDisconnected(errorCode: String) {
+            _uiState.update { state ->
+                if (state.phase in setOf(SessionPhase.Link, SessionPhase.Scan, SessionPhase.Run, SessionPhase.Verify)) {
+                    state.copy(phase = SessionPhase.Lost, pairingErrorCode = errorCode)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    private fun runReceiverVerifyAndCommitPipeline(revision: Int) {
+        scope.launch(Dispatchers.IO) {
+            val state = _uiState.value
+            val selectedItems = resolveSelectedItems(state.preset)
+            val binaryItems = selectedItems.filter { it.category != DataCategory.Apps }
+            val totalCount = binaryItems.size
+            val totalBytes = binaryItems.sumOf { it.sizeBytes }
+
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Verify,
+                    transferPercent = 99,
+                    transferEtaText = "Giữ hai máy kết nối",
+                    activeGroupTitle = "Đã kiểm tra",
+                    activeGroupProgressText = "0 / ${ViFormatters.formatCount(totalCount)}",
+                    activeGroupFraction = if (totalCount == 0) 1f else 0f,
+                    bytesProgressText = "${ViFormatters.formatBytes(totalBytes)} / ${ViFormatters.formatBytes(totalBytes)}",
+                )
+            }
+
+            // Stage 1: Verify all staged files & release sender as soon as no sender bytes are missing
+            var allStagedIntact = true
+            binaryItems.forEachIndexed { idx, item ->
+                val staged = stagedFilesToVerify[item.id]
+                if (staged == null || !staged.first.exists() ||
+                    !storageAdapters.sha256OfFile(staged.first).equals(staged.second, ignoreCase = true)
+                ) {
+                    allStagedIntact = false
+                }
+                val done = idx + 1
+                val frac = if (totalCount > 0) done.toFloat() / totalCount.toFloat() else 1f
+                _uiState.update {
+                    it.copy(
+                        transferPercent = (frac * 100f).roundToInt().coerceIn(0, 100),
+                        activeGroupProgressText = "${ViFormatters.formatCount(done)} / ${ViFormatters.formatCount(totalCount)}",
+                        activeGroupFraction = frac,
+                    )
+                }
+            }
+
+            if (allStagedIntact) {
+                // Sender is ONLY released once all source bytes are durably verified on Receiver!
+                transport.sendSourceReleaseFromReceiver(currentSessionId, revision)
+            }
+
+            // Stage 2: Commit to real destination providers (MediaStore / Downloads / Contacts / Calendar)
+            // and re-open each committed URI to verify destination SHA-256!
+            _uiState.update {
+                it.copy(
+                    phase = SessionPhase.Sort,
+                    organizeHeadline = "Đang sắp xếp",
+                    organizeTasks = listOf(
+                        OrganizeTaskLine(
+                            iconName = "file",
+                            title = "Dữ liệu",
+                            countText = "0 / ${ViFormatters.formatCount(totalCount)}",
+                            subtitle = "Đang lưu vào thiết bị",
+                            progressFraction = 0f,
+                        )
+                    ),
+                )
+            }
+
+            binaryItems.forEachIndexed { idx, item ->
+                val staged = stagedFilesToVerify[item.id]
+                val res = if (staged != null) {
+                    storageAdapters.commitStagedItemAndVerify(
+                        item = item,
+                        stagedFile = staged.first,
+                        expectedSha256Hex = staged.second,
+                    )
+                } else {
+                    AndroidStorageAdapters.CommitVerificationResult(
+                        success = false,
+                        isExistingDuplicate = false,
+                        targetUriString = "",
+                        actualFolder = item.category.destinationLabel(PlatformKind.Android),
+                        verifiedBytes = 0L,
+                        readBackSha256Hex = "",
+                        errorCode = "HASH_MISMATCH",
+                    )
+                }
+                committedResults[item.id] = res
+                if (res.success) {
+                    stagedFilesToVerify.remove(item.id)
+                    journalDb.markItemVerified(
+                        sessionId = currentSessionId,
+                        revision = revision,
+                        itemId = item.id,
+                        targetRef = res.targetUriString,
+                        verifiedProofRef = "sha256:${res.readBackSha256Hex}",
+                        actualBytes = res.verifiedBytes,
+                        isExistingDuplicate = res.isExistingDuplicate,
+                    )
+                } else {
+                    journalDb.markItemFailed(
+                        sessionId = currentSessionId,
+                        revision = revision,
+                        itemId = item.id,
+                        reasonCode = res.errorCode ?: "WRITE_DENIED",
+                    )
+                }
+
+                val committedSoFar = idx + 1
+                val frac = if (totalCount > 0) committedSoFar.toFloat() / totalCount.toFloat() else 1f
+                _uiState.update {
+                    it.copy(
+                        organizeTasks = listOf(
+                            OrganizeTaskLine(
+                                iconName = "file",
+                                title = "Dữ liệu",
+                                countText = "${ViFormatters.formatCount(committedSoFar)} / ${ViFormatters.formatCount(totalCount)}",
+                                subtitle = res.actualFolder.ifBlank { item.category.destinationLabel(PlatformKind.Android) },
+                                progressFraction = frac,
+                            )
+                        )
+                    )
+                }
+            }
+
+            finalizeReceiverReport()
+        }
+    }
+
+    private fun finalizeReceiverReport() {
+        val state = _uiState.value
+        val selectedItems = resolveSelectedItems(state.preset)
+        val binaryItems = selectedItems.filter { it.category != DataCategory.Apps }
+        val appItems = selectedItems.filter { it.category == DataCategory.Apps }
+        val elapsedSec = ((SystemClock.elapsedRealtime() - transferStartElapsedMs) / 1000L)
+            .toInt().coerceAtLeast(1)
+
+        val journalTotals = journalDb.readTotals(currentSessionId)
+        val savedNewCount = journalTotals?.saved ?: committedResults.values.count { it.success && !it.isExistingDuplicate }
+        val existingCount = journalTotals?.existingCount ?: committedResults.values.count { it.success && it.isExistingDuplicate }
+        val okTotalCount = savedNewCount + existingCount
+        val newSavedBytes = journalTotals?.newSavedBytes
+            ?: committedResults.values.filter { it.success && !it.isExistingDuplicate }.sumOf { it.verifiedBytes }
+        val newSavedMb = newSavedBytes.toDouble() / 1_000_000.0
+
+        // App receipts: only verified if actually installed on receiver device
+        val appReceipts = appItems.map { app ->
+            val installed = storageAdapters.isPackageInstalledOnDevice(app.packageName)
+            ReportAppReceipt(
+                id = app.id,
+                name = app.displayName,
+                packageName = app.packageName,
+                statusText = if (installed) "Đã có trên máy" else "Chờ cài từ Google Play",
+                verifiedInstalled = installed,
+                preExisting = installed,
+            )
+        }
+        val installedAppsCount = appReceipts.count { it.verifiedInstalled }
+
+        // Per-category rows sorted with incomplete rows first, then category order (exact report27() rule!)
+        val catRows = mutableListOf<ReportCategoryRow>()
+        DataCategory.entries.filter { it != DataCategory.Apps }.forEach { cat ->
+            val catList = binaryItems.filter { it.category == cat }
+            if (catList.isEmpty()) return@forEach
+            var catSaved = 0
+            var catExisting = 0
+            var catBytes = 0L
+            catList.forEach { item ->
+                val r = committedResults[item.id]
+                if (r != null && r.success) {
+                    if (r.isExistingDuplicate) {
+                        catExisting++
+                    } else {
+                        catSaved++
+                        catBytes += r.verifiedBytes
+                    }
+                }
+            }
+            val catOk = catSaved + catExisting
+            val catMb = catBytes.toDouble() / 1_000_000.0
+            val detail = when {
+                catOk < catList.size -> "Chưa đủ"
+                catSaved > 0 -> ViFormatters.formatReportAmountMb(catMb)
+                else -> "Có sẵn"
+            }
+            catRows.add(
+                ReportCategoryRow(
+                    category = cat,
+                    okCount = catOk,
+                    totalCount = catList.size,
+                    savedNewCount = catSaved,
+                    existingCount = catExisting,
+                    savedNewSizeMb = catMb,
+                    detailText = detail,
+                )
+            )
+        }
+        if (appItems.isNotEmpty()) {
+            val allAppsOk = installedAppsCount == appItems.size
+            catRows.add(
+                ReportCategoryRow(
+                    category = DataCategory.Apps,
+                    okCount = installedAppsCount,
+                    totalCount = appItems.size,
+                    savedNewCount = 0,
+                    existingCount = installedAppsCount,
+                    savedNewSizeMb = 0.0,
+                    detailText = if (allAppsOk) "Đã cài" else "Chờ cài",
+                )
+            )
+        }
+        catRows.sortWith(
+            compareByDescending<ReportCategoryRow> { !it.isComplete }
+                .thenBy { it.category.index }
+        )
+
+        // Storage distribution segments (top 3 new-saved size groups + Khác, pieces30())
+        val positiveSizeCats = catRows
+            .filter { it.category != DataCategory.Apps && it.savedNewSizeMb > 0.0 }
+            .sortedByDescending { it.savedNewSizeMb }
+        val storageSegments = buildList {
+            positiveSizeCats.take(3).forEach { r ->
+                add(
+                    ReportStorageSegment(
+                        categoryIndex = r.category.index,
+                        label = r.category.titleVi,
+                        sizeMb = r.savedNewSizeMb,
+                    )
+                )
+            }
+            if (positiveSizeCats.size > 3) {
+                val restMb = positiveSizeCats.drop(3).sumOf { it.savedNewSizeMb }
+                add(
+                    ReportStorageSegment(
+                        categoryIndex = -1,
+                        label = "Khác",
+                        sizeMb = restMb,
+                        isOther = true,
+                    )
+                )
+            }
+        }
+
+        // Folder receipts with verified target URIs so user can tap & open real destination files!
+        val folderReceipts = binaryItems
+            .groupBy { it.category to it.relativePath.ifBlank { it.category.destinationLabel(PlatformKind.Android) } }
+            .map { (key, list) ->
+                val (cat, srcFolder) = key
+                val okItems = list.filter { committedResults[it.id]?.success == true }
+                val dupCount = list.count { committedResults[it.id]?.isExistingDuplicate == true }
+                val firstTargetFolder = okItems.firstNotNullOfOrNull { committedResults[it.id]?.actualFolder }
+                    ?: cat.destinationLabel(PlatformKind.Android)
+                val firstErr = list.firstNotNullOfOrNull { item ->
+                    val r = committedResults[item.id]
+                    if (r != null && !r.success) "Chưa ghi được" else null
+                }
+                ReportFolderReceipt(
+                    category = cat,
+                    sourcePath = srcFolder,
+                    targetPath = firstTargetFolder,
+                    verifiedCount = okItems.size,
+                    totalCount = list.size,
+                    duplicateCount = dupCount,
+                    errorReason = firstErr,
+                    verifiedItemNames = okItems.map { it.displayName },
+                    targetUris = okItems.mapNotNull { committedResults[it.id]?.targetUriString?.takeIf(String::isNotBlank) },
+                )
+            }
+
+        val failedItemsCount = (binaryItems.size - okTotalCount).coerceAtLeast(0)
+        val isComplete = failedItemsCount == 0 && installedAppsCount == appItems.size &&
+            (binaryItems.isNotEmpty() || appItems.isNotEmpty())
+        val isAppsOnly = binaryItems.isEmpty() && appItems.isNotEmpty()
+        val headline = when {
+            isAppsOnly -> if (isComplete) "Ứng dụng đã sẵn sàng" else "Đang chờ cài đặt"
+            isComplete -> "Đã nhận dữ liệu"
+            okTotalCount > 0 || installedAppsCount > 0 -> "Đã nhận một phần"
+            else -> "Chưa nhận được dữ liệu"
+        }
+
+        // Follow-up tasks (tasks28)
+        val followUps = mutableListOf<FollowUpTask>()
+        if (failedItemsCount > 0) {
+            followUps.add(
+                FollowUpTask(
+                    id = "write",
+                    title = "Lưu tiếp ${ViFormatters.formatCount(failedItemsCount)} mục",
+                    why = "Một số mục chưa được ghi hoặc kiểm tra xong.",
+                    steps = listOf("Kiểm tra bộ nhớ và quyền ghi. Tiếp tục để xử lý phần còn thiếu."),
+                    kind = FollowUpKind.Retry,
+                )
+            )
+        }
+        val missingApps = appReceipts.filter { !it.verifiedInstalled }
+        if (missingApps.isNotEmpty()) {
+            followUps.add(
+                FollowUpTask(
+                    id = "apps",
+                    title = "Cài tiếp ${missingApps.size} ứng dụng",
+                    why = "Chưa có kết quả cài đặt từ cửa hàng.",
+                    steps = listOf(
+                        missingApps.joinToString(", ") { it.name },
+                        "Kết nối Internet, mở Google Play và kiểm tra tài khoản.",
+                        "Chọn đúng nhà phát triển. Mở ứng dụng sau khi cài và đăng nhập nếu cần.",
+                    ),
+                    kind = FollowUpKind.Retry,
+                )
+            )
+        }
+        if (binaryItems.any { it.category == DataCategory.Wallpaper }) {
+            followUps.add(
+                FollowUpTask(
+                    id = "wall",
+                    title = "Đặt lại hình nền",
+                    why = "Ảnh đã lưu. MoveLook chưa xác nhận được hình nền đang dùng.",
+                    steps = listOf(
+                        "Mở Bộ sưu tập và chọn ảnh trong Pictures/MoveLook.",
+                        "Chọn menu của ảnh → Đặt làm hình nền.",
+                        "Chọn màn hình chính hoặc màn hình khóa rồi kiểm tra kết quả.",
+                    ),
+                    kind = FollowUpKind.Manual,
+                    userMarkedDone = "wall" in userMarkedFollowUps,
+                )
+            )
+        }
+        if (appItems.isNotEmpty()) {
+            followUps.add(
+                FollowUpTask(
+                    id = "home",
+                    title = "Sắp xếp màn hình chính",
+                    why = "MoveLook không đọc được vị trí từng biểu tượng trên hai máy.",
+                    steps = listOf(
+                        "Chụp từng trang màn hình chính trên máy gửi để đối chiếu.",
+                        "Trên máy nhận, nhấn giữ một biểu tượng.",
+                        "Kéo biểu tượng sang đúng trang. Kéo hai biểu tượng chồng lên nhau để tạo thư mục.",
+                    ),
+                    kind = FollowUpKind.Manual,
+                    userMarkedDone = "home" in userMarkedFollowUps,
+                )
+            )
+        }
+
+        val reportModel = ReportUiModel(
+            sessionId = currentSessionId,
+            senderName = state.peerDeviceName.ifBlank { "Android" },
+            receiverName = localName,
+            durationText = ViFormatters.formatDurationSeconds(elapsedSec),
+            isComplete = isComplete,
+            isAppsOnly = isAppsOnly,
+            headline = headline,
+            newSavedSizeMb = newSavedMb,
+            newSavedCount = savedNewCount,
+            existingCount = existingCount,
+            totalCheckedCount = okTotalCount,
+            totalPlannedCount = binaryItems.size,
+            installedAppsCount = installedAppsCount,
+            plannedAppsCount = appItems.size,
+            storageSegments = storageSegments,
+            categoryRows = catRows,
+            folderReceipts = folderReceipts,
+            appReceipts = appReceipts,
+            followUpTasks = followUps,
+            hasRecoverableBlock = failedItemsCount > 0,
+        )
+
+        lastValidReport = reportModel
+        journalDb.saveHistorySummary(
+            sessionId = currentSessionId,
+            role = DeviceRole.Receiver,
+            peerName = reportModel.senderName,
+            savedBytes = newSavedBytes,
+            savedCount = savedNewCount,
+            existingCount = existingCount,
+            failedCount = failedItemsCount,
+            headline = headline,
+        )
+        val history = journalDb.loadHistorySummaries(ViFormatters::formatBytes)
+
+        TransferForegroundService.stop(appContext)
+        NotificationRouter.postCompletionNotification(
+            context = appContext,
+            sessionId = currentSessionId,
+            title = headline,
+            subtitle = "Mở MoveLook để xem kết quả.",
+            openReport = true,
+        )
+
+        // Transition DIRECTLY to Report V31 (no intermediate "Xem báo cáo" screen!)
+        _uiState.update {
+            it.copy(
+                phase = SessionPhase.Report,
+                report = reportModel,
+                reportExpandedAllRows = false,
+                historyEntries = history,
+            )
+        }
+    }
+
+    companion object {
+        fun resolveRealDeviceName(context: Context): String {
+            return try {
+                val custom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+                    Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+                } else null
+                val raw = custom?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: listOfNotNull(
+                        Build.MANUFACTURER?.trim(),
+                        Build.MODEL?.trim(),
+                    ).distinct().joinToString(" ").trim()
+                raw.ifBlank { "Android" }
+            } catch (_: Exception) {
+                Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+            }
+        }
+    }
+}

@@ -1,0 +1,2 @@
+-keep class com.movelook.app.** { *; }
+-dontwarn com.google.zxing.**

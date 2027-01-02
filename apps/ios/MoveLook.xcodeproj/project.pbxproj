@@ -1,0 +1,252 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+/* Begin PBXBuildFile section */
+		FF7637337A021AFBB239E021 /* MoveLookApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CEE05102A2F15B585942936 /* MoveLookApp.swift */; };
+		E949941088AE1F34FE63838D /* MoveLookTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 890DD09B76B060DE2D7DD973 /* MoveLookTheme.swift */; };
+		67836FC9CA9A0FEC5DCABCBA /* MoveLookIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E298EED3DA71E307DD88F20 /* MoveLookIcons.swift */; };
+		322BB55CE5ACB4CAF1BEB689 /* LogoLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02F15CFEE79876F031EE883B /* LogoLayers.swift */; };
+		D5E6EC254417781711545580 /* TransferField.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0AA93CD6245C99F6642B9D /* TransferField.swift */; };
+		18D241B97F992587264D9FC6 /* V31Controls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7FD4FF7E4D37698081106CE /* V31Controls.swift */; };
+		89D30F88E5065EF6AB8815CF /* IOSSessionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92E86E8D98F24059262D3425 /* IOSSessionCoordinator.swift */; };
+		D8847868E3D3323B8C991564 /* HomeAndPairViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E9CC8F133BFEF9F281FE97C /* HomeAndPairViews.swift */; };
+		9AFB5F82055B8A4D00FD28F3 /* PickAndReviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7CFAC5B6564989E4F0097AA /* PickAndReviewViews.swift */; };
+		5290E07E6EC74CB27E489C28 /* TransferAndReportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247807A2778CC9BA8BA85083 /* TransferAndReportViews.swift */; };
+		0F985CD6495490D550D278B4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0EB727DD3B96A5217DF892ED /* Assets.xcassets */; };
+		EE7FBAB1BA3C2DDFCCC2F7C3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5CFD71BD8F778E9A06B4762B /* PrivacyInfo.xcprivacy */; };
+		724D9F40FE9C1C701413F272 /* Manrope-400.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 8C034DD9BB9CF4042C10EFC1 /* Manrope-400.ttf */; };
+		C61AD761089DDFB8BFA3F36C /* Manrope-700.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 248E48B078528A13C36F1576 /* Manrope-700.ttf */; };
+		1134FE94D88EF4A099B0ECB6 /* OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 8211128AD9255EF1E6780AB3 /* OFL.txt */; };
+		1D739A8F0C2524013019761A /* SessionCore in Frameworks */ = {isa = PBXBuildFile; productRef = F3CD8A892D480D03113F5619 /* SessionCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		5CEE05102A2F15B585942936 /* MoveLookApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MoveLookApp.swift; path = MoveLook/MoveLookApp.swift; sourceTree = "<group>"; };
+		890DD09B76B060DE2D7DD973 /* MoveLookTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MoveLookTheme.swift; path = MoveLook/Theme/MoveLookTheme.swift; sourceTree = "<group>"; };
+		1E298EED3DA71E307DD88F20 /* MoveLookIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MoveLookIcons.swift; path = MoveLook/Components/MoveLookIcons.swift; sourceTree = "<group>"; };
+		02F15CFEE79876F031EE883B /* LogoLayers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LogoLayers.swift; path = MoveLook/Components/LogoLayers.swift; sourceTree = "<group>"; };
+		BD0AA93CD6245C99F6642B9D /* TransferField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TransferField.swift; path = MoveLook/Components/TransferField.swift; sourceTree = "<group>"; };
+		A7FD4FF7E4D37698081106CE /* V31Controls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = V31Controls.swift; path = MoveLook/Components/V31Controls.swift; sourceTree = "<group>"; };
+		92E86E8D98F24059262D3425 /* IOSSessionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSSessionCoordinator.swift; path = MoveLook/Coordinator/IOSSessionCoordinator.swift; sourceTree = "<group>"; };
+		5E9CC8F133BFEF9F281FE97C /* HomeAndPairViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HomeAndPairViews.swift; path = MoveLook/Screens/HomeAndPairViews.swift; sourceTree = "<group>"; };
+		B7CFAC5B6564989E4F0097AA /* PickAndReviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PickAndReviewViews.swift; path = MoveLook/Screens/PickAndReviewViews.swift; sourceTree = "<group>"; };
+		247807A2778CC9BA8BA85083 /* TransferAndReportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TransferAndReportViews.swift; path = MoveLook/Screens/TransferAndReportViews.swift; sourceTree = "<group>"; };
+		0EB727DD3B96A5217DF892ED /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "MoveLook/Assets.xcassets"; sourceTree = "<group>"; };
+		5CFD71BD8F778E9A06B4762B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "MoveLook/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
+		8C034DD9BB9CF4042C10EFC1 /* Manrope-400.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Manrope-400.ttf"; path = "MoveLook/Resources/Fonts/Manrope-400.ttf"; sourceTree = "<group>"; };
+		248E48B078528A13C36F1576 /* Manrope-700.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Manrope-700.ttf"; path = "MoveLook/Resources/Fonts/Manrope-700.ttf"; sourceTree = "<group>"; };
+		8211128AD9255EF1E6780AB3 /* OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "OFL.txt"; path = "MoveLook/Resources/Fonts/OFL.txt"; sourceTree = "<group>"; };
+		4D591FEEE7BF3F3718DF56C1 /* MoveLook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MoveLook.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A0357A9ED40243A9E014F15C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1D739A8F0C2524013019761A /* SessionCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B12E2C6A612204367B8B4BCC = {
+			isa = PBXGroup;
+			children = (
+				5CEE05102A2F15B585942936 /* MoveLookApp.swift */,
+				890DD09B76B060DE2D7DD973 /* MoveLookTheme.swift */,
+				1E298EED3DA71E307DD88F20 /* MoveLookIcons.swift */,
+				02F15CFEE79876F031EE883B /* LogoLayers.swift */,
+				BD0AA93CD6245C99F6642B9D /* TransferField.swift */,
+				A7FD4FF7E4D37698081106CE /* V31Controls.swift */,
+				92E86E8D98F24059262D3425 /* IOSSessionCoordinator.swift */,
+				5E9CC8F133BFEF9F281FE97C /* HomeAndPairViews.swift */,
+				B7CFAC5B6564989E4F0097AA /* PickAndReviewViews.swift */,
+				247807A2778CC9BA8BA85083 /* TransferAndReportViews.swift */,
+				0EB727DD3B96A5217DF892ED /* Assets.xcassets */,
+				5CFD71BD8F778E9A06B4762B /* PrivacyInfo.xcprivacy */,
+				8C034DD9BB9CF4042C10EFC1 /* Manrope-400.ttf */,
+				248E48B078528A13C36F1576 /* Manrope-700.ttf */,
+				8211128AD9255EF1E6780AB3 /* OFL.txt */,
+				4D591FEEE7BF3F3718DF56C1 /* MoveLook.app */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B5A24FEE22A5310C7CAE2841 /* MoveLook */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D28A2B497FA98060CD1B56AC /* Build configuration list for PBXNativeTarget "MoveLook" */;
+			buildPhases = (
+				FAFDCD527F06036D587B27BB /* Sources */,
+				A0357A9ED40243A9E014F15C /* Frameworks */,
+				F323A5C19EB42DE4B7678E87 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MoveLook;
+			packageProductDependencies = (
+				F3CD8A892D480D03113F5619 /* SessionCore */,
+			);
+			productName = MoveLook;
+			productReference = 4D591FEEE7BF3F3718DF56C1 /* MoveLook.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B0F995E730DAACAB4248C8A5 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1540;
+				LastUpgradeCheck = 1540;
+			};
+			buildConfigurationList = B0D3B7D22269663DD77FCD84 /* Build configuration list for PBXProject "MoveLook" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = vi;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				vi,
+				Base,
+			);
+			mainGroup = B12E2C6A612204367B8B4BCC;
+			packageReferences = (
+				F01446F48EAE5E647E30EFB9 /* XCLocalSwiftPackageReference "Packages/SessionCore" */,
+			);
+			productRefGroup = B12E2C6A612204367B8B4BCC;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B5A24FEE22A5310C7CAE2841 /* MoveLook */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F323A5C19EB42DE4B7678E87 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0F985CD6495490D550D278B4 /* Assets.xcassets in Resources */,
+				EE7FBAB1BA3C2DDFCCC2F7C3 /* PrivacyInfo.xcprivacy in Resources */,
+				724D9F40FE9C1C701413F272 /* Manrope-400.ttf in Resources */,
+				C61AD761089DDFB8BFA3F36C /* Manrope-700.ttf in Resources */,
+				1134FE94D88EF4A099B0ECB6 /* OFL.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		FAFDCD527F06036D587B27BB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FF7637337A021AFBB239E021 /* MoveLookApp.swift in Sources */,
+				E949941088AE1F34FE63838D /* MoveLookTheme.swift in Sources */,
+				67836FC9CA9A0FEC5DCABCBA /* MoveLookIcons.swift in Sources */,
+				322BB55CE5ACB4CAF1BEB689 /* LogoLayers.swift in Sources */,
+				D5E6EC254417781711545580 /* TransferField.swift in Sources */,
+				18D241B97F992587264D9FC6 /* V31Controls.swift in Sources */,
+				89D30F88E5065EF6AB8815CF /* IOSSessionCoordinator.swift in Sources */,
+				D8847868E3D3323B8C991564 /* HomeAndPairViews.swift in Sources */,
+				9AFB5F82055B8A4D00FD28F3 /* PickAndReviewViews.swift in Sources */,
+				5290E07E6EC74CB27E489C28 /* TransferAndReportViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		62C0502E9DD2F4A0E153A290 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SWIFT_VERSION = 5.10;
+			};
+			name = Debug;
+		};
+		A1076DB52F6D567F23A74575 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SWIFT_VERSION = 5.10;
+			};
+			name = Release;
+		};
+		33F0C6CCEF74F8BF16BB4617 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = MoveLook/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				PRODUCT_BUNDLE_IDENTIFIER = com.movelook.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A7FBA4F38FC1C6EE9D9D943B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = MoveLook/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				PRODUCT_BUNDLE_IDENTIFIER = com.movelook.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		B0D3B7D22269663DD77FCD84 /* Build configuration list for PBXProject "MoveLook" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				62C0502E9DD2F4A0E153A290 /* Debug */,
+				A1076DB52F6D567F23A74575 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D28A2B497FA98060CD1B56AC /* Build configuration list for PBXNativeTarget "MoveLook" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				33F0C6CCEF74F8BF16BB4617 /* Debug */,
+				A7FBA4F38FC1C6EE9D9D943B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		F01446F48EAE5E647E30EFB9 /* XCLocalSwiftPackageReference "Packages/SessionCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SessionCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F3CD8A892D480D03113F5619 /* SessionCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F01446F48EAE5E647E30EFB9 /* XCLocalSwiftPackageReference "Packages/SessionCore" */;
+			productName = SessionCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = B0F995E730DAACAB4248C8A5 /* Project object */;
+}

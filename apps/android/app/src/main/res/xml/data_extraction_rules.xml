@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="staging/" />
+        <exclude domain="database" path="movelook_journal.db" />
+        <exclude domain="sharedpref" path="movelook_secrets.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="staging/" />
+        <exclude domain="database" path="movelook_journal.db" />
+        <exclude domain="sharedpref" path="movelook_secrets.xml" />
+    </device-transfer>
+</data-extraction-rules>
