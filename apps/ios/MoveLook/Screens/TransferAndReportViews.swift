@@ -32,10 +32,11 @@ public struct LiveTransferScreenView: View {
             }
 
             TransferField(
-                isReverse: coordinator.role == .receiver,
+                isHome: false,
                 isPaused: coordinator.isPaused
             )
-            .padding(.vertical, 18)
+            .frame(height: 0.27 * metrics.height)
+            .padding(.vertical, 12)
 
             // Thin linear progress bar
             GeometryReader { geo in

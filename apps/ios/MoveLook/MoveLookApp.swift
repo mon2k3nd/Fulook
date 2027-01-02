@@ -8,6 +8,9 @@ struct MoveLookApp: App {
     var body: some Scene {
         WindowGroup {
             MoveLookRootView(coordinator: coordinator)
+                .onOpenURL { url in
+                    coordinator.handleScannedQrPayload(url.absoluteString)
+                }
         }
     }
 }
@@ -36,20 +39,49 @@ public struct MoveLookRootView: View {
                         HomeScreenView(coordinator: coordinator, metrics: metrics)
                     case .access:
                         AccessPermissionView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                     case .pair:
                         SenderQrPairView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                     case .scan:
                         ReceiverQrScannerView(coordinator: coordinator, metrics: metrics)
-                    case .link, .cable:
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
+                    case .cable:
+                        CableConnectView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
+                    case .link:
                         WaitingLinkView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                     case .pick:
                         PickDataScreenView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                     case .custom, .items:
                         CustomCategoriesScreenView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                     case .review, .auth, .authRejected:
                         ReviewPlanScreenView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                     case .run, .lost, .verify, .sort:
                         LiveTransferScreenView(coordinator: coordinator, metrics: metrics)
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                     case .report:
                         if let rep = coordinator.report {
                             ReceiverReportV31View(
@@ -59,14 +91,14 @@ public struct MoveLookRootView: View {
                                 onOpenFollowUps: { coordinator.activeSheet = .followUps },
                                 onDone: { coordinator.cancelSessionAndReturnHome() }
                             )
+                            .padding(.horizontal, metrics.pagePadH)
+                            .padding(.top, metrics.pagePadTop)
+                            .padding(.bottom, metrics.pagePadBottom)
                         } else {
                             HomeScreenView(coordinator: coordinator, metrics: metrics)
                         }
                     }
                 }
-                .padding(.horizontal, metrics.pagePadH)
-                .padding(.top, metrics.pagePadTop)
-                .padding(.bottom, metrics.pagePadBottom)
             }
         }
         .sheet(item: $coordinator.activeSheet) { sheet in

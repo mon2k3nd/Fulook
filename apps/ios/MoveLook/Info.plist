@@ -36,6 +36,19 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.movelook.app.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>movelook</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Quét mã trên máy gửi để kết nối hai điện thoại.</string>
 	<key>NSLocalNetworkUsageDescription</key>

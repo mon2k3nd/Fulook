@@ -1,301 +1,195 @@
 import SwiftUI
 
-/// Locked V31 brand geometry from assets/brand/geometry.json & assets/motion/frames.json.
-/// Implements:
-/// - True negative-space arrow masking (Path subtraction via CoreGraphics eoFill / even-odd mask)
-/// - Quintic easing 6u^5 - 15u^4 + 10u^3
-/// - Intro 0..1600ms + continuous 1650ms idle wait loop
-/// - Subtle white surface glint (max opacity 0.09, no outer glow or drop shadow)
-public enum MoveLookBrandGeometry {
-    public static let markBlueOuter =
-        "M211.9 100C132.48 100 100 132.48 100 211.9V812.1C100 891.52 132.48 924 211.9 924H512V713.3H391.4C373.9 713.3 360.7 700.1 360.7 682.6C360.7 665.1 373.9 651.9 391.4 651.9H512V100Z"
-    public static let markBlueCutArrow =
-        "M512 487.5V228.5L394.8 345.7C383.8 356.7 366 356.7 355 345.7C344 334.7 344 316.9 355 305.9L512 148.9"
-    public static let markCyanOuter =
-        "M512 100H812.1C891.52 100 924 132.48 924 211.9V812.1C924 891.52 891.52 924 812.1 924H512V372.1H632.6C650.1 372.1 663.3 358.9 663.3 341.4C663.3 323.9 650.1 310.7 632.6 310.7H512V100Z"
-    public static let markCyanCutArrow =
-        "M512 536.5V795.5L629.2 678.3C640.2 667.3 658 667.3 669 678.3C680 689.3 680 707.1 669 718.1L512 875.1"
+/// Exact MoveLook V31 two-tile logo & intro/waiting motion engine from assets/brand/geometry.json.
+/// - Tile shape: 166x190 quadratic-rounded rect, skewX -8.53 deg.
+/// - True negative-space arrow cutout via CoreGraphics even-odd complement clipping (never painted white).
+/// - Single shared monotonic timeline E(z) = v^3 * (10 - 15v + 6v^2) matching all 97 frames in frames.json.
+public enum MoveLookLogoMath {
+    public static let shapePath = "M-51 -95H51Q83 -95 83 -63V63Q83 95 51 95H-51Q-83 95 -83 63V-63Q-83 -95 -51 -95Z"
+    public static let cut0Path = "M-4 -63 Q-14 -63 -20 -54 Q-24 -48 -18 -42 L13.04 -4.68 Q17.225 0 13.04 4.68 L-33 63H260V-63Z"
+    public static let cut1Path = "M-4 -63 Q-14 -63 -20 -54 Q-24 -48 -18 -42 L13.04 -4.68 Q17.225 0 13.04 4.68 L-33 63 L-2 63 Q8 63 16 54 L53.95 6.3 Q59.8 0 53.95 -6.3 L12 -55 Q5 -63 -4 -63Z"
+    public static let glintPath = "M-80 -49Q-4 -18 82 -65V-61Q82 -94 50 -94H-50Q-82 -94 -80 -49"
+    public static let skewTan: CGFloat = CGFloat(tan(-8.53 * Double.pi / 180.0))
 
-    public static let stageBlueTile =
-        "M211.9 100C132.48 100 100 132.48 100 211.9V812.1C100 891.52 132.48 924 211.9 924H512V100Z"
-    public static let stageBlueArrowHole =
-        "M360.7 682.6C360.7 665.1 373.9 651.9 391.4 651.9H512V487.5V228.5L394.8 345.7C383.8 356.7 366 356.7 355 345.7C344 334.7 344 316.9 355 305.9L512 148.9V713.3H391.4C373.9 713.3 360.7 700.1 360.7 682.6Z"
-
-    public static let stageCyanTile =
-        "M512 100H812.1C891.52 100 924 132.48 924 211.9V812.1C924 891.52 891.52 924 812.1 924H512V100Z"
-    public static let stageCyanArrowHole =
-        "M512 310.7H632.6C650.1 310.7 663.3 323.9 663.3 341.4C663.3 358.9 650.1 372.1 632.6 372.1H512V536.5V795.5L629.2 678.3C640.2 667.3 658 667.3 669 678.3C680 689.3 680 707.1 669 718.1L512 875.1V310.7Z"
-
-    public static func quintic(_ uIn: Double) -> Double {
-        let u = min(1.0, max(0.0, uIn))
-        return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    public static func clamp01(_ z: Double) -> Double {
+        max(0.0, min(1.0, z))
     }
 
-    public struct MotionFrame {
-        public let blueTx: CGFloat
-        public let blueTy: CGFloat
-        public let cyanTx: CGFloat
-        public let cyanTy: CGFloat
-        public let scale: CGFloat
-        public let arrowReveal: CGFloat
-        public let glintProgress: CGFloat
-        public let glintOpacity: Double
+    public static func quinticEase(_ z: Double) -> Double {
+        let v = clamp01(z)
+        return v * v * v * (10.0 - 15.0 * v + 6.0 * v * v)
     }
 
-    public static func evaluateIntro(ms: Double) -> MotionFrame {
-        let t = min(1600.0, max(0.0, ms))
-        let dock = quintic((t - 60.0) / 680.0)
-        let settle = sin(quintic((t - 660.0) / 360.0) * .pi)
-        let tx = CGFloat((1.0 - dock) * 86.0 - settle * 3.5)
-        let ty = CGFloat((1.0 - dock) * 24.0)
-        let sc = CGFloat(0.94 + 0.06 * dock + 0.008 * settle)
-        let arrow = CGFloat(quintic((t - 470.0) / 520.0))
-        let glintU = min(1.0, max(0.0, (t - 860.0) / 620.0))
-        let glintOp = sin(glintU * .pi) * 0.09
-        return MotionFrame(
-            blueTx: -tx,
-            blueTy: ty,
-            cyanTx: tx,
-            cyanTy: -ty,
-            scale: sc,
-            arrowReveal: arrow,
-            glintProgress: CGFloat(glintU),
-            glintOpacity: glintOp
+    public struct IntroTileSample {
+        public let x: CGFloat
+        public let y: CGFloat
+        public let rotationDeg: Double
+        public let pivotShiftX: CGFloat
+        public let pivotShiftY: CGFloat
+        public let maskTranslateX: CGFloat
+        public let labelAlpha: Double
+        public let labelOffsetY: CGFloat
+    }
+
+    public static func sampleIntroTile(tMs: Double, k: Int) -> IntroTileSample {
+        let d: Double = (k == 1) ? 1.0 : -1.0
+        let kd = Double(k)
+        let a = quinticEase((tMs - 48.0 * kd) / 510.0)
+        let u = quinticEase((tMs - 705.0 - 35.0 * kd) / 785.0)
+        let b = sin(Double.pi * u)
+        let x = 195.0 + d * (41.0 + (1.0 - a) * 215.0 + 51.0 * u + 14.0 * b)
+        let y = 371.0 + d * (32.0 - 4.0 * u + 52.0 * (1.0 - a)) + 236.0 * u - 24.0 * b
+        let rot = d * (1.0 - a) * 16.0
+        let maskTx = -d * (1.0 - a + u) * 180.0
+        let lblAlpha = quinticEase((tMs - 1210.0 - 45.0 * kd) / 315.0)
+        let lblOffsetY = 10.0 * (1.0 - lblAlpha)
+        return IntroTileSample(
+            x: CGFloat(x),
+            y: CGFloat(y),
+            rotationDeg: rot,
+            pivotShiftX: CGFloat(-41.0 * d),
+            pivotShiftY: CGFloat(-32.0 * d),
+            maskTranslateX: CGFloat(maskTx),
+            labelAlpha: lblAlpha,
+            labelOffsetY: CGFloat(lblOffsetY)
         )
     }
 
-    public static func evaluateWait(ms: Double) -> MotionFrame {
-        let cycle = ms.truncatingRemainder(dividingBy: 1650.0)
-        let phase = (cycle / 1650.0) * 2.0 * .pi
-        let wave = sin(phase)
-        let tx = CGFloat(wave * 5.5)
-        let ty = CGFloat(cos(phase) * 3.2)
-        let glintU = cycle / 1650.0
-        let glintOp = max(0.0, sin(glintU * .pi)) * 0.065
-        return MotionFrame(
-            blueTx: -tx,
-            blueTy: ty,
-            cyanTx: tx,
-            cyanTy: -ty,
-            scale: CGFloat(1.0 + 0.008 * wave),
-            arrowReveal: 1.0,
-            glintProgress: CGFloat(glintU),
-            glintOpacity: glintOp
-        )
+    public static func sampleChromeReveal(tMs: Double, index: Int) -> (alpha: Double, offsetY: CGFloat) {
+        let f = quinticEase((tMs - 870.0 - 70.0 * Double(index)) / 520.0)
+        return (f, CGFloat(14.0 * (1.0 - f)))
+    }
+
+    public static func sampleWaitFactor(tMs: Double) -> CGFloat {
+        let s = sin((tMs * Double.pi) / 1650.0)
+        return CGFloat(pow(s, 4.0))
+    }
+
+    public static func buildSkewedTranslated(_ d: String, cx: CGFloat, cy: CGFloat) -> Path {
+        let raw = SVGPathMiniParser.parse(d)
+        // SkewX(-8.53 deg) then translate(cx, cy): x' = x + y * tan(-8.53) + cx, y' = y + cy
+        let tr = CGAffineTransform(a: 1.0, b: 0.0, c: skewTan, d: 1.0, tx: cx, ty: cy)
+        return raw.applying(tr)
+    }
+
+    public static func tileGradient(k: Int) -> (Gradient, CGPoint, CGPoint) {
+        let cx: CGFloat = (k == 1) ? 41.0 : -41.0
+        let cy: CGFloat = (k == 1) ? 32.0 : -32.0
+        let start = (k == 1) ? Color(hex: 0x397DFB) : Color(hex: 0xA6E3FF)
+        let end = (k == 1) ? Color(hex: 0x104FCE) : Color(hex: 0x51B5FC)
+        let p0 = CGPoint(x: -83.0 + (-95.0) * skewTan + cx, y: -95.0 + cy)
+        let p1 = CGPoint(x: 16.6 + 95.0 * skewTan + cx, y: 95.0 + cy)
+        return (Gradient(colors: [start, end]), p0, p1)
     }
 }
 
-/// Top-bar 32pt MoveLook mark rendered from 1024x1024 geometry with negative-space center arrows.
+/// Small 32pt / 84pt / 109pt MoveLook two-tile mark (viewBox="-145 -145 290 290") with optional 1650ms wait loop.
 public struct MoveLookMark: View {
     public var size: CGFloat = 32
-
-    public init(size: CGFloat = 32) {
-        self.size = size
-    }
-
-    public var body: some View {
-        Canvas { context, canvasSize in
-            let s = min(canvasSize.width, canvasSize.height) / 1024.0
-            let tr = CGAffineTransform(scaleX: s, y: s)
-
-            var blueCompound = SVGPathMiniParser.parse(MoveLookBrandGeometry.stageBlueTile)
-            blueCompound.addPath(SVGPathMiniParser.parse(MoveLookBrandGeometry.stageBlueArrowHole))
-            blueCompound = blueCompound.applying(tr)
-
-            var cyanCompound = SVGPathMiniParser.parse(MoveLookBrandGeometry.stageCyanTile)
-            cyanCompound.addPath(SVGPathMiniParser.parse(MoveLookBrandGeometry.stageCyanArrowHole))
-            cyanCompound = cyanCompound.applying(tr)
-
-            let blueGrad = Gradient(colors: [
-                MoveLookColors.brandBlueStart,
-                MoveLookColors.brandBlueMid,
-                MoveLookColors.brandBlueEnd
-            ])
-            let cyanGrad = Gradient(colors: [
-                MoveLookColors.brandCyanStart,
-                MoveLookColors.brandCyanMid,
-                MoveLookColors.brandCyanEnd
-            ])
-
-            context.fill(
-                blueCompound,
-                with: .linearGradient(
-                    blueGrad,
-                    startPoint: CGPoint(x: 100 * s, y: 100 * s),
-                    endPoint: CGPoint(x: 512 * s, y: 924 * s)
-                ),
-                style: FillStyle(eoFill: true)
-            )
-            context.fill(
-                cyanCompound,
-                with: .linearGradient(
-                    cyanGrad,
-                    startPoint: CGPoint(x: 512 * s, y: 100 * s),
-                    endPoint: CGPoint(x: 924 * s, y: 924 * s)
-                ),
-                style: FillStyle(eoFill: true)
-            )
-        }
-        .frame(width: size, height: size)
-    }
-}
-
-/// Interactive / animated two-half MoveLook stage used on Home ("Nhận" / "Gửi") and Wait states.
-public struct MoveLookInteractiveStage: View {
-    public let metrics: MoveLookMetrics
-    public var isWaitingLoop: Bool = false
-    public var showRoleActions: Bool = true
-    public var onReceiveTap: (() -> Void)? = nil
-    public var onSendTap: (() -> Void)? = nil
+    public var animateWaitingLoop: Bool = false
+    public var paused: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startDate = Date()
 
-    public init(
-        metrics: MoveLookMetrics,
-        isWaitingLoop: Bool = false,
-        showRoleActions: Bool = true,
-        onReceiveTap: (() -> Void)? = nil,
-        onSendTap: (() -> Void)? = nil
-    ) {
-        self.metrics = metrics
-        self.isWaitingLoop = isWaitingLoop
-        self.showRoleActions = showRoleActions
-        self.onReceiveTap = onReceiveTap
-        self.onSendTap = onSendTap
+    public init(size: CGFloat = 32, animateWaitingLoop: Bool = false, paused: Bool = false) {
+        self.size = size
+        self.animateWaitingLoop = animateWaitingLoop
+        self.paused = paused
     }
 
     public var body: some View {
-        let stageSide = metrics.stageMaxSize
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
-            let elapsedMs = timeline.date.timeIntervalSince(startDate) * 1000.0
-            let frame: MoveLookBrandGeometry.MotionFrame = {
-                if reduceMotion {
-                    return .init(
-                        blueTx: 0, blueTy: 0, cyanTx: 0, cyanTy: 0,
-                        scale: 1, arrowReveal: 1, glintProgress: 0, glintOpacity: 0
-                    )
-                }
-                if isWaitingLoop {
-                    return MoveLookBrandGeometry.evaluateWait(ms: elapsedMs)
-                }
-                return MoveLookBrandGeometry.evaluateIntro(ms: elapsedMs)
-            }()
+        TimelineView(.animation(paused: !animateWaitingLoop || paused || reduceMotion)) { timeline in
+            let elapsedMs = (animateWaitingLoop && !paused && !reduceMotion)
+                ? timeline.date.timeIntervalSince(startDate) * 1000.0
+                : 0.0
+            let waitA = (animateWaitingLoop && !paused && !reduceMotion)
+                ? MoveLookLogoMath.sampleWaitFactor(tMs: elapsedMs)
+                : 0.0
 
-            ZStack {
-                Canvas { context, canvasSize in
-                    let s = min(canvasSize.width, canvasSize.height) / 1024.0
-                    let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+            Canvas { context, canvasSize in
+                let scaleFactor = min(canvasSize.width, canvasSize.height) / 290.0
+                let shape0 = MoveLookLogoMath.buildSkewedTranslated(MoveLookLogoMath.shapePath, cx: -41, cy: -32)
+                let shape1 = MoveLookLogoMath.buildSkewedTranslated(MoveLookLogoMath.shapePath, cx: 41, cy: 32)
+                let cut0 = SVGPathMiniParser.parse(MoveLookLogoMath.cut0Path)
+                let cut1 = SVGPathMiniParser.parse(MoveLookLogoMath.cut1Path)
 
-                    var bluePath = SVGPathMiniParser.parse(MoveLookBrandGeometry.stageBlueTile)
-                    if frame.arrowReveal > 0.01 {
-                        bluePath.addPath(SVGPathMiniParser.parse(MoveLookBrandGeometry.stageBlueArrowHole))
-                    }
+                for k in [1, 0] {
+                    let d: CGFloat = (k == 1) ? 1.0 : -1.0
+                    let tileTx = d * waitA * 44.0
+                    let tileTy = d * waitA * 15.0
+                    let maskTx = -d * waitA * 160.0
 
-                    var cyanPath = SVGPathMiniParser.parse(MoveLookBrandGeometry.stageCyanTile)
-                    if frame.arrowReveal > 0.01 {
-                        cyanPath.addPath(SVGPathMiniParser.parse(MoveLookBrandGeometry.stageCyanArrowHole))
-                    }
+                    let tileShape = (k == 1) ? shape1 : shape0
+                    let rawCut = (k == 1) ? cut1 : cut0
+                    let shiftedCut = rawCut.applying(CGAffineTransform(translationX: maskTx, y: 0))
 
-                    let baseScale = CGAffineTransform(translationX: center.x, y: center.y)
-                        .scaledBy(x: frame.scale, y: frame.scale)
-                        .translatedBy(x: -center.x, y: -center.y)
+                    // True negative-space subtraction via even-odd exterior complement clip
+                    var complementClip = Path(CGRect(x: -600, y: -600, width: 1200, height: 1200))
+                    complementClip.addPath(shiftedCut)
 
-                    let blueTr = CGAffineTransform(scaleX: s, y: s)
-                        .concatenating(CGAffineTransform(translationX: frame.blueTx * s, y: frame.blueTy * s))
-                        .concatenating(baseScale)
+                    let (grad, p0, p1) = MoveLookLogoMath.tileGradient(k: k)
 
-                    let cyanTr = CGAffineTransform(scaleX: s, y: s)
-                        .concatenating(CGAffineTransform(translationX: frame.cyanTx * s, y: frame.cyanTy * s))
-                        .concatenating(baseScale)
-
-                    let blueFinal = bluePath.applying(blueTr)
-                    let cyanFinal = cyanPath.applying(cyanTr)
-
-                    context.fill(
-                        blueFinal,
-                        with: .linearGradient(
-                            Gradient(colors: [
-                                MoveLookColors.brandBlueStart,
-                                MoveLookColors.brandBlueMid,
-                                MoveLookColors.brandBlueEnd
-                            ]),
-                            startPoint: CGPoint(x: 100 * s, y: 100 * s),
-                            endPoint: CGPoint(x: 512 * s, y: 924 * s)
-                        ),
-                        style: FillStyle(eoFill: true)
-                    )
-                    context.fill(
-                        cyanFinal,
-                        with: .linearGradient(
-                            Gradient(colors: [
-                                MoveLookColors.brandCyanStart,
-                                MoveLookColors.brandCyanMid,
-                                MoveLookColors.brandCyanEnd
-                            ]),
-                            startPoint: CGPoint(x: 512 * s, y: 100 * s),
-                            endPoint: CGPoint(x: 924 * s, y: 924 * s)
-                        ),
-                        style: FillStyle(eoFill: true)
-                    )
-
-                    if frame.glintOpacity > 0.001 {
-                        let gx = (-0.2 + 1.4 * frame.glintProgress) * canvasSize.width
-                        var unionPath = blueFinal
-                        unionPath.addPath(cyanFinal)
-                        context.drawLayer { layer in
-                            layer.clip(to: unionPath, style: FillStyle(eoFill: true))
-                            let rect = CGRect(x: gx - 48, y: 0, width: 96, height: canvasSize.height)
-                            layer.fill(
-                                Path(rect),
-                                with: .linearGradient(
-                                    Gradient(colors: [
-                                        .white.opacity(0),
-                                        .white.opacity(frame.glintOpacity),
-                                        .white.opacity(0)
-                                    ]),
-                                    startPoint: CGPoint(x: rect.minX, y: 0),
-                                    endPoint: CGPoint(x: rect.maxX, y: canvasSize.height * 0.3)
-                                )
-                            )
-                        }
-                    }
-                }
-
-                if showRoleActions {
-                    HStack(spacing: stageSide * 0.14) {
-                        Button(action: { onReceiveTap?() }) {
-                            VStack(spacing: 8) {
-                                MoveLookIcon(name: "down", size: metrics.roleIconSize, tone: .monochromeWhite)
-                                Text("Nhận")
-                                    .font(MoveLookFont.bold(metrics.roleLabelFont))
-                                    .tracking(-0.04 * metrics.roleLabelFont)
-                                    .foregroundStyle(MoveLookColors.receiveText)
-                            }
-                            .frame(width: metrics.roleHitWidth, height: metrics.roleHitHeight)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Nhận dữ liệu")
-
-                        Button(action: { onSendTap?() }) {
-                            VStack(spacing: 8) {
-                                MoveLookIcon(name: "up", size: metrics.roleIconSize, tone: .standard)
-                                Text("Gửi")
-                                    .font(MoveLookFont.bold(metrics.roleLabelFont))
-                                    .tracking(-0.04 * metrics.roleLabelFont)
-                                    .foregroundStyle(MoveLookColors.giveText)
-                            }
-                            .frame(width: metrics.roleHitWidth, height: metrics.roleHitHeight)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Gửi dữ liệu")
+                    context.drawLayer { layer in
+                        layer.scaleBy(x: scaleFactor, y: scaleFactor)
+                        layer.translateBy(x: 145.0 + tileTx, y: 145.0 + tileTy)
+                        layer.clip(to: complementClip, style: FillStyle(eoFill: true))
+                        layer.fill(
+                            tileShape,
+                            with: .linearGradient(grad, startPoint: p0, endPoint: p1)
+                        )
                     }
                 }
             }
-            .frame(width: stageSide, height: stageSide)
         }
+        .frame(width: size, height: size)
         .onAppear { startDate = Date() }
+    }
+}
+
+/// Full-page 390x810 coordinate board rendering the two animated/settled Home role tiles
+/// (with top white glint at 0.09 alpha and true negative-space mask cutouts).
+public struct HomeLogoBoard: View {
+    public let introTimeMs: Double
+
+    public init(introTimeMs: Double) {
+        self.introTimeMs = introTimeMs
+    }
+
+    public var body: some View {
+        Canvas { context, canvasSize in
+            let sx = canvasSize.width / 390.0
+            let sy = canvasSize.height / 810.0
+
+            let shape0 = MoveLookLogoMath.buildSkewedTranslated(MoveLookLogoMath.shapePath, cx: -41, cy: -32)
+            let shape1 = MoveLookLogoMath.buildSkewedTranslated(MoveLookLogoMath.shapePath, cx: 41, cy: 32)
+            let glint0 = MoveLookLogoMath.buildSkewedTranslated(MoveLookLogoMath.glintPath, cx: -41, cy: -32)
+            let glint1 = MoveLookLogoMath.buildSkewedTranslated(MoveLookLogoMath.glintPath, cx: 41, cy: 32)
+            let cut0 = SVGPathMiniParser.parse(MoveLookLogoMath.cut0Path)
+            let cut1 = SVGPathMiniParser.parse(MoveLookLogoMath.cut1Path)
+
+            for k in [1, 0] {
+                let sample = MoveLookLogoMath.sampleIntroTile(tMs: introTimeMs, k: k)
+                let tileShape = (k == 1) ? shape1 : shape0
+                let tileGlint = (k == 1) ? glint1 : glint0
+                let rawCut = (k == 1) ? cut1 : cut0
+                let shiftedCut = rawCut.applying(CGAffineTransform(translationX: sample.maskTranslateX, y: 0))
+
+                var complementClip = Path(CGRect(x: -600, y: -600, width: 1200, height: 1200))
+                complementClip.addPath(shiftedCut)
+
+                let (grad, p0, p1) = MoveLookLogoMath.tileGradient(k: k)
+
+                context.drawLayer { layer in
+                    layer.scaleBy(x: sx, y: sy)
+                    layer.translateBy(x: sample.x, y: sample.y)
+                    layer.rotate(by: .degrees(sample.rotationDeg))
+                    layer.translateBy(x: sample.pivotShiftX, y: sample.pivotShiftY)
+                    layer.clip(to: complementClip, style: FillStyle(eoFill: true))
+                    layer.fill(tileShape, with: .linearGradient(grad, startPoint: p0, endPoint: p1))
+                    layer.fill(tileGlint, with: .color(.white.opacity(0.09)))
+                }
+            }
+        }
     }
 }

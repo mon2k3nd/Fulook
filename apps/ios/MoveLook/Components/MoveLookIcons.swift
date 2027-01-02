@@ -127,7 +127,18 @@ public enum MoveLookGlyphCatalog {
         "help": .init(firstPath: "M9.4 9a2.8 2.8 0 1 1 4.2 2.4c-.9.55-1.6 1.15-1.6 2.35v.45", secondPath: "M12 18.1h.01"),
         "qr": .init(firstPath: "M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4z", secondPath: "M14 14h3v3h-3zm3 3h3v3h-3zm0-3h3m-6 6h3"),
         "scan": .init(firstPath: "M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5", secondPath: "M5 12h14"),
-        "cable": .init(firstPath: "M8 3.8v4.2m8-4.2v4.2M6.5 8h11v3a5.5 5.5 0 0 1-5.5 5.5A5.5 5.5 0 0 1 6.5 11z", secondPath: "M12 16.5v3.8"),
+        "usb": .init(firstPath: "M6 9h12v3a6 6 0 0 1-12 0zM12 18v3.5", secondPath: "M8.5 8.5V3m7 5.5V3"),
+        "cable": .init(firstPath: "M6 9h12v3a6 6 0 0 1-12 0zM12 18v3.5", secondPath: "M8.5 8.5V3m7 5.5V3"),
+        "play": .init(firstPath: "M6.5 5v14", secondPath: "M9 4.2 19.2 11Q20.5 12 19.2 13L9 19.8"),
+        "pause": .init(firstPath: "M8 4.5v15", secondPath: "M16 4.5v15"),
+        "phone": .init(firstPath: "M8 21.3h-.5A3 3 0 0 1 4.5 18V6A3.3 3.3 0 0 1 8 2.7h8A3.3 3.3 0 0 1 19.5 6v12a3.3 3.3 0 0 1-3.5 3.3h-4", secondPath: "M10 17.8h4"),
+        "folder": .init(firstPath: "M8 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l3 3h6Q21 7 21 9v9Q21 20 19 20h-7", secondPath: "M3 11h18"),
+        "bell": .init(firstPath: "M4 17l1.5-3V10a6.5 6.5 0 0 1 13 0v4l1.5 3H4Z", secondPath: "M10 20a2.5 2.5 0 0 0 4 0M12 2v1.5"),
+        "minus": .init(firstPath: "M5 12h6", secondPath: "M11 12h8"),
+        "menu": .init(firstPath: "M3.5 5h.8m-.8 7h.8m-.8 7h.8", secondPath: "M9 5h11M9 12h11M9 19h11"),
+        "redo": .init(firstPath: "M4 9a8.4 8.4 0 1 1 .6 7.4", secondPath: "M3.5 3.7V10h6.2"),
+        "swap": .init(firstPath: "M3.5 8h16l-4-4", secondPath: "M20.5 16h-16l4 4"),
+        "x": .init(firstPath: "M5 5l14 14", secondPath: "M19 5 5 19"),
         "wifi": .init(firstPath: "M3.5 9.2a12.5 12.5 0 0 1 17 0M6.8 12.7a7.8 7.8 0 0 1 10.4 0", secondPath: "M10.2 16.1a2.7 2.7 0 0 1 3.6 0M12 19.2h.01"),
         "alert": .init(firstPath: "M12 4.2 20.4 19a1.2 1.2 0 0 1-1.05 1.8H4.65A1.2 1.2 0 0 1 3.6 19z", secondPath: "M12 10v4.3m0 3.1h.01", isAlert: true),
         "photo": .init(firstPath: "M3.5 6.5A2.5 2.5 0 0 1 6 4h12a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5z", secondPath: "M8.3 9.2a1.4 1.4 0 1 0 .01 0M4.5 17l4.6-4.4 3.4 3.2 2.7-2.5 4.3 3.7"),
@@ -215,6 +226,16 @@ public enum SVGPathMiniParser {
             case "v":
                 let p = CGPoint(x: cur.x, y: cur.y + nextNum())
                 path.addLine(to: p)
+                cur = p
+            case "Q":
+                let ctrl = CGPoint(x: nextNum(), y: nextNum())
+                let p = CGPoint(x: nextNum(), y: nextNum())
+                path.addQuadCurve(to: p, control: ctrl)
+                cur = p
+            case "q":
+                let ctrl = CGPoint(x: cur.x + nextNum(), y: cur.y + nextNum())
+                let p = CGPoint(x: cur.x + nextNum(), y: cur.y + nextNum())
+                path.addQuadCurve(to: p, control: ctrl)
                 cur = p
             case "C":
                 let c1 = CGPoint(x: nextNum(), y: nextNum())

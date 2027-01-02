@@ -63,6 +63,156 @@ public final class IOSSessionJournal {
             throw NSError(domain: "MoveLookJournal", code: 2, userInfo: [NSLocalizedDescriptionKey: msg])
         }
     }
+
+    public func upsertSession(
+        id: String,
+        role: String,
+        peerRef: String,
+        phase: String,
+        revision: Int
+    ) throws {
+        let normalizedRole = (role == "send" || role == "sender") ? "send" : "receive"
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let sql = """
+        INSERT INTO session(id, role, peer_ref, phase, revision, last_event, updated_ms)
+        VALUES (?, ?, ?, ?, ?, 0, ?)
+        ON CONFLICT(id) DO UPDATE SET
+         peer_ref=excluded.peer_ref,
+         phase=excluded.phase,
+         revision=excluded.revision,
+         updated_ms=excluded.updated_ms;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw NSError(domain: "MoveLookJournal", code: 3)
+        }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, id, -1, transient)
+        sqlite3_bind_text(stmt, 2, normalizedRole, -1, transient)
+        sqlite3_bind_text(stmt, 3, peerRef, -1, transient)
+        sqlite3_bind_text(stmt, 4, phase, -1, transient)
+        sqlite3_bind_int(stmt, 5, Int32(revision))
+        sqlite3_bind_int64(stmt, 6, nowMs)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw NSError(domain: "MoveLookJournal", code: 4)
+        }
+    }
+}
+
+/// Network.framework TLS 1.3 pinned peer session wrapper.
+public final class IOSLanTlsSession: @unchecked Sendable {
+    private let pinnedCertSha256Hex: String
+    private var connection: NWConnection?
+    private let queue = DispatchQueue(label: "com.movelook.tls.session", qos: .userInitiated)
+
+    public init(pinnedCertSha256Hex: String) {
+        self.pinnedCertSha256Hex = pinnedCertSha256Hex
+    }
+
+    public func connectToSender(host: String, port: UInt16, completion: @escaping @Sendable (Bool) -> Void) {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            completion(false)
+            return
+        }
+        let params = pinnedCertSha256Hex.count == 64
+            ? IOSTlsPinning.makePinnedTlsParameters(expectedCertSha256Hex: pinnedCertSha256Hex)
+            : NWParameters.tls
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+        self.connection = conn
+        final class OnceBox: @unchecked Sendable {
+            var fired = false
+        }
+        let box = OnceBox()
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                if !box.fired {
+                    box.fired = true
+                    completion(true)
+                }
+            case .failed, .cancelled:
+                if !box.fired {
+                    box.fired = true
+                    completion(false)
+                }
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+    }
+
+    public func close() {
+        connection?.cancel()
+        connection = nil
+    }
+}
+
+/// Lightweight local HTTP responder serving H04 "Mở bằng MoveLook" when an uninstalled phone scans
+/// the Sender QR code with its native Camera app. Never receives or logs pairing secrets (kept after '#').
+public final class IOSOnboardingHttpServer: @unchecked Sendable {
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "com.movelook.h04.http", qos: .utility)
+
+    public init() {}
+
+    public func start(senderName: String, onReady: @escaping @Sendable (UInt16) -> Void) {
+        stop()
+        guard let lst = try? NWListener(using: .tcp, on: .any) else {
+            onReady(0)
+            return
+        }
+        self.listener = lst
+        let safeName = senderName
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+
+        lst.stateUpdateHandler = { [weak lst] state in
+            if case .ready = state, let port = lst?.port?.rawValue {
+                onReady(port)
+            }
+        }
+        lst.newConnectionHandler = { [queue] conn in
+            conn.start(queue: queue)
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                let html = """
+                <!doctype html><html lang="vi"><head><meta charset="utf-8">
+                <meta name="viewport" content="width=device-width,initial-scale=1">
+                <meta name="referrer" content="no-referrer">
+                <title>Mở bằng MoveLook</title>
+                <style>
+                *{box-sizing:border-box}body{margin:0;min-height:100dvh;display:flex;flex-direction:column;justify-content:space-between;padding:28px 24px 32px;font-family:system-ui,-apple-system,sans-serif;color:#112545;background:linear-gradient(172deg,#f4f9ff,#fff 44%)}
+                .mid{margin:auto 0;text-align:center}h1{font-size:30px;margin:0 0 12px}
+                p{font-size:15px;line-height:1.55;color:#506684;margin:0 auto;max-width:320px}
+                .foot{display:flex;flex-direction:column;gap:10px;width:100%;max-width:380px;margin:0 auto}
+                .cta{display:flex;align-items:center;justify-content:center;min-height:54px;border-radius:22px;font-weight:700;font-size:16px;text-decoration:none;background:#155fe8;color:#fff}
+                small{display:block;text-align:center;font-size:13px;color:#586e86;margin-top:6px}
+                </style></head><body>
+                <div class="mid"><h1>Mở bằng MoveLook</h1>
+                <p>Máy gửi: <b>\(safeName)</b>.<br>Cài ứng dụng MoveLook rồi quét lại mã QR nếu phiên đã hết hạn.</p></div>
+                <div class="foot"><a id="openApp" class="cta" href="movelook://pair">Đã cài ứng dụng · Mở MoveLook</a>
+                <small>Kết nối trực tiếp qua mạng nội bộ TLS 1.3.</small></div>
+                <script>(function(){var h=location.hash||"";var b=document.getElementById("openApp");if(b&&h)b.href="movelook://pair"+h;})();</script>
+                </body></html>
+                """
+                let body = Data(html.utf8)
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+                var resp = Data(hdr.utf8)
+                resp.append(body)
+                conn.send(content: resp, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
+        }
+        lst.start(queue: queue)
+    }
+
+    public func stop() {
+        listener?.cancel()
+        listener = nil
+    }
 }
 
 /// Destination file commitment & independent post-commit SHA-256 read-back verifier on iOS.

@@ -16,7 +16,7 @@ public struct IOSCategoryGroup: Identifiable, Sendable {
     public var selectedCount: Int
     public var totalSizeMb: Double
     public var selectedSizeMb: Double
-    public var items: [TransferItemDescriptor]
+    public var items: [TransferItemModel]
 }
 
 public struct IOSReportCategoryRow: Identifiable, Sendable {
@@ -63,22 +63,24 @@ public struct IOSReportModel: Sendable {
     public let followUpTasks: [IOSFollowUpTask]
 }
 
-/// Production iOS SessionCoordinator managing real OS permissions, QR pairing, TLS LAN session,
-/// PhotoKit/Contacts/EventKit/Files storage commitment, SQLite journal receipts, and V31 Report.
+/// Production iOS SessionCoordinator managing real OS permissions, QR pairing, H04 onboarding HTTP responder,
+/// TLS LAN session, PhotoKit/Contacts/EventKit/Files storage commitment, SQLite journal receipts, and V31 Report.
 @MainActor
 public final class IOSSessionCoordinator: ObservableObject {
     @Published public var phase: SessionPhase = .home
     @Published public var role: DeviceRole = .receiver
+    @Published public var introCompleted: Bool = false
     @Published public var peerName: String = ""
     @Published public var peerPlatform: PlatformKind = .android
     @Published public var qrPayloadString: String = ""
     @Published public var qrSecondsRemaining: Int = 120
+    @Published public var cableCheckedUnsupported: Bool = false
     @Published public var selectedPreset: DataPreset = .all
     @Published public var customTab: CustomTab = .all
     @Published public var categories: [IOSCategoryGroup] = []
     @Published public var activeCategory: DataCategory = .photos
     @Published public var progressPercent: Int = 0
-    @Published public var transferTitle: String = "Đang nhận dữ liệu"
+    @Published public var transferTitle: String = "Đang nhận"
     @Published public var transferSpeedEta: String = "Đang ước tính"
     @Published public var transferDetail: String = ""
     @Published public var isPaused: Bool = false
@@ -106,9 +108,9 @@ public final class IOSSessionCoordinator: ObservableObject {
         }
     }
 
-    private let journal: SessionJournalStore
-    private let storage = IOSStorageCommitAdapter()
+    private let journal: IOSSessionJournal
     private var transport: IOSLanTlsSession?
+    private let onboardingHttp = IOSOnboardingHttpServer()
     private var qrTimerTask: Task<Void, Never>?
     private var sessionId: String = UUID().uuidString.lowercased()
     private var sessionStartMonotonic = ContinuousClock.now
@@ -118,13 +120,14 @@ public final class IOSSessionCoordinator: ObservableObject {
             .appendingPathComponent("MoveLook", isDirectory: true)
         try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
         let dbPath = appSupport.appendingPathComponent("movelook_journal.sqlite").path
-        self.journal = (try? SessionJournalStore(path: dbPath)) ?? (try! SessionJournalStore(path: ":memory:"))
+        self.journal = (try? IOSSessionJournal(databasePath: dbPath)) ?? (try! IOSSessionJournal(databasePath: ":memory:"))
     }
 
     // MARK: - Role entry & real OS permissions
 
     public func startReceiveFlow() {
         role = .receiver
+        cableCheckedUnsupported = false
         errorMessage = nil
         let camStatus = AVCaptureDevice.authorizationStatus(for: .video)
         switch camStatus {
@@ -142,6 +145,7 @@ public final class IOSSessionCoordinator: ObservableObject {
 
     public func startSendFlow() {
         role = .sender
+        cableCheckedUnsupported = false
         errorMessage = nil
         Task {
             await prepareSenderPairingSession()
@@ -166,29 +170,71 @@ public final class IOSSessionCoordinator: ObservableObject {
         }
     }
 
+    // MARK: - USB Cable Check (K10 / K13 per docs/04-PERMISSIONS.md)
+
+    public func enterCableScreen() {
+        cableCheckedUnsupported = false
+        phase = .cable
+    }
+
+    public func verifyCableCapability() {
+        // iOS does not expose raw arbitrary USB bulk host transport without MFi ExternalAccessory protocol
+        cableCheckedUnsupported = true
+    }
+
+    public func returnFromCableToQr() {
+        cableCheckedUnsupported = false
+        if role == .sender {
+            if qrPayloadString.isEmpty || qrSecondsRemaining <= 0 {
+                Task { await prepareSenderPairingSession() }
+            } else {
+                phase = .pair
+            }
+        } else {
+            startReceiveFlow()
+        }
+    }
+
     // MARK: - QR Pairing & LAN TLS
 
     public func prepareSenderPairingSession() async {
-        sessionId = UUID().uuidString.lowercased()
+        sessionId = "ml31-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(24)
         let deviceName = UIDevice.current.name
         let lanIp = Self.discoverLocalIPv4() ?? "192.168.1.2"
-        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        var nonceBytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, nonceBytes.count, &nonceBytes)
+        let nonceB64 = Data(nonceBytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
         let expMs = Int64(Date().timeIntervalSince1970 * 1000) + 120_000
 
-        let payload: [String: Any] = [
-            "p": "movelook-v31",
+        let httpPort: UInt16 = await withCheckedContinuation { cont in
+            onboardingHttp.start(senderName: deviceName) { port in
+                cont.resume(returning: port)
+            }
+        }
+
+        let compact: [String: Any] = [
             "v": 1,
-            "sid": sessionId,
-            "ips": [lanIp],
-            "port": 45131,
-            "nonce": nonce,
-            "exp": expMs,
-            "name": deviceName,
-            "os": "iOS"
+            "s": sessionId,
+            "i": [lanIp],
+            "p": 45131,
+            "k": nonceB64,
+            "e": expMs,
+            "n": deviceName,
+            "o": "iOS"
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: payload),
-           let str = String(data: data, encoding: .utf8) {
-            qrPayloadString = str
+        if let data = try? JSONSerialization.data(withJSONObject: compact) {
+            let token = data.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            if httpPort >= 1024 {
+                qrPayloadString = "http://\(lanIp):\(httpPort)/ml#\(token)"
+            } else {
+                qrPayloadString = "movelook://pair#\(token)"
+            }
         }
         qrSecondsRemaining = 120
         phase = .pair
@@ -240,6 +286,7 @@ public final class IOSSessionCoordinator: ObservableObject {
             return
         }
 
+        role = .receiver
         sessionId = sid
         peerName = (obj["n"] as? String) ?? (obj["name"] as? String) ?? "Thiết bị gửi"
         let osStr = (obj["o"] as? String) ?? (obj["os"] as? String) ?? "Android"
@@ -266,12 +313,10 @@ public final class IOSSessionCoordinator: ObservableObject {
                     self.sessionStartMonotonic = ContinuousClock.now
                     try? self.journal.upsertSession(
                         id: sid,
-                        role: "receiver",
-                        peerName: self.peerName,
-                        peerPlatform: self.peerPlatform.rawValue,
-                        revision: 1,
+                        role: "receive",
+                        peerRef: self.peerName,
                         phase: "pick",
-                        transport: "lan_tls"
+                        revision: 1
                     )
                     await self.discoverAuthorizedLocalCategories()
                     self.phase = .pick
@@ -288,10 +333,9 @@ public final class IOSSessionCoordinator: ObservableObject {
     public func discoverAuthorizedLocalCategories() async {
         var built: [IOSCategoryGroup] = []
 
-        // Photos & Videos via authorized/limited PHAsset fetch
         let photoAuth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        var photoItems: [TransferItemDescriptor] = []
-        var videoItems: [TransferItemDescriptor] = []
+        var photoItems: [TransferItemModel] = []
+        var videoItems: [TransferItemModel] = []
         if photoAuth == .authorized || photoAuth == .limited {
             let assets = PHAsset.fetchAssets(with: nil)
             assets.enumerateObjects { asset, idx, _ in
@@ -300,7 +344,7 @@ public final class IOSSessionCoordinator: ObservableObject {
                 let name = res?.originalFilename ?? "IMG_\(idx).JPG"
                 let size = (res?.value(forKey: "fileSize") as? Int64) ?? 0
                 if asset.mediaType == .image {
-                    photoItems.append(TransferItemDescriptor(
+                    photoItems.append(TransferItemModel(
                         id: asset.localIdentifier,
                         category: .photos,
                         displayName: name,
@@ -309,7 +353,7 @@ public final class IOSSessionCoordinator: ObservableObject {
                         sizeBytes: size
                     ))
                 } else if asset.mediaType == .video {
-                    videoItems.append(TransferItemDescriptor(
+                    videoItems.append(TransferItemModel(
                         id: asset.localIdentifier,
                         category: .videos,
                         displayName: name,
@@ -321,8 +365,7 @@ public final class IOSSessionCoordinator: ObservableObject {
             }
         }
 
-        // Contacts count via CNContactStore when authorized
-        var contactItems: [TransferItemDescriptor] = []
+        var contactItems: [TransferItemModel] = []
         let cnAuth = CNContactStore.authorizationStatus(for: .contacts)
         if cnAuth == .authorized {
             let store = CNContactStore()
@@ -333,7 +376,7 @@ public final class IOSSessionCoordinator: ObservableObject {
             ])
             try? store.enumerateContacts(with: req) { c, _ in
                 let fullName = "\(c.familyName) \(c.givenName)".trimmingCharacters(in: .whitespaces)
-                contactItems.append(TransferItemDescriptor(
+                contactItems.append(TransferItemModel(
                     id: c.identifier,
                     category: .contacts,
                     displayName: fullName.isEmpty ? "Liên hệ" : fullName,
@@ -345,7 +388,7 @@ public final class IOSSessionCoordinator: ObservableObject {
         }
 
         for cat in DataCategory.allCases {
-            let list: [TransferItemDescriptor]
+            let list: [TransferItemModel]
             switch cat {
             case .photos: list = photoItems
             case .videos: list = videoItems
@@ -410,9 +453,11 @@ public final class IOSSessionCoordinator: ObservableObject {
 
     public func cancelSessionAndReturnHome() {
         qrTimerTask?.cancel()
+        onboardingHttp.stop()
         transport?.close()
         transport = nil
         activeSheet = nil
+        cableCheckedUnsupported = false
         phase = .home
     }
 
