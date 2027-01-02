@@ -171,7 +171,7 @@ public final class IOSSessionJournal: @unchecked Sendable {
         sqlite3_bind_int(stmt, 4, Int32(chunkIdx))
         sqlite3_bind_int64(stmt, 5, max(0, offsetBytes))
         sqlite3_bind_int(stmt, 6, Int32(lengthBytes))
-        digest.withUnsafeBytes { ptr in
+        _ = digest.withUnsafeBytes { ptr in
             sqlite3_bind_blob(stmt, 7, ptr.baseAddress, Int32(digest.count), transient)
         }
         _ = sqlite3_step(stmt)
@@ -352,7 +352,7 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         let privateKey = P256.Signing.PrivateKey()
         let pubKeySha1 = Data(Insecure.SHA1.hash(data: privateKey.publicKey.x963Representation))
         let certDer = try buildSelfSignedEcP256CertDer(privateKey: privateKey, pubKeySha1: pubKeySha1)
-        let pkcs8Der = privateKey.pkcs8Representation
+        let pkcs8Der = buildPkcs8EcP256PrivateKeyDer(privateKey: privateKey)
         let certShaHex = SHA256.hash(data: certDer).map { String(format: "%02x", $0) }.joined()
 
         // Strategy 1: Standard RFC 7292 PKCS#12 import via public SecPKCS12Import with pkcs8ShroudedKeyBag
@@ -485,6 +485,23 @@ public struct IOSEphemeralTlsIdentity: @unchecked Sendable {
         if let kcURL = tempKeychainURL {
             try? FileManager.default.removeItem(at: kcURL)
         }
+    }
+
+    private static func buildPkcs8EcP256PrivateKeyDer(privateKey: P256.Signing.PrivateKey) -> Data {
+        // Canonical 138-byte RFC 5958 PKCS#8 PrivateKeyInfo (no duplicate namedCurve inside inner ECPrivateKey)
+        let sec1 = derSequence([
+            derInteger(Data([0x01])),
+            derOctetString(privateKey.rawRepresentation),
+            derExplicit(1, derBitString(privateKey.publicKey.x963Representation))
+        ])
+        return derSequence([
+            derInteger(Data([0x00])),
+            derSequence([
+                derOid([1, 2, 840, 10045, 2, 1]),
+                derOid([1, 2, 840, 10045, 3, 1, 7])
+            ]),
+            derOctetString(sec1)
+        ])
     }
 
     private static func cleanupKeychain(tag: String) {
@@ -1548,36 +1565,12 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         stateLock.unlock()
 
         let framed = IOSFramedTlsConnection(connection: conn)
-        let readySem = DispatchSemaphore(value: 0)
-        final class ReadyBox: @unchecked Sendable {
-            var ok = false
-            var fired = false
-        }
-        let rbox = ReadyBox()
-        conn.stateUpdateHandler = { st in
-            switch st {
-            case .ready:
-                if !rbox.fired {
-                    rbox.ok = true
-                    rbox.fired = true
-                    readySem.signal()
-                }
-            case .failed, .cancelled:
-                if !rbox.fired {
-                    rbox.ok = false
-                    rbox.fired = true
-                    readySem.signal()
-                }
-            default:
-                break
-            }
-        }
-        conn.start(queue: connectionQueue)
+        let queue = connectionQueue
 
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
-            _ = readySem.wait(timeout: .now() + 10.0)
-            guard rbox.ok else {
+            let isReady = await Self.waitConnectionReady(conn: conn, queue: queue, timeoutSec: 10.0)
+            guard isReady else {
                 conn.cancel()
                 return
             }
@@ -2087,6 +2080,41 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         }
     }
 
+    private static func waitConnectionReady(
+        conn: NWConnection,
+        queue: DispatchQueue,
+        timeoutSec: TimeInterval
+    ) async -> Bool {
+        await withCheckedContinuation { cont in
+            final class OnceGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var resumed = false
+                func resumeOnce(_ val: Bool, cont: CheckedContinuation<Bool, Never>) {
+                    lock.lock()
+                    let first = !resumed
+                    if first { resumed = true }
+                    lock.unlock()
+                    if first { cont.resume(returning: val) }
+                }
+            }
+            let gate = OnceGate()
+            conn.stateUpdateHandler = { st in
+                switch st {
+                case .ready:
+                    gate.resumeOnce(true, cont: cont)
+                case .failed, .cancelled:
+                    gate.resumeOnce(false, cont: cont)
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeoutSec) {
+                gate.resumeOnce(false, cont: cont)
+            }
+        }
+    }
+
     private func tryConnectPinnedTls(
         host: String,
         port: UInt16,
@@ -2096,33 +2124,8 @@ public final class IOSLanTlsTransportEngine: @unchecked Sendable {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return nil }
         let params = IOSTlsPinning.makePinnedTlsParameters(expectedCertSha256Hex: expectedCertSha256Hex)
         let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-        let sem = DispatchSemaphore(value: 0)
-        final class StateBox: @unchecked Sendable {
-            var ready = false
-            var fired = false
-        }
-        let box = StateBox()
-        conn.stateUpdateHandler = { st in
-            switch st {
-            case .ready:
-                if !box.fired {
-                    box.ready = true
-                    box.fired = true
-                    sem.signal()
-                }
-            case .failed, .cancelled:
-                if !box.fired {
-                    box.ready = false
-                    box.fired = true
-                    sem.signal()
-                }
-            default:
-                break
-            }
-        }
-        conn.start(queue: connectionQueue)
-        let waitRes = sem.wait(timeout: .now() + timeoutSec)
-        if waitRes == .timedOut || !box.ready {
+        let ok = await Self.waitConnectionReady(conn: conn, queue: connectionQueue, timeoutSec: timeoutSec)
+        if !ok {
             conn.cancel()
             return nil
         }
@@ -2718,13 +2721,6 @@ public final class IOSOnboardingHttpServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.movelook.h04.http", qos: .utility)
 
     public init() {}
-
-    @inline(__always)
-    private func withStateLock<T>(_ body: () -> T) -> T {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return body()
-    }
 
     public func start(senderName: String, onReady: @escaping @Sendable (UInt16) -> Void) {
         stop()
