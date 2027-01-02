@@ -101,7 +101,13 @@ class PermissionBroker(private val context: Context) {
                 iconName = "photo",
                 androidPermissions = { r ->
                     if (r == DeviceRole.Sender) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            listOf(
+                                Manifest.permission.READ_MEDIA_IMAGES,
+                                Manifest.permission.READ_MEDIA_VIDEO,
+                                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+                            )
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             listOf(
                                 Manifest.permission.READ_MEDIA_IMAGES,
                                 Manifest.permission.READ_MEDIA_VIDEO,
@@ -119,6 +125,20 @@ class PermissionBroker(private val context: Context) {
                 },
             )
         )
+        if (role == DeviceRole.Sender && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            steps.add(
+                CapabilityStep(
+                    key = "audio",
+                    title = "Nhạc và ghi âm",
+                    reasonSender = "Đọc tệp nhạc và bản ghi âm để gửi.",
+                    reasonReceiver = "",
+                    deniedHeadlineSender = "Chưa thể đọc nhạc và ghi âm",
+                    deniedHeadlineReceiver = "Chưa thể đọc nhạc và ghi âm",
+                    iconName = "music",
+                    androidPermissions = { listOf(Manifest.permission.READ_MEDIA_AUDIO) },
+                )
+            )
+        }
         steps.add(
             CapabilityStep(
                 key = "people",
@@ -175,6 +195,14 @@ class PermissionBroker(private val context: Context) {
     fun isStepGranted(step: CapabilityStep, role: DeviceRole): Boolean {
         val perms = step.androidPermissions(role)
         if (perms.isEmpty()) return true
+        if (role == DeviceRole.Receiver && step.key == "people") {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CONTACTS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        if (role == DeviceRole.Receiver && step.key == "calendar") {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED
+        }
         return perms.any { perm ->
             ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
         }
@@ -217,7 +245,7 @@ class PermissionBroker(private val context: Context) {
             iconName = step.iconName,
             deniedHeadline = headline,
             isBlockedInSettings = blocked,
-            canUseCableAlternative = step.key == "cam" && isUsbHostDataSupported(),
+            canUseCableAlternative = step.key == "cam",
             isNotification = step.key == "notify",
         )
     }
@@ -227,5 +255,19 @@ class PermissionBroker(private val context: Context) {
         Uri.fromParts("package", context.packageName, null),
     ).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun createUsbTetheringSettingsIntent(): Intent {
+        val tether = Intent().apply {
+            setClassName("com.android.settings", "com.android.settings.TetherSettings")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (context.packageManager.resolveActivity(tether, 0) != null) {
+            tether
+        } else {
+            Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
     }
 }

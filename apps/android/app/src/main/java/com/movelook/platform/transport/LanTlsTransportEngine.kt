@@ -33,6 +33,7 @@ class LanTlsTransportEngine {
 
     interface Listener {
         fun onPeerAuthenticated(peerName: String, peerPlatform: PlatformKind)
+        fun onCableSasConfirmationNeededOnSender(peerName: String, sasCode: String) {}
         fun onPairingRejected(errorCode: String)
         fun onManifestPageReceived(page: Int, items: List<TransferItemEntry>)
         fun onManifestCompleted(totalItems: Int)
@@ -52,6 +53,7 @@ class LanTlsTransportEngine {
             expectedSha256Hex: String,
             revision: Int,
         )
+        fun onItemSourceFailedOnReceiver(itemId: String, reasonCode: String, revision: Int) {}
         fun onAllChunksStagedOnReceiver(revision: Int)
         fun onSourceReleasedOnSender(sentBytes: Long)
         fun onRemotePaused(paused: Boolean)
@@ -59,10 +61,23 @@ class LanTlsTransportEngine {
         fun onTransportDisconnected(errorCode: String)
     }
 
+    private class RunToken {
+        val cancelled = AtomicBoolean(false)
+        val paused = AtomicBoolean(false)
+        val cableApprovalLatch = java.util.concurrent.CountDownLatch(1)
+        val cableApproved = AtomicBoolean(false)
+    }
+
+    @Volatile
+    private var currentToken: RunToken = RunToken()
+    @Volatile
+    private var cableDiscoveryAllowed: Boolean = false
     @Volatile
     private var serverSocket: SSLServerSocket? = null
     @Volatile
     private var onboardHttpSocket: java.net.ServerSocket? = null
+    @Volatile
+    private var cableDiscoverySocket: java.net.DatagramSocket? = null
     @Volatile
     private var activeSocket: SSLSocket? = null
     @Volatile
@@ -70,8 +85,16 @@ class LanTlsTransportEngine {
     private val seqCounter = AtomicInteger(0)
     private val lastAckSeq = AtomicInteger(0)
     private val ticketConsumed = AtomicBoolean(false)
-    private val pausedFlag = AtomicBoolean(false)
-    private val cancelledFlag = AtomicBoolean(false)
+
+    fun setCableDiscoveryEnabled(enabled: Boolean) {
+        cableDiscoveryAllowed = enabled
+    }
+
+    fun resolveSenderCableSasApproval(approved: Boolean) {
+        val tok = currentToken
+        tok.cableApproved.set(approved)
+        tok.cableApprovalLatch.countDown()
+    }
 
     @Volatile
     private var activeTicket: MoveLookProtocol.PairingTicket? = null
@@ -79,20 +102,58 @@ class LanTlsTransportEngine {
     private var activeIdentity: EphemeralTlsIdentity? = null
 
     fun discoverLanIpv4Addresses(): List<String> {
-        val result = mutableListOf<String>()
+        val ranked = mutableListOf<Pair<Int, String>>()
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return listOf("127.0.0.1")
             for (nif in ifaces) {
                 if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase()
+                if (name.startsWith("rmnet") ||
+                    name.startsWith("ccmni") ||
+                    name.startsWith("pdp") ||
+                    name.startsWith("clat") ||
+                    name.startsWith("tun") ||
+                    name.startsWith("ppp") ||
+                    name.startsWith("ipsec") ||
+                    name.startsWith("dummy") ||
+                    name.startsWith("v4-")
+                ) {
+                    continue
+                }
+                val isUsbIface = name.startsWith("rndis") ||
+                    name.startsWith("ncm") ||
+                    name.startsWith("usb") ||
+                    name.startsWith("eth") ||
+                    name.startsWith("gadget")
+                val isWifiIface = name.startsWith("wlan") ||
+                    name.startsWith("ap") ||
+                    name.startsWith("swlan") ||
+                    name.startsWith("wifi") ||
+                    name.startsWith("p2p")
+
                 for (addr in nif.inetAddresses) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
-                        addr.hostAddress?.let(result::add)
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        val isUsbSubnet = ip.startsWith("172.20.10.") ||
+                            ip.startsWith("192.168.42.") ||
+                            ip.startsWith("192.168.45.")
+                        if (addr.isLinkLocalAddress) {
+                            if (isUsbIface) ranked.add(3 to ip)
+                        } else {
+                            val rank = when {
+                                isUsbIface || isUsbSubnet -> 0
+                                isWifiIface -> 1
+                                else -> 2
+                            }
+                            ranked.add(rank to ip)
+                        }
                     }
                 }
             }
         } catch (_: Exception) {
         }
-        return if (result.isEmpty()) listOf("127.0.0.1") else result.distinct()
+        val ordered = ranked.sortedBy { it.first }.map { it.second }.distinct()
+        return if (ordered.isEmpty()) listOf("127.0.0.1") else ordered
     }
 
     /**
@@ -109,8 +170,8 @@ class LanTlsTransportEngine {
         listener: Listener,
     ): MoveLookProtocol.PairingTicket {
         closeQuietly()
-        cancelledFlag.set(false)
-        pausedFlag.set(false)
+        val token = RunToken()
+        currentToken = token
         ticketConsumed.set(false)
         seqCounter.set(0)
         lastAckSeq.set(0)
@@ -147,8 +208,24 @@ class LanTlsTransportEngine {
         )
         activeTicket = ticket
 
+        if (!bindLoopbackOnlyForTest) {
+            try {
+                val udp = java.net.DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(InetSocketAddress(UDP_CABLE_PORT))
+                }
+                cableDiscoverySocket = udp
+                Thread({
+                    runSenderCableDiscoveryLoop(token, udp, ticket)
+                }, "MoveLook-Cable-UDP").apply { isDaemon = true }.start()
+            } catch (_: Exception) {
+            }
+        }
+
         Thread({
             runOnboardingHttpLoop(
+                token = token,
                 httpSrv = httpSrv,
                 senderName = senderName,
                 apkFileProvider = apkFileProvider,
@@ -157,6 +234,7 @@ class LanTlsTransportEngine {
 
         Thread({
             runSenderAcceptLoop(
+                token = token,
                 srv = srv,
                 ticket = ticket,
                 senderName = senderName,
@@ -176,11 +254,12 @@ class LanTlsTransportEngine {
      * ever cross this HTTP socket (secrets remain strictly in the client-side '#' URL fragment).
      */
     private fun runOnboardingHttpLoop(
+        token: RunToken,
         httpSrv: java.net.ServerSocket,
         senderName: String,
         apkFileProvider: (() -> File?)?,
     ) {
-        while (!cancelledFlag.get() && !httpSrv.isClosed) {
+        while (!token.cancelled.get() && !httpSrv.isClosed) {
             val client = try {
                 httpSrv.accept()
             } catch (_: Exception) {
@@ -191,11 +270,15 @@ class LanTlsTransportEngine {
                     try {
                         sock.soTimeout = 8000
                         val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
-                        val reqLine = reader.readLine() ?: return@use
-                        // Drain request headers
-                        while (true) {
+                        val reqLine = reader.readLine()?.take(1024) ?: return@use
+                        // Bounded header drain against slowloris / memory exhaustion
+                        var hdrLines = 0
+                        var hdrBytes = reqLine.length
+                        while (hdrLines < 64 && hdrBytes < 8192) {
                             val h = reader.readLine()
                             if (h.isNullOrEmpty()) break
+                            hdrLines++
+                            hdrBytes += h.length
                         }
                         val path = reqLine.split(" ").getOrNull(1)?.substringBefore("?") ?: "/ml"
                         val out = sock.getOutputStream()
@@ -291,6 +374,7 @@ small{display:block;text-align:center;font-size:13px;color:#586e86;margin-top:6p
 <div class="foot">
 $apkBtn
 <a id="openApp" class="$openClass" href="movelook://pair">Đã cài ứng dụng · Mở MoveLook</a>
+<a class="alt" href="https://github.com/mon2k3nd/Fulook/releases/latest" rel="noreferrer noopener">Tải bản cài đặt iOS (.ipa) / Android (.apk)</a>
 <small>Kết nối trực tiếp qua mạng nội bộ TLS 1.3 · Không tải dữ liệu lên đám mây.</small>
 </div>
 <script>
@@ -304,6 +388,7 @@ $apkBtn
     }
 
     private fun runSenderAcceptLoop(
+        token: RunToken,
         srv: SSLServerSocket,
         ticket: MoveLookProtocol.PairingTicket,
         senderName: String,
@@ -313,7 +398,7 @@ $apkBtn
         listener: Listener,
     ) {
         try {
-            while (!cancelledFlag.get() && !srv.isClosed) {
+            while (!token.cancelled.get() && !srv.isClosed) {
                 val client = (srv.accept() as SSLSocket).apply {
                     soTimeout = 30_000
                     val preferred = enabledProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
@@ -343,9 +428,12 @@ $apkBtn
                     continue
                 }
 
-                // Single peer accepted — close listening socket immediately
+                // Single peer accepted — close listening socket & UDP cable discovery immediately
                 srv.closeQuietly()
+                cableDiscoverySocket.closeQuietly()
+                cableDiscoverySocket = null
                 handleAuthenticatedSenderSession(
+                    token = token,
                     sock = client,
                     ticket = ticket,
                     senderName = senderName,
@@ -357,13 +445,14 @@ $apkBtn
                 return
             }
         } catch (_: Exception) {
-            if (!cancelledFlag.get() && activeSocket == null) {
+            if (!token.cancelled.get() && activeSocket == null) {
                 listener.onTransportDisconnected("LINK_LOST")
             }
         }
     }
 
     private fun handleAuthenticatedSenderSession(
+        token: RunToken,
         sock: SSLSocket,
         ticket: MoveLookProtocol.PairingTicket,
         senderName: String,
@@ -411,6 +500,7 @@ $apkBtn
             val receiverName = first.envelope.payload.optString("deviceName", "Android").take(64)
             val receiverOsStr = first.envelope.payload.optString("os", "Android")
             val receiverOs = if (receiverOsStr.equals("iOS", ignoreCase = true)) PlatformKind.IOS else PlatformKind.Android
+            val viaCable = first.envelope.payload.optBoolean("viaCable", false)
 
             // Send Sender HELLO proof back
             val senderProof = MoveLookProtocol.computeHandshakeProofHex(
@@ -429,6 +519,23 @@ $apkBtn
                     put("proof", senderProof)
                 },
             )
+
+            // K06 Mutual 6-digit SAS verification when paired over Cable discovery (zero data before owner approval!)
+            if (viaCable) {
+                val sas = MoveLookProtocol.computeSasCode6Digits(ticket.certSha256Hex, ticket.sessionId)
+                listener.onCableSasConfirmationNeededOnSender(receiverName, sas)
+                val waited = token.cableApprovalLatch.await(90, java.util.concurrent.TimeUnit.SECONDS)
+                if (!waited || !token.cableApproved.get() || token.cancelled.get()) {
+                    runCatching {
+                        sendControl(output, ticket.sessionId, 0, "ERROR", JSONObject().put("code", "PEER_MISMATCH"))
+                    }
+                    sock.closeQuietly()
+                    if (!token.cancelled.get()) {
+                        listener.onPairingRejected("PEER_MISMATCH")
+                    }
+                    return
+                }
+            }
 
             sock.soTimeout = 120_000
             listener.onPeerAuthenticated(receiverName, receiverOs)
@@ -483,7 +590,7 @@ $apkBtn
             var lastSpeedTickMs = System.nanoTime() / 1_000_000L
             var windowBytes = 0L
 
-            while (!cancelledFlag.get() && !sock.isClosed) {
+            while (!token.cancelled.get() && !sock.isClosed) {
                 val frame = MoveLookProtocol.readFrameHeader(input)
                 if (frame is MoveLookProtocol.IncomingFrame.Control) {
                     val env = frame.envelope
@@ -496,7 +603,9 @@ $apkBtn
                             val ids = List(idsJson.length()) { i -> idsJson.getString(i) }
                                 .filter { it in itemMap }
                             approvedIds = ids
-                            totalPlannedBytes = ids.sumOf { itemMap.getValue(it).sizeBytes }
+                            totalPlannedBytes = ids.map { itemMap.getValue(it) }
+                                .filter { it.category != DataCategory.Apps }
+                                .sumOf { it.sizeBytes }
                             listener.onPlanReceivedOnSender(ids, planRevision)
                             sendControl(
                                 out = output,
@@ -510,6 +619,7 @@ $apkBtn
                                 .filter { it.category != DataCategory.Apps }
                             Thread({
                                 streamItemsToReceiver(
+                                    token = token,
                                     output = output,
                                     sessionId = ticket.sessionId,
                                     revision = planRevision,
@@ -523,6 +633,8 @@ $apkBtn
                             val itemId = env.payload.getString("itemId")
                             val idx = env.payload.getInt("idx")
                             val chunkBytes = env.payload.optLong("bytes", 0L)
+                            val updatedTotal = env.payload.optLong("totalBytes", totalPlannedBytes)
+                            if (updatedTotal > 0L) totalPlannedBytes = updatedTotal
                             val key = "$planRevision:$itemId:$idx"
                             if (env.payload.optBoolean("durable", false) && ackedChunks.add(key)) {
                                 ackedBytes += chunkBytes
@@ -539,29 +651,30 @@ $apkBtn
                                 val cat = item?.category ?: DataCategory.Documents
                                 val catItems = approvedIds.mapNotNull { itemMap[it] }.filter { it.category == cat }
                                 val durableItems = env.payload.optInt("durableItems", 0)
+                                val catDone = env.payload.optInt("catDoneItems", minOf(durableItems, catItems.size))
                                 listener.onTransferProgress(
                                     activeCategory = cat,
-                                    categoryDoneItems = minOf(durableItems, catItems.size.coerceAtLeast(1)),
+                                    categoryDoneItems = minOf(catDone, catItems.size.coerceAtLeast(1)),
                                     categoryTotalItems = catItems.size.coerceAtLeast(1),
                                     ackedBytes = ackedBytes,
-                                    totalBytes = totalPlannedBytes,
+                                    totalBytes = maxOf(ackedBytes, totalPlannedBytes),
                                     durableItemsCount = durableItems,
                                     goodputBytesPerSec = ewmaBps,
                                 )
                             }
                         }
                         "PAUSE" -> {
-                            pausedFlag.set(true)
+                            token.paused.set(true)
                             listener.onRemotePaused(true)
                         }
                         "RESUME" -> {
-                            pausedFlag.set(false)
+                            token.paused.set(false)
                             lastSpeedTickMs = System.nanoTime() / 1_000_000L
                             windowBytes = 0L
                             listener.onRemotePaused(false)
                         }
                         "CANCEL" -> {
-                            cancelledFlag.set(true)
+                            token.cancelled.set(true)
                             listener.onRemoteCancelled()
                             closeQuietly()
                             return
@@ -582,13 +695,14 @@ $apkBtn
                 }
             }
         } catch (_: Exception) {
-            if (!cancelledFlag.get()) {
+            if (!token.cancelled.get()) {
                 listener.onTransportDisconnected("LINK_LOST")
             }
         }
     }
 
     private fun streamItemsToReceiver(
+        token: RunToken,
         output: DataOutputStream,
         sessionId: String,
         revision: Int,
@@ -612,24 +726,40 @@ $apkBtn
             val ordered = items.sortedBy { priorityOrder.indexOf(it.category).let { idx -> if (idx < 0) 99 else idx } }
 
             for (item in ordered) {
-                if (cancelledFlag.get()) return
-                // Compute full source SHA-256 first to lock integrity proof
-                val fullMd = MessageDigest.getInstance("SHA-256")
-                var actualLen = 0L
-                streamOpener(item).use { s ->
-                    val b = ByteArray(64 * 1024)
-                    while (true) {
-                        val r = s.read(b)
-                        if (r <= 0) break
-                        fullMd.update(b, 0, r)
-                        actualLen += r
+                if (token.cancelled.get()) return
+                // Per-item source open isolation: if one source file was deleted or revoked mid-session,
+                // report VERIFY_RESULT(ok=false) for THIS item only and continue transferring all other items!
+                val (itemShaHex, actualLen) = try {
+                    val fullMd = MessageDigest.getInstance("SHA-256")
+                    var len = 0L
+                    streamOpener(item).use { s ->
+                        val b = ByteArray(64 * 1024)
+                        while (true) {
+                            val r = s.read(b)
+                            if (r <= 0) break
+                            fullMd.update(b, 0, r)
+                            len += r
+                        }
                     }
+                    EphemeralTlsIdentity.toHex(fullMd.digest()) to len
+                } catch (_: Exception) {
+                    sendControl(
+                        out = output,
+                        sessionId = sessionId,
+                        revision = revision,
+                        type = "VERIFY_RESULT",
+                        payload = JSONObject().apply {
+                            put("itemId", item.id)
+                            put("ok", false)
+                            put("reason", "SOURCE_CHANGED")
+                        },
+                    )
+                    continue
                 }
-                val itemShaHex = EphemeralTlsIdentity.toHex(fullMd.digest())
 
                 if (actualLen == 0L) {
-                    waitIfPaused()
-                    if (cancelledFlag.get()) return
+                    waitIfPaused(token)
+                    if (token.cancelled.get()) return
                     writeBinaryChunk(
                         out = output,
                         header = MoveLookProtocol.ChunkHeader(
@@ -653,9 +783,9 @@ $apkBtn
                     val chunkBuf = ByteArray(MoveLookProtocol.DEFAULT_CHUNK_SIZE)
                     var offset = 0L
                     var chunkIdx = 0
-                    while (offset < actualLen && !cancelledFlag.get()) {
-                        waitIfPaused()
-                        if (cancelledFlag.get()) return
+                    while (offset < actualLen && !token.cancelled.get()) {
+                        waitIfPaused(token)
+                        if (token.cancelled.get()) return
                         val want = minOf(chunkBuf.size.toLong(), actualLen - offset).toInt()
                         var readSoFar = 0
                         while (readSoFar < want) {
@@ -692,7 +822,7 @@ $apkBtn
                 }
             }
         } catch (_: Exception) {
-            if (!cancelledFlag.get()) {
+            if (!token.cancelled.get()) {
                 listener.onTransportDisconnected("LINK_LOST")
             }
         }
@@ -705,13 +835,14 @@ $apkBtn
         ticket: MoveLookProtocol.PairingTicket,
         receiverName: String,
         receiverPlatform: PlatformKind,
+        viaCable: Boolean = false,
         stagingFileProvider: (String) -> File,
         onChunkDurableRecord: (revision: Int, itemId: String, chunkIdx: Int, offset: Long, length: Int, digest: ByteArray) -> Unit,
         listener: Listener,
     ) {
         closeQuietly()
-        cancelledFlag.set(false)
-        pausedFlag.set(false)
+        val token = RunToken()
+        currentToken = token
         seqCounter.set(0)
         lastAckSeq.set(0)
         activeTicket = ticket
@@ -726,11 +857,12 @@ $apkBtn
                 val sslCtx = EphemeralTlsIdentity.createPinnedClientSslContext(ticket.certSha256Hex)
                 var connectedSock: SSLSocket? = null
                 for (ip in ticket.addresses) {
+                    if (token.cancelled.get()) return@Thread
                     try {
                         val s = (sslCtx.socketFactory.createSocket() as SSLSocket).apply {
                             val preferred = enabledProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }
                             if (preferred.isNotEmpty()) enabledProtocols = preferred.toTypedArray()
-                            connect(InetSocketAddress(ip, ticket.port), 6_000)
+                            connect(InetSocketAddress(ip, ticket.port), 2_800)
                             soTimeout = 30_000
                             startHandshake()
                         }
@@ -740,7 +872,9 @@ $apkBtn
                     }
                 }
                 val sock = connectedSock ?: run {
-                    listener.onTransportDisconnected("LINK_LOST")
+                    if (!token.cancelled.get()) {
+                        listener.onTransportDisconnected("LINK_LOST")
+                    }
                     return@Thread
                 }
 
@@ -764,6 +898,7 @@ $apkBtn
                         put("deviceName", receiverName)
                         put("os", receiverPlatform.displayName)
                         put("proof", receiverProof)
+                        if (viaCable) put("viaCable", true)
                     },
                 )
 
@@ -806,13 +941,19 @@ $apkBtn
                 val manifestMap = LinkedHashMap<String, TransferItemEntry>()
                 var expectedBinaryItemCount = 0
                 var stagedItemsCount = 0
+                var sourceFailedItemsCount = 0
+                val stagedItemIds = HashSet<String>()
+                val sourceFailedItemIds = HashSet<String>()
+                val reconciledSizeIds = HashSet<String>()
+                val doneByCategory = HashMap<DataCategory, Int>()
+                val durableChunkKeys = HashSet<String>()
                 var totalPlannedBytes = 0L
                 var receivedDurableBytes = 0L
                 var ewmaBps = 0.0
                 var lastSpeedTickMs = System.nanoTime() / 1_000_000L
                 var windowBytes = 0L
 
-                while (!cancelledFlag.get() && !sock.isClosed) {
+                while (!token.cancelled.get() && !sock.isClosed) {
                     val frame = MoveLookProtocol.readFrameHeader(input)
                     when (frame) {
                         is MoveLookProtocol.IncomingFrame.Control -> {
@@ -820,6 +961,12 @@ $apkBtn
                             if (env.sessionId != ticket.sessionId) continue
                             lastAckSeq.set(env.seq)
                             when (env.type) {
+                                "ERROR" -> {
+                                    val code = env.payload.optString("code", "PEER_MISMATCH")
+                                    sock.closeQuietly()
+                                    listener.onPairingRejected(code)
+                                    return@Thread
+                                }
                                 "MANIFEST_PAGE" -> {
                                     val page = env.payload.getInt("page")
                                     val arr = env.payload.getJSONArray("items")
@@ -854,6 +1001,12 @@ $apkBtn
                                         .filter { it.category != DataCategory.Apps }
                                         .sumOf { it.sizeBytes }
                                     stagedItemsCount = 0
+                                    sourceFailedItemsCount = 0
+                                    stagedItemIds.clear()
+                                    sourceFailedItemIds.clear()
+                                    reconciledSizeIds.clear()
+                                    doneByCategory.clear()
+                                    durableChunkKeys.clear()
                                     receivedDurableBytes = 0L
                                     lastSpeedTickMs = System.nanoTime() / 1_000_000L
                                     windowBytes = 0L
@@ -861,18 +1014,33 @@ $apkBtn
                                         listener.onAllChunksStagedOnReceiver(env.revision)
                                     }
                                 }
+                                "VERIFY_RESULT" -> {
+                                    val itemId = env.payload.optString("itemId", "")
+                                    val ok = env.payload.optBoolean("ok", true)
+                                    if (!ok && itemId in approvedPlanSetOnReceiver && sourceFailedItemIds.add(itemId)) {
+                                        sourceFailedItemsCount = sourceFailedItemIds.size
+                                        manifestMap[itemId]?.let { failedItem ->
+                                            totalPlannedBytes = (totalPlannedBytes - failedItem.sizeBytes).coerceAtLeast(receivedDurableBytes)
+                                        }
+                                        val reason = env.payload.optString("reason", "SOURCE_CHANGED")
+                                        listener.onItemSourceFailedOnReceiver(itemId, reason, env.revision)
+                                        if (stagedItemsCount + sourceFailedItemsCount >= expectedBinaryItemCount) {
+                                            listener.onAllChunksStagedOnReceiver(env.revision)
+                                        }
+                                    }
+                                }
                                 "PAUSE" -> {
-                                    pausedFlag.set(true)
+                                    token.paused.set(true)
                                     listener.onRemotePaused(true)
                                 }
                                 "RESUME" -> {
-                                    pausedFlag.set(false)
+                                    token.paused.set(false)
                                     lastSpeedTickMs = System.nanoTime() / 1_000_000L
                                     windowBytes = 0L
                                     listener.onRemotePaused(false)
                                 }
                                 "CANCEL" -> {
-                                    cancelledFlag.set(true)
+                                    token.cancelled.set(true)
                                     listener.onRemoteCancelled()
                                     closeQuietly()
                                     return@Thread
@@ -887,7 +1055,6 @@ $apkBtn
                         is MoveLookProtocol.IncomingFrame.Chunk -> {
                             val hdr = frame.header
                             if (hdr.sessionId != ticket.sessionId || hdr.itemId !in approvedPlanSetOnReceiver) {
-                                // Drain unexpected bytes safely and reject
                                 skipExactly(input, hdr.lengthBytes.toLong())
                                 continue
                             }
@@ -895,34 +1062,45 @@ $apkBtn
                                 skipExactly(input, hdr.lengthBytes.toLong())
                                 continue
                             }
+                            if (reconciledSizeIds.add(hdr.itemId) && hdr.itemTotalBytes != item.sizeBytes) {
+                                totalPlannedBytes = (totalPlannedBytes + (hdr.itemTotalBytes - item.sizeBytes)).coerceAtLeast(0L)
+                                manifestMap[hdr.itemId] = item.copy(sizeBytes = hdr.itemTotalBytes)
+                            }
                             val stageFile = stagingFileProvider(hdr.itemId)
                             if (hdr.chunkIndex == 0 && hdr.offsetBytes == 0L && stageFile.exists()) {
                                 stageFile.delete()
                             }
 
+                            // Verify non-gap exact offset positioning via RandomAccessFile (prevents gap/overlap corruption!)
+                            val currentLen = if (stageFile.exists()) stageFile.length() else 0L
+                            if (hdr.offsetBytes > currentLen) {
+                                skipExactly(input, hdr.lengthBytes.toLong())
+                                throw IllegalStateException("Non-contiguous chunk offset ${hdr.offsetBytes} > $currentLen")
+                            }
+
                             val chunkMd = MessageDigest.getInstance("SHA-256")
-                            if (hdr.lengthBytes > 0) {
-                                FileOutputStream(stageFile, hdr.offsetBytes > 0L).use { fos ->
+                            java.io.RandomAccessFile(stageFile, "rw").use { raf ->
+                                if (hdr.offsetBytes < currentLen) {
+                                    raf.setLength(hdr.offsetBytes)
+                                }
+                                raf.seek(hdr.offsetBytes)
+                                if (hdr.lengthBytes > 0) {
                                     val copyRes = MlStreamCopy.copy(
                                         length = hdr.lengthBytes.toLong(),
                                         src = { buf, want -> input.read(buf, 0, want) },
                                         dst = { buf, off, len ->
                                             chunkMd.update(buf, off, len)
-                                            fos.write(buf, off, len)
+                                            raf.write(buf, off, len)
                                             len
                                         },
-                                        progress = { cancelledFlag.get() },
+                                        progress = { token.cancelled.get() },
                                     )
-                                    fos.flush()
-                                    fos.fd.sync()
+                                    raf.fd.sync()
                                     if (copyRes.status != MlStreamCopy.ML_OK) {
                                         throw IllegalStateException("Chunk stream interrupted: ${copyRes.status}")
                                     }
-                                }
-                            } else {
-                                FileOutputStream(stageFile, false).use { fos ->
-                                    fos.flush()
-                                    fos.fd.sync()
+                                } else {
+                                    raf.fd.sync()
                                 }
                             }
 
@@ -945,17 +1123,25 @@ $apkBtn
 
                             val fileComplete = (hdr.offsetBytes + hdr.lengthBytes) >= hdr.itemTotalBytes
                             if (fileComplete && hdr.itemSha256Hex != null) {
-                                stagedItemsCount++
+                                val exactItem = item.copy(sizeBytes = hdr.itemTotalBytes)
+                                manifestMap[hdr.itemId] = exactItem
+                                if (stagedItemIds.add(hdr.itemId)) {
+                                    stagedItemsCount = stagedItemIds.size
+                                    doneByCategory[item.category] = (doneByCategory[item.category] ?: 0) + 1
+                                }
                                 listener.onItemStagedOnReceiver(
-                                    item = item,
+                                    item = exactItem,
                                     stagedFile = stageFile,
                                     expectedSha256Hex = hdr.itemSha256Hex,
                                     revision = hdr.revision,
                                 )
                             }
 
-                            receivedDurableBytes += hdr.lengthBytes.toLong()
-                            windowBytes += hdr.lengthBytes.toLong()
+                            val chunkKey = "${hdr.revision}:${hdr.itemId}:${hdr.chunkIndex}"
+                            if (durableChunkKeys.add(chunkKey)) {
+                                receivedDurableBytes += hdr.lengthBytes.toLong()
+                                windowBytes += hdr.lengthBytes.toLong()
+                            }
                             val nowMs = System.nanoTime() / 1_000_000L
                             val dtSec = (nowMs - lastSpeedTickMs) / 1000.0
                             if (dtSec >= 0.5) {
@@ -965,6 +1151,8 @@ $apkBtn
                                 lastSpeedTickMs = nowMs
                             }
 
+                            val catDoneCount = doneByCategory[item.category] ?: 0
+                            val effectiveTotal = maxOf(receivedDurableBytes, totalPlannedBytes)
                             sendControl(
                                 out = output,
                                 sessionId = ticket.sessionId,
@@ -976,6 +1164,8 @@ $apkBtn
                                     put("durable", true)
                                     put("bytes", hdr.lengthBytes)
                                     put("durableItems", stagedItemsCount)
+                                    put("catDoneItems", catDoneCount)
+                                    put("totalBytes", effectiveTotal)
                                 },
                             )
 
@@ -984,22 +1174,22 @@ $apkBtn
                                 .filter { it.category == item.category }
                             listener.onTransferProgress(
                                 activeCategory = item.category,
-                                categoryDoneItems = minOf(stagedItemsCount, catItems.size.coerceAtLeast(1)),
+                                categoryDoneItems = minOf(catDoneCount, catItems.size.coerceAtLeast(1)),
                                 categoryTotalItems = catItems.size.coerceAtLeast(1),
                                 ackedBytes = receivedDurableBytes,
-                                totalBytes = totalPlannedBytes,
+                                totalBytes = effectiveTotal,
                                 durableItemsCount = stagedItemsCount,
                                 goodputBytesPerSec = ewmaBps,
                             )
 
-                            if (fileComplete && stagedItemsCount >= expectedBinaryItemCount) {
+                            if (fileComplete && (stagedItemsCount + sourceFailedItemsCount) >= expectedBinaryItemCount) {
                                 listener.onAllChunksStagedOnReceiver(hdr.revision)
                             }
                         }
                     }
                 }
             } catch (_: Exception) {
-                if (!cancelledFlag.get()) {
+                if (!token.cancelled.get()) {
                     listener.onTransportDisconnected("LINK_LOST")
                 }
             }
@@ -1046,7 +1236,7 @@ $apkBtn
     }
 
     fun setPaused(sessionId: String, revision: Int, paused: Boolean) {
-        pausedFlag.set(paused)
+        currentToken.paused.set(paused)
         val out = dataOut ?: return
         Thread({
             try {
@@ -1063,8 +1253,10 @@ $apkBtn
     }
 
     fun cancelActiveSession(sessionId: String, revision: Int) {
-        cancelledFlag.set(true)
-        pausedFlag.set(false)
+        val tok = currentToken
+        tok.cancelled.set(true)
+        tok.paused.set(false)
+        tok.cableApprovalLatch.countDown()
         val out = dataOut
         if (out != null && sessionId.length >= 16) {
             Thread({
@@ -1116,8 +1308,8 @@ $apkBtn
         out.flush()
     }
 
-    private fun waitIfPaused() {
-        while (pausedFlag.get() && !cancelledFlag.get()) {
+    private fun waitIfPaused(token: RunToken) {
+        while (token.paused.get() && !token.cancelled.get()) {
             try {
                 Thread.sleep(80)
             } catch (_: InterruptedException) {
@@ -1136,7 +1328,132 @@ $apkBtn
         }
     }
 
+    private fun runSenderCableDiscoveryLoop(
+        token: RunToken,
+        udp: java.net.DatagramSocket,
+        ticket: MoveLookProtocol.PairingTicket,
+    ) {
+        val buf = ByteArray(2048)
+        while (!token.cancelled.get() && !udp.isClosed && !ticketConsumed.get()) {
+            try {
+                val pkt = java.net.DatagramPacket(buf, buf.size)
+                udp.receive(pkt)
+                // Security invariant: ONLY respond to UDP cable probes when Sender is explicitly on the USB Cable screen!
+                if (!cableDiscoveryAllowed || ticket.isExpired() || ticketConsumed.get()) continue
+                val msg = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8).trim()
+                if (!msg.startsWith(CABLE_PROBE_PREFIX)) continue
+
+                val peerIp = pkt.address?.hostAddress.orEmpty()
+                val peerPrefix = peerIp.substringBeforeLast('.', "")
+                val prioritizedIps = if (peerPrefix.isNotEmpty()) {
+                    val sameSubnet = ticket.addresses.filter { it.startsWith("$peerPrefix.") }
+                    val rest = ticket.addresses.filterNot { it.startsWith("$peerPrefix.") }
+                    (sameSubnet + rest).ifEmpty { ticket.addresses }
+                } else {
+                    ticket.addresses
+                }
+                val tailoredQr = ticket.copy(addresses = prioritizedIps).encodeQrString()
+                val replyBytes = "$CABLE_OFFER_PREFIX|$tailoredQr".toByteArray(Charsets.UTF_8)
+                val resp = java.net.DatagramPacket(replyBytes, replyBytes.size, pkt.address, pkt.port)
+                udp.send(resp)
+            } catch (_: Exception) {
+                if (udp.isClosed || token.cancelled.get()) return
+            }
+        }
+    }
+
+    /**
+     * Probes active USB tethering / hotspot-over-USB / direct local subnets for an active Sender
+     * when the user taps "Đã nối cáp" on K10.
+     */
+    fun discoverSenderOverCableOrLink(timeoutMs: Long = 3_500L): MoveLookProtocol.PairingTicket? {
+        val targets = linkedSetOf<String>()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            if (ifaces != null) {
+                for (nif in ifaces) {
+                    if (!nif.isUp || nif.isLoopback) continue
+                    val name = nif.name.lowercase()
+                    if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp") || name.startsWith("tun")) continue
+                    for (ia in nif.interfaceAddresses) {
+                        val addr = ia.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            ia.broadcast?.hostAddress?.let(targets::add)
+                            val ip = addr.hostAddress ?: continue
+                            val prefix = ip.substringBeforeLast('.', "")
+                            if (prefix.isNotEmpty()) {
+                                targets.add("$prefix.1")
+                                targets.add("$prefix.129")
+                                targets.add("$prefix.255")
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        targets.add("172.20.10.1")
+        targets.add("172.20.10.15")
+        targets.add("192.168.42.129")
+        targets.add("192.168.42.1")
+        targets.add("192.168.42.255")
+        targets.add("192.168.45.1")
+        targets.add("192.168.45.255")
+        targets.add("255.255.255.255")
+
+        val probeBytes = CABLE_PROBE_PREFIX.toByteArray(Charsets.UTF_8)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        return try {
+            java.net.DatagramSocket().use { sock ->
+                sock.broadcast = true
+                sock.soTimeout = 450
+                val recvBuf = ByteArray(4096)
+                while (System.currentTimeMillis() < deadline) {
+                    for (host in targets) {
+                        try {
+                            val dst = java.net.InetAddress.getByName(host)
+                            sock.send(java.net.DatagramPacket(probeBytes, probeBytes.size, dst, UDP_CABLE_PORT))
+                        } catch (_: Exception) {
+                        }
+                    }
+                    val waitEnd = System.currentTimeMillis() + 500L
+                    while (System.currentTimeMillis() < waitEnd && System.currentTimeMillis() < deadline) {
+                        try {
+                            val incoming = java.net.DatagramPacket(recvBuf, recvBuf.size)
+                            sock.receive(incoming)
+                            val text = String(incoming.data, incoming.offset, incoming.length, Charsets.UTF_8).trim()
+                            if (text.startsWith("$CABLE_OFFER_PREFIX|")) {
+                                val rawQr = text.substringAfter("|")
+                                val parsed = MoveLookProtocol.PairingTicket.parseQrString(rawQr)
+                                if (parsed != null && !parsed.isExpired()) {
+                                    val senderIp = incoming.address?.hostAddress
+                                    val mergedIps = if (!senderIp.isNullOrBlank()) {
+                                        (listOf(senderIp) + parsed.addresses).distinct()
+                                    } else {
+                                        parsed.addresses
+                                    }
+                                    return parsed.copy(addresses = mergedIps)
+                                }
+                            }
+                        } catch (_: java.net.SocketTimeoutException) {
+                            break
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun closeQuietly() {
+        val tok = currentToken
+        tok.cancelled.set(true)
+        tok.paused.set(false)
+        tok.cableApprovalLatch.countDown()
         activeIdentity = null
         activeTicket = null
         dataOut = null
@@ -1146,6 +1463,14 @@ $apkBtn
         serverSocket = null
         onboardHttpSocket.closeQuietly()
         onboardHttpSocket = null
+        cableDiscoverySocket.closeQuietly()
+        cableDiscoverySocket = null
+    }
+
+    companion object {
+        const val UDP_CABLE_PORT = 45130
+        const val CABLE_PROBE_PREFIX = "MOVELOOK_CABLE_PROBE_V31"
+        const val CABLE_OFFER_PREFIX = "MOVELOOK_CABLE_OFFER_V31"
     }
 
     private fun Closeable?.closeQuietly() {

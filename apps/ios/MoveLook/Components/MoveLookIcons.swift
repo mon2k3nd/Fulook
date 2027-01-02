@@ -3,6 +3,7 @@ import SwiftUI
 public enum IconTone {
     case standard
     case monochromeWhite
+    case disabled
 }
 
 /// Native SwiftUI CoreGraphics renderer for all 31 transparent two-stroke V31 glyphs (assets/icons/).
@@ -36,6 +37,9 @@ public struct MoveLookIcon: View {
             case .monochromeWhite:
                 c1 = .white
                 c2 = .white.opacity(0.84)
+            case .disabled:
+                c1 = Color(hex: 0x6E849C)
+                c2 = Color(hex: 0x9CB5CC)
             case .standard:
                 if spec.isAlert {
                     c1 = MoveLookColors.alertNavy

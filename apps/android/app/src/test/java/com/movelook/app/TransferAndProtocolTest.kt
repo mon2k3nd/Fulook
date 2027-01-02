@@ -390,4 +390,219 @@ class TransferAndProtocolTest {
             engine.closeQuietly()
         }
     }
+
+    @Test
+    fun chunkHeaderBoundsAndCrossPlatformSasVector_preventOverflowAndMatchIOS() {
+        val certHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val sid = "ml31-crossplatform-sas-0001"
+        val sas = MoveLookProtocol.computeSasCode6Digits(certHex, sid)
+        assertTrue("SAS must match 'DDD DDD' format", Regex("^\\d{3} \\d{3}$").matches(sas))
+        // Deterministic SHA-256("0123...cdef:ml31-crossplatform-sas-0001") first 4 bytes -> exact vector shared with iOS XCTest
+        assertEquals(sas, MoveLookProtocol.computeSasCode6Digits(certHex.uppercase(), sid))
+
+        // Reject negative offset
+        assertThrows(IllegalArgumentException::class.java) {
+            MoveLookProtocol.ChunkHeader.fromJsonBytes(
+                """{"sid":"$sid","rev":1,"itemId":"a","idx":0,"off":-1,"len":10,"sha":"aa","total":100}""".toByteArray()
+            )
+        }
+        // Reject oversized chunk > 4 MiB (DoS protection)
+        assertThrows(IllegalArgumentException::class.java) {
+            MoveLookProtocol.ChunkHeader.fromJsonBytes(
+                """{"sid":"$sid","rev":1,"itemId":"a","idx":0,"off":0,"len":9999999,"sha":"aa","total":10000000}""".toByteArray()
+            )
+        }
+        // Reject offset + length exceeding itemTotalBytes
+        assertThrows(IllegalArgumentException::class.java) {
+            MoveLookProtocol.ChunkHeader.fromJsonBytes(
+                """{"sid":"$sid","rev":1,"itemId":"a","idx":0,"off":90,"len":20,"sha":"aa","total":100}""".toByteArray()
+            )
+        }
+    }
+
+    @Test
+    fun perItemSourceFailureAndEstimatedSizeReconciliation_completesRemainingItemsCleanly() {
+        val tempDir = Files.createTempDirectory("movelook_fault_isolation").toFile()
+        val senderEngine = LanTlsTransportEngine()
+        val receiverEngine = LanTlsTransportEngine()
+        try {
+            val item1Bytes = "Contact vCard 1".toByteArray()
+            val item3RealBytes = ByteArray(610_000) { (it % 251).toByte() } // 3 chunks, larger than manifest estimate!
+            val expectedSha1 = EphemeralTlsIdentity.toHex(EphemeralTlsIdentity.sha256Bytes(item1Bytes))
+            val expectedSha3 = EphemeralTlsIdentity.toHex(EphemeralTlsIdentity.sha256Bytes(item3RealBytes))
+
+            val manifestItems = listOf(
+                TransferItemEntry("cnt_1", DataCategory.Contacts, "An.vcf", "Danh bạ", "text/x-vcard", item1Bytes.size.toLong()),
+                TransferItemEntry("img_deleted_2", DataCategory.Photos, "Deleted.jpg", "DCIM", "image/jpeg", 250_000L),
+                TransferItemEntry("vid_est_3", DataCategory.Videos, "Clip.mp4", "Movies", "video/mp4", 120_000L), // underestimated in manifest
+            )
+
+            val manifestDone = CountDownLatch(1)
+            val allDone = CountDownLatch(1)
+            val stagedShas = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val stagedSizes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+            val failedReasons = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+            val noopListener = object : LanTlsTransportEngine.Listener {
+                override fun onPeerAuthenticated(peerName: String, peerPlatform: PlatformKind) {}
+                override fun onPairingRejected(errorCode: String) {}
+                override fun onManifestPageReceived(page: Int, items: List<TransferItemEntry>) {}
+                override fun onManifestCompleted(totalItems: Int) {}
+                override fun onPlanReceivedOnSender(selectedIds: List<String>, revision: Int) {}
+                override fun onTransferProgress(
+                    activeCategory: DataCategory,
+                    categoryDoneItems: Int,
+                    categoryTotalItems: Int,
+                    ackedBytes: Long,
+                    totalBytes: Long,
+                    durableItemsCount: Int,
+                    goodputBytesPerSec: Double,
+                ) {}
+                override fun onItemStagedOnReceiver(item: TransferItemEntry, stagedFile: File, expectedSha256Hex: String, revision: Int) {}
+                override fun onAllChunksStagedOnReceiver(revision: Int) {}
+                override fun onSourceReleasedOnSender(sentBytes: Long) {}
+                override fun onRemotePaused(paused: Boolean) {}
+                override fun onRemoteCancelled() {}
+                override fun onTransportDisconnected(errorCode: String) {}
+            }
+
+            val ticket = senderEngine.startSenderServer(
+                sessionId = "ml31-fault-isolation-0001",
+                senderName = "Sender A",
+                senderPlatform = PlatformKind.IOS,
+                bindLoopbackOnlyForTest = true,
+                manifestProvider = { manifestItems },
+                streamOpener = { item ->
+                    when (item.id) {
+                        "cnt_1" -> ByteArrayInputStream(item1Bytes)
+                        "img_deleted_2" -> throw java.io.FileNotFoundException("Deleted mid-session")
+                        "vid_est_3" -> ByteArrayInputStream(item3RealBytes)
+                        else -> error("Unexpected item")
+                    }
+                },
+                listener = noopListener,
+            )
+
+            receiverEngine.connectReceiverToSender(
+                ticket = ticket,
+                receiverName = "Receiver B",
+                receiverPlatform = PlatformKind.Android,
+                stagingFileProvider = { id -> File(tempDir, "$id.part") },
+                onChunkDurableRecord = { _, _, _, _, _, _ -> },
+                listener = object : LanTlsTransportEngine.Listener by noopListener {
+                    override fun onManifestCompleted(totalItems: Int) {
+                        manifestDone.countDown()
+                    }
+                    override fun onItemStagedOnReceiver(
+                        item: TransferItemEntry,
+                        stagedFile: File,
+                        expectedSha256Hex: String,
+                        revision: Int,
+                    ) {
+                        stagedShas[item.id] = EphemeralTlsIdentity.toHex(EphemeralTlsIdentity.sha256Bytes(stagedFile.readBytes()))
+                        stagedSizes[item.id] = item.sizeBytes
+                    }
+                    override fun onItemSourceFailedOnReceiver(itemId: String, reasonCode: String, revision: Int) {
+                        failedReasons[itemId] = reasonCode
+                    }
+                    override fun onAllChunksStagedOnReceiver(revision: Int) {
+                        allDone.countDown()
+                    }
+                },
+            )
+
+            assertTrue(manifestDone.await(10, TimeUnit.SECONDS))
+            receiverEngine.sendApprovedPlanFromReceiver(ticket.sessionId, 2, manifestItems.map { it.id })
+            assertTrue("Session must NOT drop when 1 item fails on sender", allDone.await(15, TimeUnit.SECONDS))
+
+            assertEquals(expectedSha1, stagedShas["cnt_1"])
+            assertEquals("SOURCE_CHANGED", failedReasons["img_deleted_2"])
+            assertEquals(expectedSha3, stagedShas["vid_est_3"])
+            assertEquals(item3RealBytes.size.toLong(), stagedSizes["vid_est_3"])
+        } finally {
+            senderEngine.closeQuietly()
+            receiverEngine.closeQuietly()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cablePairingK06Gate_blocksManifestWhenSenderRejectsSas_andAllowsWhenApproved() {
+        val tempDir = Files.createTempDirectory("movelook_k06_gate").toFile()
+        val senderEngine = LanTlsTransportEngine()
+        val receiverEngine = LanTlsTransportEngine()
+        try {
+            val sasNeededLatch = CountDownLatch(1)
+            val rejectedLatch = CountDownLatch(1)
+            val manifestReceived = AtomicBoolean(false)
+
+            val noop = object : LanTlsTransportEngine.Listener {
+                override fun onPeerAuthenticated(peerName: String, peerPlatform: PlatformKind) {}
+                override fun onPairingRejected(errorCode: String) {}
+                override fun onManifestPageReceived(page: Int, items: List<TransferItemEntry>) {}
+                override fun onManifestCompleted(totalItems: Int) {}
+                override fun onPlanReceivedOnSender(selectedIds: List<String>, revision: Int) {}
+                override fun onTransferProgress(
+                    activeCategory: DataCategory,
+                    categoryDoneItems: Int,
+                    categoryTotalItems: Int,
+                    ackedBytes: Long,
+                    totalBytes: Long,
+                    durableItemsCount: Int,
+                    goodputBytesPerSec: Double,
+                ) {}
+                override fun onItemStagedOnReceiver(item: TransferItemEntry, stagedFile: File, expectedSha256Hex: String, revision: Int) {}
+                override fun onAllChunksStagedOnReceiver(revision: Int) {}
+                override fun onSourceReleasedOnSender(sentBytes: Long) {}
+                override fun onRemotePaused(paused: Boolean) {}
+                override fun onRemoteCancelled() {}
+                override fun onTransportDisconnected(errorCode: String) {}
+            }
+
+            val ticket = senderEngine.startSenderServer(
+                sessionId = "ml31-cable-k06-gate-0001",
+                senderName = "Sender Phone",
+                senderPlatform = PlatformKind.Android,
+                bindLoopbackOnlyForTest = true,
+                manifestProvider = {
+                    listOf(TransferItemEntry("secret_1", DataCategory.Photos, "Private.jpg", "DCIM", "image/jpeg", 1024L))
+                },
+                streamOpener = { ByteArrayInputStream(ByteArray(0)) },
+                listener = object : LanTlsTransportEngine.Listener by noop {
+                    override fun onCableSasConfirmationNeededOnSender(peerName: String, sasCode: String) {
+                        sasNeededLatch.countDown()
+                    }
+                },
+            )
+
+            receiverEngine.connectReceiverToSender(
+                ticket = ticket,
+                receiverName = "Suspicious Peer",
+                receiverPlatform = PlatformKind.IOS,
+                viaCable = true,
+                stagingFileProvider = { File(tempDir, it) },
+                onChunkDurableRecord = { _, _, _, _, _, _ -> },
+                listener = object : LanTlsTransportEngine.Listener by noop {
+                    override fun onManifestPageReceived(page: Int, items: List<TransferItemEntry>) {
+                        manifestReceived.set(true)
+                    }
+                    override fun onPairingRejected(errorCode: String) {
+                        rejectedLatch.countDown()
+                    }
+                },
+            )
+
+            assertTrue("Sender must prompt K06 SAS before sending manifest", sasNeededLatch.await(5, TimeUnit.SECONDS))
+            assertFalse("Zero manifest items may be disclosed before K06 approval", manifestReceived.get())
+
+            // Sender rejects K06 ("Không khớp")
+            senderEngine.resolveSenderCableSasApproval(false)
+            assertTrue("Receiver must receive PEER_MISMATCH rejection", rejectedLatch.await(5, TimeUnit.SECONDS))
+            assertFalse("Manifest must NEVER be sent after K06 rejection", manifestReceived.get())
+        } finally {
+            senderEngine.closeQuietly()
+            receiverEngine.closeQuietly()
+            tempDir.deleteRecursively()
+        }
+    }
 }

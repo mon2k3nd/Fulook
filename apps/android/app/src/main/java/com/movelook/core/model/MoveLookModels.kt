@@ -300,6 +300,10 @@ data class SessionUiState(
     val qrExpired: Boolean = false,
     val pairingErrorCode: String? = null,
     val cableCheckedUnsupported: Boolean = false,
+    val cableSearching: Boolean = false,
+    val cableSasCode: String? = null,
+    val cablePeerAwaitingSenderApproval: Boolean = false,
+    val stagedReadyCountBeforeLost: Int = 0,
 
     // Scan / Discovery
     val scanKnownTotal: Boolean = true,

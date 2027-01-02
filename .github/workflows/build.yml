@@ -51,7 +51,9 @@ jobs:
         run: |
           APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/MoveLook.app"
           test -d "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
           codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
           mkdir -p "$RUNNER_TEMP/ipa_stage/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_stage/Payload/MoveLook.app"
           cd "$RUNNER_TEMP/ipa_stage"

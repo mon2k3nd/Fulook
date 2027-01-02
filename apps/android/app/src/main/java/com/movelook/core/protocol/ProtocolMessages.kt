@@ -23,6 +23,7 @@ object MoveLookProtocol {
     const val MAX_PAYLOAD_BYTES = 1_048_576
     const val MAX_ENVELOPE_BYTES = MAX_PAYLOAD_BYTES + 4096
     const val DEFAULT_CHUNK_SIZE = 256 * 1024 // 256 KiB streaming chunks
+    const val MAX_CHUNK_BYTES = 4 * 1024 * 1024 // 4 MiB hard cap per binary chunk frame
     const val QR_TTL_MS = 120_000L // 120 seconds one-time QR ticket TTL
 
     const val FRAME_CONTROL: Int = 0x01
@@ -283,6 +284,22 @@ object MoveLookProtocol {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * Computes deterministic 6-digit Short Authentication String (K06: e.g. "428 163")
+     * bound to the pinned TLS certificate SHA-256 and sessionId for cable pairing confirmation.
+     */
+    fun computeSasCode6Digits(certSha256Hex: String, sessionId: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val digest = md.digest("${certSha256Hex.lowercase()}:$sessionId".toByteArray(Charsets.UTF_8))
+        val raw = ((digest[0].toLong() and 0xFFL) shl 24) or
+            ((digest[1].toLong() and 0xFFL) shl 16) or
+            ((digest[2].toLong() and 0xFFL) shl 8) or
+            (digest[3].toLong() and 0xFFL)
+        val six = (raw % 1_000_000L).toInt()
+        val padded = "%06d".format(six)
+        return "${padded.substring(0, 3)} ${padded.substring(3, 6)}"
+    }
+
     @Synchronized
     fun writeControlFrame(out: DataOutputStream, envelope: ControlEnvelope) {
         val bytes = envelope.serializeCompactBytes()
@@ -318,15 +335,26 @@ object MoveLookProtocol {
         companion object {
             fun fromJsonBytes(bytes: ByteArray): ChunkHeader {
                 val o = JSONObject(String(bytes, Charsets.UTF_8))
+                val idx = o.getInt("idx")
+                val off = o.getLong("off")
+                val len = o.getInt("len")
+                val total = o.getLong("total")
+                require(idx >= 0) { "Negative chunkIndex: $idx" }
+                require(off >= 0L) { "Negative offsetBytes: $off" }
+                require(len in 0..MAX_CHUNK_BYTES) { "Invalid chunk lengthBytes: $len" }
+                require(total >= 0L) { "Negative itemTotalBytes: $total" }
+                require(if (total == 0L) (off == 0L && len == 0) else (off + len.toLong() <= total)) {
+                    "Chunk range [$off..${off + len}] exceeds itemTotalBytes $total"
+                }
                 return ChunkHeader(
                     sessionId = o.getString("sid"),
                     revision = o.getInt("rev"),
                     itemId = o.getString("itemId"),
-                    chunkIndex = o.getInt("idx"),
-                    offsetBytes = o.getLong("off"),
-                    lengthBytes = o.getInt("len"),
+                    chunkIndex = idx,
+                    offsetBytes = off,
+                    lengthBytes = len,
                     chunkSha256Hex = o.getString("sha"),
-                    itemTotalBytes = o.getLong("total"),
+                    itemTotalBytes = total,
                     itemSha256Hex = o.optString("itemSha", "").takeIf { it.isNotEmpty() },
                 )
             }

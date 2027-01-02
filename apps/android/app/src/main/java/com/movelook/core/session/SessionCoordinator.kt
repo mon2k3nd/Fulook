@@ -16,7 +16,9 @@ import com.movelook.platform.storage.AndroidStorageAdapters
 import com.movelook.platform.transport.LanTlsTransportEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +70,9 @@ class SessionCoordinator(context: Context) {
     private val userMarkedFollowUps = ConcurrentHashMap.newKeySet<String>()
     private var transferStartElapsedMs: Long = 0L
     private var lastValidReport: ReportUiModel? = null
+    private var pendingCableTicket: MoveLookProtocol.PairingTicket? = null
+    private var activeSenderSasCode: String? = null
+    private var qrExpiryJob: Job? = null
 
     fun markIntroCompleted() {
         _uiState.update { it.copy(introCompleted = true) }
@@ -82,6 +87,9 @@ class SessionCoordinator(context: Context) {
         activity: Activity?,
         requestPermissionsLauncher: (Array<String>) -> Unit,
     ) {
+        qrExpiryJob?.cancel()
+        transport.setCableDiscoveryEnabled(false)
+        transport.closeQuietly()
         permissionBroker.resetSessionSkips()
         useCable = false
         currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
@@ -101,6 +109,8 @@ class SessionCoordinator(context: Context) {
                 usbSupported = permissionBroker.isUsbHostDataSupported(),
                 pairingErrorCode = null,
                 qrExpired = false,
+                cablePeerAwaitingSenderApproval = false,
+                stagedReadyCountBeforeLost = 0,
                 paused = false,
                 sheetType = null,
             )
@@ -230,26 +240,36 @@ class SessionCoordinator(context: Context) {
     }
 
     private fun prepareSenderAndShowQr() {
+        qrExpiryJob?.cancel()
         scope.launch(Dispatchers.IO) {
             val scanned = storageAdapters.scanPermittedResources(
                 skipMedia = permissionBroker.isSkipped("media"),
+                skipAudio = permissionBroker.isSkipped("audio"),
                 skipContacts = permissionBroker.isSkipped("people"),
                 skipCalendar = permissionBroker.isSkipped("calendar"),
             )
             senderManifestItems = scanned
+            transport.setCableDiscoveryEnabled(useCable)
             val ticket = transport.startSenderServer(
                 sessionId = currentSessionId,
                 senderName = localName,
                 senderPlatform = PlatformKind.Android,
                 apkFileProvider = {
-                    runCatching { File(appContext.applicationInfo.sourceDir) }
-                        .getOrNull()
-                        ?.takeIf { it.isFile && it.canRead() }
+                    val info = appContext.applicationInfo
+                    if (info.splitSourceDirs.isNullOrEmpty()) {
+                        runCatching { File(info.sourceDir) }
+                            .getOrNull()
+                            ?.takeIf { it.isFile && it.canRead() }
+                    } else {
+                        null
+                    }
                 },
                 manifestProvider = { senderManifestItems },
                 streamOpener = { item -> storageAdapters.openSourceStream(item) },
                 listener = transportListener,
             )
+            val sas = MoveLookProtocol.computeSasCode6Digits(ticket.certSha256Hex, ticket.sessionId)
+            activeSenderSasCode = sas
             _uiState.update {
                 it.copy(
                     phase = if (useCable) SessionPhase.Cable else SessionPhase.Pair,
@@ -258,8 +278,32 @@ class SessionCoordinator(context: Context) {
                     qrExpired = false,
                     pairingErrorCode = null,
                     cableCheckedUnsupported = false,
+                    cableSearching = false,
+                    cableSasCode = if (useCable) sas else null,
+                    cablePeerAwaitingSenderApproval = false,
                     selectedItemCount = scanned.count { e -> e.category != DataCategory.Apps },
                 )
+            }
+            val sidSnapshot = ticket.sessionId
+            val waitMs = (ticket.expiresAtEpochMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
+            qrExpiryJob = scope.launch {
+                delay(waitMs)
+                val cur = _uiState.value
+                if (cur.sessionId == sidSnapshot &&
+                    cur.role == DeviceRole.Sender &&
+                    cur.phase in setOf(SessionPhase.Pair, SessionPhase.Cable) &&
+                    !cur.cablePeerAwaitingSenderApproval
+                ) {
+                    transport.setCableDiscoveryEnabled(false)
+                    transport.closeQuietly()
+                    _uiState.update { s ->
+                        s.copy(
+                            phase = SessionPhase.Pair,
+                            qrExpired = true,
+                            cableSasCode = null,
+                        )
+                    }
+                }
             }
         }
     }
@@ -268,39 +312,139 @@ class SessionCoordinator(context: Context) {
         val state = _uiState.value
         if (state.phase != SessionPhase.Cable) {
             useCable = true
+            pendingCableTicket = null
+            transport.setCableDiscoveryEnabled(state.role == DeviceRole.Sender)
+            if (state.role == DeviceRole.Sender && (state.qrPayload.isNullOrBlank() || state.qrExpired)) {
+                currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
+                prepareSenderAndShowQr()
+                return
+            }
             _uiState.update {
                 it.copy(
                     phase = SessionPhase.Cable,
                     cableCheckedUnsupported = false,
+                    cableSearching = false,
+                    cableSasCode = if (state.role == DeviceRole.Sender) activeSenderSasCode else null,
+                    cablePeerAwaitingSenderApproval = false,
                     pairingErrorCode = null,
                 )
             }
             return
         }
-        // User tapped "Đã nối cáp" on K10 -> verify real UsbManager bulk data capability
-        val supported = permissionBroker.isUsbHostDataSupported()
+
+        // Sender confirming K06 6-digit SAS match ("Trùng khớp")
+        if (state.role == DeviceRole.Sender && state.cablePeerAwaitingSenderApproval) {
+            transport.resolveSenderCableSasApproval(true)
+            _uiState.update { it.copy(cablePeerAwaitingSenderApproval = false) }
+            return
+        }
+
+        // If K06 SAS verification code is currently displayed on Receiver, confirming "Trùng khớp" connects TLS!
+        val ticketToConfirm = pendingCableTicket
+        if (state.role == DeviceRole.Receiver && state.cableSasCode != null && ticketToConfirm != null) {
+            pendingCableTicket = null
+            connectToVerifiedTicket(ticketToConfirm, TransportKind.USB)
+            return
+        }
+
+        if (state.role == DeviceRole.Sender) {
+            prepareSenderAndShowQr()
+            return
+        }
+
+        // Receiver tapped "Đã nối cáp" or "Thử lại" -> probe USB / direct link for Sender!
+        if (state.cableSearching) return
         _uiState.update {
             it.copy(
-                usbSupported = supported,
-                cableCheckedUnsupported = !supported,
+                cableSearching = true,
+                cableCheckedUnsupported = false,
+                cableSasCode = null,
             )
+        }
+        scope.launch(Dispatchers.IO) {
+            val found = transport.discoverSenderOverCableOrLink(3_500L)
+            if (found != null && !found.isExpired()) {
+                pendingCableTicket = found
+                val sas = MoveLookProtocol.computeSasCode6Digits(found.certSha256Hex, found.sessionId)
+                _uiState.update {
+                    it.copy(
+                        cableSearching = false,
+                        cableCheckedUnsupported = false,
+                        cableSasCode = sas,
+                        peerDeviceName = found.senderName,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        cableSearching = false,
+                        cableCheckedUnsupported = true,
+                        cableSasCode = null,
+                    )
+                }
+            }
         }
     }
 
     fun onQrOrReturnFromCableAction() {
         val state = _uiState.value
-        useCable = false
-        if (state.phase == SessionPhase.Cable) {
-            if (state.role == DeviceRole.Sender && (state.qrPayload.isNullOrBlank() || state.qrExpired)) {
+        if (state.role == DeviceRole.Sender && state.cablePeerAwaitingSenderApproval) {
+            // Sender tapped "Không khớp" on K06 -> reject peer immediately (K15)
+            transport.resolveSenderCableSasApproval(false)
+        }
+        // Reconnect from Lost screen: preserve Cable vs QR mode & check Camera permission!
+        if (state.phase == SessionPhase.Lost && state.transportKind == TransportKind.USB) {
+            useCable = true
+            pendingCableTicket = null
+            transport.setCableDiscoveryEnabled(state.role == DeviceRole.Sender)
+            if (state.role == DeviceRole.Sender) {
                 currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
                 prepareSenderAndShowQr()
             } else {
                 _uiState.update {
                     it.copy(
-                        phase = SessionPhase.Pair,
+                        phase = SessionPhase.Cable,
                         cableCheckedUnsupported = false,
+                        cableSearching = false,
+                        cableSasCode = null,
                         pairingErrorCode = null,
                     )
+                }
+            }
+            return
+        }
+        useCable = false
+        pendingCableTicket = null
+        transport.setCableDiscoveryEnabled(false)
+        if (state.phase == SessionPhase.Cable) {
+            if (state.role == DeviceRole.Sender && (state.qrPayload.isNullOrBlank() || state.qrExpired || state.cablePeerAwaitingSenderApproval)) {
+                currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
+                prepareSenderAndShowQr()
+            } else {
+                val camStep = permissionBroker.orderedStepsForRole(DeviceRole.Receiver, false).firstOrNull { it.key == "cam" }
+                if (state.role == DeviceRole.Receiver && camStep != null && !permissionBroker.isStepGranted(camStep, DeviceRole.Receiver)) {
+                    activePermissionStep = camStep
+                    _uiState.update {
+                        it.copy(
+                            phase = SessionPhase.Access,
+                            currentPermissionPrompt = permissionBroker.buildDeniedPromptUi(null, camStep, DeviceRole.Receiver),
+                            cableCheckedUnsupported = false,
+                            cableSearching = false,
+                            cableSasCode = null,
+                            pairingErrorCode = null,
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            phase = SessionPhase.Pair,
+                            cableCheckedUnsupported = false,
+                            cableSearching = false,
+                            cableSasCode = null,
+                            cablePeerAwaitingSenderApproval = false,
+                            pairingErrorCode = null,
+                        )
+                    }
                 }
             }
             return
@@ -309,12 +453,25 @@ class SessionCoordinator(context: Context) {
             currentSessionId = "ml31-${MoveLookProtocol.generateRandomHex(12)}"
             prepareSenderAndShowQr()
         } else {
-            _uiState.update {
-                it.copy(
-                    phase = SessionPhase.Pair,
-                    qrExpired = false,
-                    pairingErrorCode = null,
-                )
+            val camStep = permissionBroker.orderedStepsForRole(DeviceRole.Receiver, false).firstOrNull { it.key == "cam" }
+            if (camStep != null && !permissionBroker.isStepGranted(camStep, DeviceRole.Receiver)) {
+                activePermissionStep = camStep
+                _uiState.update {
+                    it.copy(
+                        phase = SessionPhase.Access,
+                        currentPermissionPrompt = permissionBroker.buildDeniedPromptUi(null, camStep, DeviceRole.Receiver),
+                        qrExpired = false,
+                        pairingErrorCode = null,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        phase = SessionPhase.Pair,
+                        qrExpired = false,
+                        pairingErrorCode = null,
+                    )
+                }
             }
         }
     }
@@ -356,6 +513,13 @@ class SessionCoordinator(context: Context) {
             return
         }
 
+        connectToVerifiedTicket(ticket, TransportKind.LAN)
+    }
+
+    private fun connectToVerifiedTicket(
+        ticket: MoveLookProtocol.PairingTicket,
+        transportKind: TransportKind,
+    ) {
         currentSessionId = ticket.sessionId
         val senderOs = if (ticket.senderOs.equals("iOS", true)) PlatformKind.IOS else PlatformKind.Android
         discoveredItemsById.clear()
@@ -370,6 +534,9 @@ class SessionCoordinator(context: Context) {
                 peerDeviceName = ticket.senderName,
                 senderPlatform = senderOs,
                 receiverPlatform = PlatformKind.Android,
+                transportKind = transportKind,
+                cableSasCode = null,
+                cableSearching = false,
                 pairingErrorCode = null,
             )
         }
@@ -378,6 +545,7 @@ class SessionCoordinator(context: Context) {
             ticket = ticket,
             receiverName = localName,
             receiverPlatform = PlatformKind.Android,
+            viaCable = (transportKind == TransportKind.USB),
             stagingFileProvider = { itemId -> storageAdapters.stagingFileForItem(ticket.sessionId, itemId) },
             onChunkDurableRecord = { rev, itemId, idx, off, len, digest ->
                 if (len > 0) {
@@ -552,6 +720,8 @@ class SessionCoordinator(context: Context) {
     }
 
     fun confirmCancelSession() {
+        qrExpiryJob?.cancel()
+        transport.setCableDiscoveryEnabled(false)
         transport.cancelActiveSession(currentSessionId, currentRevision)
         TransferForegroundService.stop(appContext)
         NotificationRouter.cancelAll(appContext)
@@ -566,6 +736,7 @@ class SessionCoordinator(context: Context) {
                     phase = SessionPhase.Home,
                     sheetType = null,
                     paused = false,
+                    cablePeerAwaitingSenderApproval = false,
                     cleanableStagingBytes = cleanable,
                 )
             }
@@ -600,7 +771,14 @@ class SessionCoordinator(context: Context) {
         val state = _uiState.value
         val selectedItems = resolveSelectedItems(state.preset)
         val failedIds = committedResults.filterValues { !it.success }.keys
-        if (failedIds.isEmpty()) return
+        if (failedIds.isEmpty()) {
+            // Check if the user tapped "Tiếp tục xử lý" on missing store apps ("apps")
+            val missingApp = state.report?.appReceipts?.firstOrNull { !it.verifiedInstalled }
+            if (missingApp != null) {
+                storageAdapters.openAppInPlayStore(missingApp.packageName, missingApp.name)
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 phase = SessionPhase.Sort,
@@ -639,6 +817,25 @@ class SessionCoordinator(context: Context) {
                     )
                 }
             }
+            finalizeReceiverReport()
+        }
+    }
+
+    /**
+     * If Wi-Fi drops mid-transfer after some files were already staged & verified on Receiver,
+     * commits all intact staged files into MediaStore/Files and opens the honest partial V31 Report.
+     */
+    fun commitStagedItemsAfterDisconnect() {
+        if (stagedFilesToVerify.isEmpty() && committedResults.isEmpty()) return
+        runReceiverVerifyAndCommitPipeline(currentRevision)
+    }
+
+    fun refreshInstalledAppsIfInReport() {
+        val state = _uiState.value
+        if (state.phase != SessionPhase.Report || state.role != DeviceRole.Receiver) return
+        val rep = state.report ?: return
+        if (rep.appReceipts.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
             finalizeReceiverReport()
         }
     }
@@ -789,13 +986,27 @@ class SessionCoordinator(context: Context) {
     }
 
     private val transportListener = object : LanTlsTransportEngine.Listener {
+        override fun onCableSasConfirmationNeededOnSender(peerName: String, sasCode: String) {
+            qrExpiryJob?.cancel()
+            _uiState.update { state ->
+                state.copy(
+                    phase = SessionPhase.Cable,
+                    peerDeviceName = peerName,
+                    cableSasCode = sasCode,
+                    cablePeerAwaitingSenderApproval = true,
+                )
+            }
+        }
+
         override fun onPeerAuthenticated(peerName: String, peerPlatform: PlatformKind) {
+            qrExpiryJob?.cancel()
             _uiState.update { state ->
                 if (state.role == DeviceRole.Sender) {
                     state.copy(
                         phase = SessionPhase.Scan,
                         peerDeviceName = peerName,
                         receiverPlatform = peerPlatform,
+                        cablePeerAwaitingSenderApproval = false,
                     )
                 } else {
                     state.copy(
@@ -897,8 +1108,9 @@ class SessionCoordinator(context: Context) {
             } else {
                 1f
             }
-            val pct = floor(frac * 100f + 1e-6f).toInt().coerceIn(0, 100)
             val remainingBytes = (totalBytes - ackedBytes).coerceAtLeast(0L)
+            val rawPct = floor(frac * 100f + 1e-6f).toInt().coerceIn(0, 100)
+            val pct = if (remainingBytes > 0L) minOf(99, rawPct) else rawPct
             val etaStr = when {
                 _uiState.value.paused -> "Tiến độ đã được giữ"
                 remainingBytes == 0L -> "Đang kiểm tra dữ liệu"
@@ -937,7 +1149,23 @@ class SessionCoordinator(context: Context) {
             expectedSha256Hex: String,
             revision: Int,
         ) {
+            discoveredItemsById[item.id]?.let { existing ->
+                discoveredItemsById[item.id] = existing.copy(sizeBytes = item.sizeBytes)
+            }
             stagedFilesToVerify[item.id] = stagedFile to expectedSha256Hex
+        }
+
+        override fun onItemSourceFailedOnReceiver(itemId: String, reasonCode: String, revision: Int) {
+            val item = discoveredItemsById[itemId]
+            committedResults[itemId] = AndroidStorageAdapters.CommitVerificationResult(
+                success = false,
+                isExistingDuplicate = false,
+                targetUriString = "",
+                actualFolder = item?.category?.destinationLabel(PlatformKind.Android).orEmpty(),
+                verifiedBytes = 0L,
+                readBackSha256Hex = "",
+                errorCode = reasonCode.ifBlank { "SOURCE_CHANGED" },
+            )
         }
 
         override fun onAllChunksStagedOnReceiver(revision: Int) {
@@ -1021,9 +1249,14 @@ class SessionCoordinator(context: Context) {
         }
 
         override fun onTransportDisconnected(errorCode: String) {
+            val readyStagedCount = stagedFilesToVerify.size + committedResults.count { it.value.success }
             _uiState.update { state ->
                 if (state.phase in setOf(SessionPhase.Link, SessionPhase.Scan, SessionPhase.Run, SessionPhase.Verify)) {
-                    state.copy(phase = SessionPhase.Lost, pairingErrorCode = errorCode)
+                    state.copy(
+                        phase = SessionPhase.Lost,
+                        pairingErrorCode = errorCode,
+                        stagedReadyCountBeforeLost = if (state.role == DeviceRole.Receiver) readyStagedCount else 0,
+                    )
                 } else {
                     state
                 }
@@ -1054,9 +1287,10 @@ class SessionCoordinator(context: Context) {
             // Stage 1: Verify all staged files & release sender as soon as no sender bytes are missing
             var allStagedIntact = true
             binaryItems.forEachIndexed { idx, item ->
+                val priorFail = committedResults[item.id]?.takeIf { !it.success }
                 val staged = stagedFilesToVerify[item.id]
-                if (staged == null || !staged.first.exists() ||
-                    !storageAdapters.sha256OfFile(staged.first).equals(staged.second, ignoreCase = true)
+                if (priorFail == null && (staged == null || !staged.first.exists() ||
+                        !storageAdapters.sha256OfFile(staged.first).equals(staged.second, ignoreCase = true))
                 ) {
                     allStagedIntact = false
                 }
@@ -1095,15 +1329,16 @@ class SessionCoordinator(context: Context) {
             }
 
             binaryItems.forEachIndexed { idx, item ->
+                val priorFail = committedResults[item.id]?.takeIf { !it.success }
                 val staged = stagedFilesToVerify[item.id]
-                val res = if (staged != null) {
-                    storageAdapters.commitStagedItemAndVerify(
+                val res = when {
+                    priorFail != null -> priorFail
+                    staged != null -> storageAdapters.commitStagedItemAndVerify(
                         item = item,
                         stagedFile = staged.first,
                         expectedSha256Hex = staged.second,
                     )
-                } else {
-                    AndroidStorageAdapters.CommitVerificationResult(
+                    else -> AndroidStorageAdapters.CommitVerificationResult(
                         success = false,
                         isExistingDuplicate = false,
                         targetUriString = "",

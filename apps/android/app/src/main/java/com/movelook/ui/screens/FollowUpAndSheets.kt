@@ -57,6 +57,7 @@ fun MoveLookModalOverlay(
     onOpenReceivedUri: (String, String?) -> Unit,
     onConfirmCancelSession: () -> Unit,
     onOpenSystemSettings: () -> Unit,
+    onPickAdditionalFiles: () -> Unit = {},
     onReopenPreviousReport: () -> Unit,
     onClearHistory: () -> Unit,
     onCleanStaging: () -> Unit,
@@ -157,6 +158,12 @@ fun MoveLookModalOverlay(
                 when (overlay) {
                     SheetOverlay.Help -> {
                         PanelSubtitle("Chọn vấn đề bạn đang gặp.", metrics)
+                        if (state.role == DeviceRole.Sender && state.phase in setOf(SessionPhase.Pair, SessionPhase.Cable)) {
+                            PanelNavRow("Thêm tệp hoặc tài liệu để gửi", "Chọn thêm PDF, ZIP, tệp từ bộ nhớ máy", metrics) {
+                                onDismiss()
+                                onPickAdditionalFiles()
+                            }
+                        }
                         PanelNavRow("Hướng dẫn chuyển thủ công", "14 giới hạn hệ điều hành", metrics) {
                             onOpenSheet(SheetOverlay.ManualLibrary)
                         }

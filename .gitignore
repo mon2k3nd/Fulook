@@ -16,8 +16,9 @@ apps/ios/*.xcodeproj/project.xcworkspace/xcuserdata/
 .swiftpm/
 .build/
 
-# OS / Temp
+# OS / Temp / Local Visual Test Artifacts
 .DS_Store
 Thumbs.db
 __pycache__/
 *.pyc
+reports/ui/

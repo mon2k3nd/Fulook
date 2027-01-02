@@ -102,6 +102,7 @@ class AndroidStorageAdapters(private val context: Context) {
      */
     fun scanPermittedResources(
         skipMedia: Boolean = false,
+        skipAudio: Boolean = false,
         skipContacts: Boolean = false,
         skipCalendar: Boolean = false,
         onProgress: ((DataCategory, Int) -> Unit)? = null,
@@ -120,7 +121,9 @@ class AndroidStorageAdapters(private val context: Context) {
 
             queryMediaStoreVideos().forEach { results.putIfAbsent(it.id, it) }
             onProgress?.invoke(DataCategory.Videos, results.values.count { it.category == DataCategory.Videos })
+        }
 
+        if (!skipAudio && hasAudioReadPermission()) {
             queryMediaStoreAudio().forEach { results.putIfAbsent(it.id, it) }
             onProgress?.invoke(DataCategory.Music, results.values.count { it.category == DataCategory.Music })
         }
@@ -238,7 +241,8 @@ class AndroidStorageAdapters(private val context: Context) {
 
         // Verify staged file digest before touching user library
         val stagedSha = sha256OfFile(stagedFile)
-        if (!stagedSha.equals(expectedSha256Hex, ignoreCase = true) || stagedLen != item.sizeBytes) {
+        val sizeMatches = item.sizeBytes <= 0L || stagedLen == item.sizeBytes
+        if (!stagedSha.equals(expectedSha256Hex, ignoreCase = true) || !sizeMatches) {
             return CommitVerificationResult(
                 success = false,
                 isExistingDuplicate = false,
@@ -537,20 +541,45 @@ class AndroidStorageAdapters(private val context: Context) {
             )
         }
         return try {
-            val vcf = stagedFile.readText(Charsets.UTF_8)
+            val rawVcf = stagedFile.readText(Charsets.UTF_8)
+            // Unfold RFC 6350 folded vCard lines (CRLF/LF followed by space or tab)
+            val unfoldedLines = mutableListOf<String>()
+            rawVcf.lineSequence().forEach { rawLine ->
+                if ((rawLine.startsWith(" ") || rawLine.startsWith("\t")) && unfoldedLines.isNotEmpty()) {
+                    unfoldedLines[unfoldedLines.lastIndex] = unfoldedLines.last() + rawLine.drop(1)
+                } else {
+                    unfoldedLines.add(rawLine)
+                }
+            }
             var fn = ""
             val phones = mutableListOf<String>()
             val emails = mutableListOf<String>()
-            vcf.lineSequence().forEach { line ->
+            unfoldedLines.forEach { line ->
+                val colonIdx = line.indexOf(':')
+                if (colonIdx <= 0) return@forEach
+                val propPart = line.substring(0, colonIdx).substringAfter('.').uppercase(Locale.ROOT)
+                val valuePart = line.substring(colonIdx + 1).trim()
+                if (valuePart.isEmpty()) return@forEach
                 when {
-                    line.startsWith("FN:", ignoreCase = true) -> fn = line.substringAfter(":").trim()
-                    line.startsWith("TEL", ignoreCase = true) ->
-                        line.substringAfter(":", "").trim().takeIf { it.isNotEmpty() }?.let(phones::add)
-                    line.startsWith("EMAIL", ignoreCase = true) ->
-                        line.substringAfter(":", "").trim().takeIf { it.isNotEmpty() }?.let(emails::add)
+                    propPart == "FN" || propPart.startsWith("FN;") -> fn = valuePart
+                    propPart == "TEL" || propPart.startsWith("TEL;") -> phones.add(valuePart)
+                    propPart == "EMAIL" || propPart.startsWith("EMAIL;") -> emails.add(valuePart)
                 }
             }
             if (fn.isBlank()) fn = "Liên hệ"
+            val existingContactUri = findExistingMatchingContactUri(fn, phones, emails)
+            if (existingContactUri != null) {
+                val len = stagedFile.length()
+                stagedFile.delete()
+                return CommitVerificationResult(
+                    success = true,
+                    isExistingDuplicate = true,
+                    targetUriString = existingContactUri.toString(),
+                    actualFolder = "Danh bạ",
+                    verifiedBytes = len,
+                    readBackSha256Hex = expectedSha256Hex,
+                )
+            }
             val ops = ArrayList<ContentProviderOperation>()
             ops.add(
                 ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
@@ -655,17 +684,37 @@ class AndroidStorageAdapters(private val context: Context) {
                 readBackSha256Hex = "",
                 errorCode = "WRITE_DENIED",
             )
-            val obj = JSONObject(stagedFile.readText(Charsets.UTF_8))
+            val rawText = stagedFile.readText(Charsets.UTF_8).trim()
+            val obj = if (rawText.startsWith("BEGIN:VCALENDAR", ignoreCase = true)) {
+                parseIcsEventToJson(rawText)
+            } else {
+                JSONObject(rawText)
+            }
+            val title = obj.optString("title", "Sự kiện")
+            val dtStart = obj.optLong("dtStart", System.currentTimeMillis())
+            val existingEventUri = findExistingMatchingCalendarEventUri(calId, title, dtStart)
+            if (existingEventUri != null) {
+                val len = stagedFile.length()
+                stagedFile.delete()
+                return CommitVerificationResult(
+                    success = true,
+                    isExistingDuplicate = true,
+                    targetUriString = existingEventUri.toString(),
+                    actualFolder = "Lịch",
+                    verifiedBytes = len,
+                    readBackSha256Hex = expectedSha256Hex,
+                )
+            }
             val cv = ContentValues().apply {
                 put(CalendarContract.Events.CALENDAR_ID, calId)
-                put(CalendarContract.Events.TITLE, obj.optString("title", "Sự kiện"))
+                put(CalendarContract.Events.TITLE, title)
                 put(CalendarContract.Events.DESCRIPTION, obj.optString("description", ""))
-                put(CalendarContract.Events.DTSTART, obj.optLong("dtStart", System.currentTimeMillis()))
+                put(CalendarContract.Events.DTSTART, dtStart)
                 val dtEnd = obj.optLong("dtEnd", 0L)
                 if (dtEnd > 0L) {
                     put(CalendarContract.Events.DTEND, dtEnd)
                 } else {
-                    put(CalendarContract.Events.DTEND, obj.optLong("dtStart", System.currentTimeMillis()) + 3_600_000L)
+                    put(CalendarContract.Events.DTEND, dtStart + 3_600_000L)
                 }
                 put(CalendarContract.Events.EVENT_TIMEZONE, obj.optString("tz", TimeZone.getDefault().id))
                 put(CalendarContract.Events.ALL_DAY, if (obj.optBoolean("allDay", false)) 1 else 0)
@@ -718,6 +767,159 @@ class AndroidStorageAdapters(private val context: Context) {
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    fun openAppInPlayStore(packageName: String?, appName: String): Boolean {
+        val queryUri = if (!packageName.isNullOrBlank()) {
+            Uri.parse("market://details?id=${Uri.encode(packageName)}")
+        } else {
+            Uri.parse("market://search?q=${Uri.encode(appName)}")
+        }
+        val webUri = if (!packageName.isNullOrBlank()) {
+            Uri.parse("https://play.google.com/store/apps/details?id=${Uri.encode(packageName)}")
+        } else {
+            Uri.parse("https://play.google.com/store/search?q=${Uri.encode(appName)}&c=apps")
+        }
+        return try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, queryUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, webUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun findExistingMatchingContactUri(
+        displayName: String,
+        phones: List<String>,
+        emails: List<String>,
+    ): Uri? {
+        if (!hasPermission(Manifest.permission.READ_CONTACTS)) return null
+        try {
+            val normPhones = phones.map { it.filter(Char::isDigit).takeLast(9) }.filter { it.length >= 7 }.toSet()
+            val normEmails = emails.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+            resolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} = ?",
+                arrayOf(displayName),
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val cid = c.getLong(0)
+                    if (normPhones.isEmpty() && normEmails.isEmpty()) {
+                        return ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, cid)
+                    }
+                    if (normPhones.isNotEmpty()) {
+                        resolver.query(
+                            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                            arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                            "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
+                            arrayOf(cid.toString()),
+                            null,
+                        )?.use { pc ->
+                            while (pc.moveToNext()) {
+                                val num = pc.getString(0)?.filter(Char::isDigit)?.takeLast(9).orEmpty()
+                                if (num in normPhones) {
+                                    return ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, cid)
+                                }
+                            }
+                        }
+                    }
+                    if (normEmails.isNotEmpty()) {
+                        resolver.query(
+                            ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                            arrayOf(ContactsContract.CommonDataKinds.Email.ADDRESS),
+                            "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} = ?",
+                            arrayOf(cid.toString()),
+                            null,
+                        )?.use { ec ->
+                            while (ec.moveToNext()) {
+                                val em = ec.getString(0)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                                if (em in normEmails) {
+                                    return ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, cid)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return null
+    }
+
+    private fun findExistingMatchingCalendarEventUri(
+        calendarId: Long,
+        title: String,
+        dtStartMs: Long,
+    ): Uri? {
+        if (!hasPermission(Manifest.permission.READ_CALENDAR)) return null
+        try {
+            resolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(CalendarContract.Events._ID),
+                "${CalendarContract.Events.CALENDAR_ID}=? AND ${CalendarContract.Events.TITLE}=? AND ${CalendarContract.Events.DTSTART}=? AND ${CalendarContract.Events.DELETED}=0",
+                arrayOf(calendarId.toString(), title, dtStartMs.toString()),
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    return ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, c.getLong(0))
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return null
+    }
+
+    private fun parseIcsEventToJson(ics: String): JSONObject {
+        var title = "Sự kiện"
+        var desc = ""
+        var dtStart = System.currentTimeMillis()
+        var dtEnd = 0L
+        var rrule = ""
+        ics.lineSequence().forEach { line ->
+            val colon = line.indexOf(':')
+            if (colon <= 0) return@forEach
+            val key = line.substring(0, colon).uppercase(Locale.ROOT)
+            val v = line.substring(colon + 1).trim()
+            when {
+                key == "SUMMARY" || key.startsWith("SUMMARY;") -> title = v
+                key == "DESCRIPTION" || key.startsWith("DESCRIPTION;") -> desc = v.replace("\\n", "\n")
+                key == "RRULE" -> rrule = v
+                key == "DTSTART" || key.startsWith("DTSTART;") -> parseIcsTimestampMs(v)?.let { dtStart = it }
+                key == "DTEND" || key.startsWith("DTEND;") -> parseIcsTimestampMs(v)?.let { dtEnd = it }
+            }
+        }
+        return JSONObject().apply {
+            put("title", title)
+            put("description", desc)
+            put("dtStart", dtStart)
+            put("dtEnd", if (dtEnd > 0L) dtEnd else dtStart + 3_600_000L)
+            put("rrule", rrule)
+        }
+    }
+
+    private fun parseIcsTimestampMs(raw: String): Long? {
+        return try {
+            val clean = raw.trim()
+            val pattern = if (clean.endsWith("Z")) {
+                java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+            } else if (clean.contains("T")) {
+                java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US)
+            } else {
+                java.text.SimpleDateFormat("yyyyMMdd", Locale.US)
+            }
+            pattern.parse(clean)?.time
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -1083,10 +1285,14 @@ class AndroidStorageAdapters(private val context: Context) {
                     val mod = c.getLong(modCol) * 1000L
                     val rel = (c.getString(relCol) ?: "Download").trimEnd('/')
                     val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                    val detectedCat = when {
+                        rel.contains("Note", ignoreCase = true) || name.endsWith(".md", true) -> DataCategory.Notes
+                        else -> classifyMimeAndName(mime, name)
+                    }
                     list.add(
                         TransferItemEntry(
                             id = "doc_$id",
-                            category = DataCategory.Documents,
+                            category = detectedCat,
                             displayName = sanitizeFileName(name),
                             relativePath = rel.ifBlank { "Download" },
                             mimeType = mime,
@@ -1243,7 +1449,7 @@ class AndroidStorageAdapters(private val context: Context) {
                 val ai = ri.activityInfo?.applicationInfo ?: return@mapNotNull null
                 val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 if (isSystem || ai.packageName == context.packageName) return@mapNotNull null
-                val label = ri.loadLabel(pm)?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: ai.packageName
+                val label = ri.loadLabel(pm).toString().trim().takeIf { it.isNotEmpty() } ?: ai.packageName
                 TransferItemEntry(
                     id = "app_${ai.packageName}",
                     category = DataCategory.Apps,
@@ -1288,9 +1494,21 @@ class AndroidStorageAdapters(private val context: Context) {
     }
 
     private fun hasMediaReadPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return if (Build.VERSION.SDK_INT >= 34) {
+            hasPermission(Manifest.permission.READ_MEDIA_IMAGES) ||
+                hasPermission(Manifest.permission.READ_MEDIA_VIDEO) ||
+                hasPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             hasPermission(Manifest.permission.READ_MEDIA_IMAGES) ||
                 hasPermission(Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun hasAudioReadPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasPermission(Manifest.permission.READ_MEDIA_AUDIO)
         } else {
             hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
         }

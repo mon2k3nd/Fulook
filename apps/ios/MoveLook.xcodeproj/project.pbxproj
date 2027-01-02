@@ -16,6 +16,7 @@
 		D8847868E3D3323B8C991564 /* HomeAndPairViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E9CC8F133BFEF9F281FE97C /* HomeAndPairViews.swift */; };
 		9AFB5F82055B8A4D00FD28F3 /* PickAndReviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7CFAC5B6564989E4F0097AA /* PickAndReviewViews.swift */; };
 		5290E07E6EC74CB27E489C28 /* TransferAndReportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247807A2778CC9BA8BA85083 /* TransferAndReportViews.swift */; };
+		A41C9E71B2084F539C12D0E4 /* IOSStorageAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = C83B5D129E474A608B1F3E92 /* IOSStorageAdapters.swift */; };
 		0F985CD6495490D550D278B4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0EB727DD3B96A5217DF892ED /* Assets.xcassets */; };
 		EE7FBAB1BA3C2DDFCCC2F7C3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5CFD71BD8F778E9A06B4762B /* PrivacyInfo.xcprivacy */; };
 		724D9F40FE9C1C701413F272 /* Manrope-400.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 8C034DD9BB9CF4042C10EFC1 /* Manrope-400.ttf */; };
@@ -35,6 +36,7 @@
 		5E9CC8F133BFEF9F281FE97C /* HomeAndPairViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HomeAndPairViews.swift; path = MoveLook/Screens/HomeAndPairViews.swift; sourceTree = "<group>"; };
 		B7CFAC5B6564989E4F0097AA /* PickAndReviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PickAndReviewViews.swift; path = MoveLook/Screens/PickAndReviewViews.swift; sourceTree = "<group>"; };
 		247807A2778CC9BA8BA85083 /* TransferAndReportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TransferAndReportViews.swift; path = MoveLook/Screens/TransferAndReportViews.swift; sourceTree = "<group>"; };
+		C83B5D129E474A608B1F3E92 /* IOSStorageAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IOSStorageAdapters.swift; path = MoveLook/Storage/IOSStorageAdapters.swift; sourceTree = "<group>"; };
 		0EB727DD3B96A5217DF892ED /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "MoveLook/Assets.xcassets"; sourceTree = "<group>"; };
 		5CFD71BD8F778E9A06B4762B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "MoveLook/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		8C034DD9BB9CF4042C10EFC1 /* Manrope-400.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Manrope-400.ttf"; path = "MoveLook/Resources/Fonts/Manrope-400.ttf"; sourceTree = "<group>"; };
@@ -68,6 +70,7 @@
 				5E9CC8F133BFEF9F281FE97C /* HomeAndPairViews.swift */,
 				B7CFAC5B6564989E4F0097AA /* PickAndReviewViews.swift */,
 				247807A2778CC9BA8BA85083 /* TransferAndReportViews.swift */,
+				C83B5D129E474A608B1F3E92 /* IOSStorageAdapters.swift */,
 				0EB727DD3B96A5217DF892ED /* Assets.xcassets */,
 				5CFD71BD8F778E9A06B4762B /* PrivacyInfo.xcprivacy */,
 				8C034DD9BB9CF4042C10EFC1 /* Manrope-400.ttf */,
@@ -161,6 +164,7 @@
 				D8847868E3D3323B8C991564 /* HomeAndPairViews.swift in Sources */,
 				9AFB5F82055B8A4D00FD28F3 /* PickAndReviewViews.swift in Sources */,
 				5290E07E6EC74CB27E489C28 /* TransferAndReportViews.swift in Sources */,
+				A41C9E71B2084F539C12D0E4 /* IOSStorageAdapters.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

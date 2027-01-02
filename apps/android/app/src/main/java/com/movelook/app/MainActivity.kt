@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -39,8 +40,10 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        coordinator = SessionCoordinator(applicationContext)
-        intent?.dataString?.let { coordinator.handleIncomingPairingDeepLink(it) }
+        coordinator = (application as MoveLookApplication).sessionCoordinator
+        if (savedInstanceState == null) {
+            intent?.dataString?.let { coordinator.handleIncomingPairingDeepLink(it) }
+        }
 
         setContent {
             val systemReduceMotion = remember { isSystemAnimatorDisabled() }
@@ -50,6 +53,13 @@ class MainActivity : ComponentActivity() {
                     coordinator = coordinator,
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::coordinator.isInitialized) {
+            coordinator.refreshInstalledAppsIfInReport()
         }
     }
 
@@ -81,6 +91,15 @@ private fun MoveLookAppHost(
     coordinator: SessionCoordinator,
 ) {
     val state by coordinator.uiState.collectAsState()
+
+    androidx.compose.runtime.LaunchedEffect(state.phase) {
+        val keepAwake = state.phase !in setOf(SessionPhase.Home, SessionPhase.Report)
+        if (keepAwake) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     lateinit var launchPermissions: (Array<String>) -> Unit
 
@@ -151,10 +170,14 @@ private fun MoveLookAppHost(
             )
         },
         onPermissionSecondary = {
-            coordinator.skipCurrentPermission(
-                activity = activity,
-                requestPermissionsLauncher = launchPermissions,
-            )
+            if (state.currentPermissionPrompt?.key == "cam") {
+                coordinator.onUsbCableAction()
+            } else {
+                coordinator.skipCurrentPermission(
+                    activity = activity,
+                    requestPermissionsLauncher = launchPermissions,
+                )
+            }
         },
         onSelectPreset = coordinator::selectPreset,
         onSelectCustomTab = coordinator::selectCustomTab,
@@ -173,11 +196,17 @@ private fun MoveLookAppHost(
         onToggleReportExpandAll = coordinator::toggleReportExpandAll,
         onToggleFollowUpNote = coordinator::toggleFollowUpUserNote,
         onRetryFailedItems = coordinator::retryFailedItemsFromReport,
+        onCommitStagedAfterLost = coordinator::commitStagedItemsAfterDisconnect,
         onFinishReport = coordinator::finishAndCloseReport,
         onOpenSheet = coordinator::openSheet,
         onOpenReceivedUri = coordinator::openReceivedFileFromReport,
         onOpenSystemSettings = {
             settingsLauncher.launch(coordinator.permissionBroker.createAppSettingsIntent())
+        },
+        onOpenUsbTetherSettings = {
+            runCatching {
+                activity.startActivity(coordinator.permissionBroker.createUsbTetheringSettingsIntent())
+            }
         },
         onReopenPreviousReport = coordinator::reopenPreviousReport,
         onClearHistory = coordinator::clearSavedHistory,

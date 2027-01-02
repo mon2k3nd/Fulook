@@ -66,10 +66,12 @@ fun MoveLookRootScreen(
     onToggleReportExpandAll: () -> Unit = {},
     onToggleFollowUpNote: (Int) -> Unit = {},
     onRetryFailedItems: () -> Unit = {},
+    onCommitStagedAfterLost: () -> Unit = {},
     onFinishReport: () -> Unit = {},
     onOpenSheet: (SheetOverlay?) -> Unit = {},
     onOpenReceivedUri: (String, String?) -> Unit = { _, _ -> },
     onOpenSystemSettings: () -> Unit = {},
+    onOpenUsbTetherSettings: () -> Unit = {},
     onReopenPreviousReport: () -> Unit = {},
     onClearHistory: () -> Unit = {},
     onCleanStaging: () -> Unit = {},
@@ -204,34 +206,101 @@ fun MoveLookRootScreen(
                 )
 
                 SessionPhase.Cable -> {
-                    if (state.cableCheckedUnsupported) {
-                        CenteredWaitingScreen(
-                            headline = "Chưa hỗ trợ cáp trên hai máy này",
-                            subtitle = "Chuyển sang kết nối không dây hoặc kiểm tra lại cáp truyền dữ liệu.",
-                            metrics = metrics,
-                            iconOverride = "usb",
-                            topNavTitle = "USB",
-                            onBackClick = onBackToHome,
-                            onHelpClick = { onOpenSheet(SheetOverlay.Help) },
-                            primaryLabel = "Dùng mã QR",
-                            onPrimaryClick = onRegenerateQr,
-                            plainLabel = "Trợ giúp",
-                            onPlainClick = { onOpenSheet(SheetOverlay.Help) },
-                        )
-                    } else {
-                        CenteredWaitingScreen(
-                            headline = "Nối hai máy",
-                            subtitle = "Dùng cáp truyền dữ liệu và mở khóa hai máy.",
-                            metrics = metrics,
-                            iconOverride = "usb",
-                            topNavTitle = "USB",
-                            onBackClick = onBackToHome,
-                            onHelpClick = { onOpenSheet(SheetOverlay.Help) },
-                            primaryLabel = "Đã nối cáp",
-                            onPrimaryClick = onUseUsb,
-                            plainLabel = "Dùng mã QR",
-                            onPlainClick = onRegenerateQr,
-                        )
+                    when {
+                        state.cableSearching -> {
+                            CenteredWaitingScreen(
+                                headline = "Đang tìm máy gửi qua cáp",
+                                subtitle = "Giữ hai máy mở khóa trên màn hình USB.",
+                                metrics = metrics,
+                                topNavTitle = "USB",
+                                onBackClick = onBackToHome,
+                                onHelpClick = { onOpenSheet(SheetOverlay.Help) },
+                                plainLabel = "Dùng mã QR",
+                                onPlainClick = onRegenerateQr,
+                            )
+                        }
+                        state.role == DeviceRole.Receiver && state.cableSasCode != null -> {
+                            CenteredWaitingScreen(
+                                headline = "Đúng hai máy này?",
+                                subtitle = "Chỉ tiếp tục khi máy gửi (${state.peerDeviceName}) cùng hiển thị mã ${state.cableSasCode}.",
+                                metrics = metrics,
+                                iconOverride = "usb",
+                                topNavTitle = "USB",
+                                onBackClick = onBackToHome,
+                                onHelpClick = { onOpenSheet(SheetOverlay.Help) },
+                                primaryLabel = "Trùng khớp · Kết nối",
+                                onPrimaryClick = onUseUsb,
+                                plainLabel = "Không khớp · Dùng mã QR",
+                                onPlainClick = onRegenerateQr,
+                            )
+                        }
+                        state.role == DeviceRole.Sender && state.cablePeerAwaitingSenderApproval && state.cableSasCode != null -> {
+                            CenteredWaitingScreen(
+                                headline = "Đúng hai máy này?",
+                                subtitle = "Chỉ cho phép khi máy nhận (${state.peerDeviceName}) cùng hiển thị mã ${state.cableSasCode}.",
+                                metrics = metrics,
+                                iconOverride = "usb",
+                                topNavTitle = "USB",
+                                onBackClick = onBackToHome,
+                                onHelpClick = { onOpenSheet(SheetOverlay.Help) },
+                                primaryLabel = "Trùng khớp · Cho phép",
+                                onPrimaryClick = onUseUsb,
+                                plainLabel = "Không khớp · Ngắt kết nối",
+                                plainIsDanger = true,
+                                onPlainClick = onRegenerateQr,
+                            )
+                        }
+                        state.role == DeviceRole.Sender && state.cableSasCode != null && !state.cableCheckedUnsupported -> {
+                            CenteredWaitingScreen(
+                                headline = "Mã cáp: ${state.cableSasCode}",
+                                subtitle = "Nối cáp USB, bật Chia sẻ kết nối qua USB rồi bấm Đã nối cáp trên máy nhận.",
+                                metrics = metrics,
+                                iconOverride = "usb",
+                                topNavTitle = "USB",
+                                onBackClick = onBackToHome,
+                                onHelpClick = { onOpenSheet(SheetOverlay.Help) },
+                                primaryLabel = "Mở cài đặt chia sẻ USB",
+                                onPrimaryClick = onOpenUsbTetherSettings,
+                                plainLabel = "Dùng mã QR",
+                                onPlainClick = onRegenerateQr,
+                            )
+                        }
+                        state.cableCheckedUnsupported -> {
+                            CenteredWaitingScreen(
+                                headline = "Chưa thấy kênh dữ liệu cáp",
+                                subtitle = "Mở MoveLook → Gửi → Dùng cáp USB ở máy gửi và bật Chia sẻ kết nối qua USB (hoặc Điểm truy cập cá nhân trên iPhone), rồi thử lại.",
+                                metrics = metrics,
+                                iconOverride = "usb",
+                                topNavTitle = "USB",
+                                onBackClick = onBackToHome,
+                                onHelpClick = { onOpenSheet(SheetOverlay.Help) },
+                                primaryLabel = "Thử lại qua cáp",
+                                onPrimaryClick = onUseUsb,
+                                secondaryLabel = "Mở cài đặt chia sẻ USB",
+                                secondaryIcon = "usb",
+                                onSecondaryClick = onOpenUsbTetherSettings,
+                                plainLabel = "Dùng mã QR",
+                                onPlainClick = onRegenerateQr,
+                            )
+                        }
+                        else -> {
+                            CenteredWaitingScreen(
+                                headline = "Nối hai máy",
+                                subtitle = "Cắm cáp truyền dữ liệu, bật Chia sẻ kết nối qua USB (hoặc Điểm truy cập cá nhân trên iPhone), rồi bấm Đã nối cáp.",
+                                metrics = metrics,
+                                iconOverride = "usb",
+                                topNavTitle = "USB",
+                                onBackClick = onBackToHome,
+                                onHelpClick = { onOpenSheet(SheetOverlay.Help) },
+                                primaryLabel = "Đã nối cáp",
+                                onPrimaryClick = onUseUsb,
+                                secondaryLabel = "Mở cài đặt chia sẻ USB",
+                                secondaryIcon = "usb",
+                                onSecondaryClick = onOpenUsbTetherSettings,
+                                plainLabel = "Dùng mã QR",
+                                onPlainClick = onRegenerateQr,
+                            )
+                        }
                     }
                 }
 
@@ -342,16 +411,30 @@ fun MoveLookRootScreen(
                     onOpenQueueClick = { onOpenSheet(SheetOverlay.LiveQueue) },
                 )
 
-                SessionPhase.Lost -> CenteredWaitingScreen(
-                    headline = "Mất kết nối",
-                    subtitle = "Đã lưu tiến độ ${state.transferPercent}%.",
-                    metrics = metrics,
-                    iconOverride = "wifi",
-                    primaryLabel = "Kết nối lại",
-                    onPrimaryClick = onRegenerateQr,
-                    plainLabel = "Hủy",
-                    onPlainClick = onRequestCancel,
-                )
+                SessionPhase.Lost -> {
+                    val lostSubtitle = when {
+                        state.stagedReadyCountBeforeLost > 0 ->
+                            "Đã lưu tạm ${ViFormatters.formatCount(state.stagedReadyCountBeforeLost)} mục (${state.transferPercent}%). Bạn có thể lưu ngay phần đã nhận hoặc kết nối lại."
+                        state.transferPercent > 0 ->
+                            "Đã lưu tiến độ ${state.transferPercent}%. Kiểm tra kết nối giữa hai máy rồi thử lại."
+                        else ->
+                            "Kiểm tra hai máy đang kết nối cùng mạng Wi-Fi nội bộ (không bật cách ly thiết bị) hoặc cáp dữ liệu rồi thử lại."
+                    }
+                    CenteredWaitingScreen(
+                        headline = "Mất kết nối",
+                        subtitle = lostSubtitle,
+                        metrics = metrics,
+                        iconOverride = "wifi",
+                        primaryLabel = "Kết nối lại",
+                        onPrimaryClick = onRegenerateQr,
+                        secondaryLabel = if (state.stagedReadyCountBeforeLost > 0) {
+                            "Lưu ${ViFormatters.formatCount(state.stagedReadyCountBeforeLost)} mục đã nhận"
+                        } else null,
+                        onSecondaryClick = if (state.stagedReadyCountBeforeLost > 0) onCommitStagedAfterLost else null,
+                        plainLabel = "Hủy",
+                        onPlainClick = onRequestCancel,
+                    )
+                }
 
                 SessionPhase.Sort -> {
                     if (state.role == DeviceRole.Sender) {
@@ -420,6 +503,7 @@ fun MoveLookRootScreen(
                     onOpenReceivedUri = onOpenReceivedUri,
                     onConfirmCancelSession = onConfirmCancel,
                     onOpenSystemSettings = onOpenSystemSettings,
+                    onPickAdditionalFiles = onPickFiles,
                     onReopenPreviousReport = onReopenPreviousReport,
                     onClearHistory = onClearHistory,
                     onCleanStaging = onCleanStaging,
