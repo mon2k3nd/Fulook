@@ -1,0 +1,17 @@
+<!doctype html><html lang=vi><meta charset=utf-8><link rel=stylesheet href="../../prototype/ui.css"><style>body #tools,body #b,.bar{display:none!important}body #a{height:100dvh!important;width:100vw!important;min-height:0!important;border-radius:0}body main{display:block}body{overflow:hidden;pointer-events:none}</style>
+<body data-role="0"><div class=bar><b>MoveLook</b><span>Bản mô phỏng · Hai thiết bị</span></div>
+<main><section id=a class=device></section><section id=b class=device></section></main>
+<div class=tools id=tools></div><div id=overlay></div>
+<div id=studio hidden>
+<div class="rail left24"><div class=top><h2>190 màn & trạng thái</h2><button onclick="exit24()" aria-label="Đóng">✕</button></div>
+<input id=q24 placeholder="Tìm tên hoặc mã…" oninput="filter24()"><select id=cat24 onchange="filter24()"></select><button class=alt onclick="exit24();guide24()">17 luồng xử lý</button><div id=results></div></div>
+<div id=center24><div class=bar><button onclick="studio.className='index'">Mục lục</button><b id=id24></b><button onclick="step24(-1)">‹</button><button onclick="step24(1)">›</button><button class=small24 onclick="studio.className='info'">Luồng</button><button onclick="exit24()">Đóng</button></div><div class=device id=view24></div></div>
+<div class="rail right24" id=info24></div></div><script src="../../prototype/app.js"></script><script>
+simTime=0;started=0;let lastKind=-1;
+addEventListener('message',e=>{if(e.source!==parent)return;let {kind,pos}=e.data;if(![0,1,2].includes(kind)||!Number.isFinite(pos))return;
+if(kind!==lastKind){stage=kind===1?'link':'home';render(false);lastKind=kind}
+let t=kind===2?1600*(1-pos/900):pos;
+let a=$('#a .page');delete a.dataset.ready;paint(t);
+a.style.opacity=kind===2?Math.min(1,(900-pos)/180):1
+})
+</script></html>

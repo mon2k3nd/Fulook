@@ -1,0 +1,7 @@
+# Biểu tượng MoveLook 31
+
+Dùng thư mục assets/icons làm nguồn hình học duy nhất. Có 31 tệp SVG nền trong suốt. Mỗi hình gồm hai nét trên khung 24 × 24, nét chính 1,9 với đầu và góc tròn. Nét sáng #278AD8 ở phía đầu, nét đậm #1957C3 ở phía nhận. Hướng chéo và những chỗ hở gợi hai tấm logo. Không vẽ thêm nền, vòng tròn, hào quang hay bóng vào biểu tượng. Giữ màu cảnh báo riêng cho alert. Trên nút xanh dùng biến thể nét trắng. Trên nền trắng giữ màu chính. Biểu tượng bị vô hiệu hóa có mô tả văn bản, không dựa vào đổi màu.
+
+check.svg là dấu xác nhận duy nhất. Hai đoạn nối tại khuỷu, độ dày 3,5. Không dùng dấu emoji, font ký hiệu hoặc dấu mặc định của từng hệ. Cùng tài nguyên cho gửi xong, nhận xong, xác nhận và chọn mục. Ở màn hoàn thành chiều rộng từ 48 tới 70 theo không gian, dùng 32 khi vùng hiển thị rất thấp. Vẽ đoạn đầu trong 320 ms, đoạn sau trễ 180 ms. Chế độ giảm chuyển động hiện ngay. Cảnh báo chưa đủ dùng alert. Không thêm dấu tích vào mục đang chờ.
+
+Ở lựa chọn, chưa chọn dùng khung trống mảnh. Chọn một phần dùng minus. Chọn đủ dùng check không nền. Cập nhật checked/mixed và nội dung đọc ngay khi chạm. Tránh làm mới toàn bộ danh sách khi chọn lẻ. Phần chạm rộng hơn nét vẽ. Giữ 44 pt trên iOS hoặc 48 dp trên Android. Giữ nền nút chính và màu báo trạng thái của thành phần điều khiển độc lập với hình SVG. Dùng cùng đường dẫn ở danh sách, báo cáo, hộp chi tiết, trạng thái chờ và thanh công cụ. Không thay đổi hình QR, logo hoặc biểu tượng do hệ điều hành hiển thị.

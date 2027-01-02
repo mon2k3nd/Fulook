@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "sessionId": "fixture-session-0001",
+  "seq": 1,
+  "ack": 0,
+  "revision": 1,
+  "type": "CHUNK_ACK",
+  "payloadLength": 39,
+  "payload": {
+    "itemId": "a01",
+    "idx": 0,
+    "durable": true
+  }
+}

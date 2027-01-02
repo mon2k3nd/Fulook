@@ -1,0 +1,109 @@
+<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>MoveLook • Thử tệp cục bộ</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.55 system-ui;color:#112545;margin:auto;background:linear-gradient(160deg,#e9f5ff,white 60%);min-height:100vh;max-width:730px;padding:5vh 5vw}header{display:flex;align-items:center;gap:12px;color:#185ec5}h1{font-size:clamp(28px,5vw,44px);letter-spacing:-.04em;line-height:1.14}p,small{color:#506683}button,select{font:600 15px system-ui;border:0;cursor:pointer;background:#e7f2ff;color:#1456b8;padding:14px 18px;border-radius:17px;min-height:48px}button:disabled{opacity:.5;cursor:auto}button:hover:not(:disabled){filter:brightness(.97)}#begin{background:#165fed;color:white;flex:1}progress{height:12px;width:100%;accent-color:#165fed}section{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:18px 0}#stage{font-size:23px;font-weight:700;letter-spacing:-.025em}#facts{font-variant-numeric:tabular-nums}details{margin-top:18px;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:600}li{margin:7px 0}#errors{color:#922d27}#total{margin:26px 0 18px}select{width:100%}small{display:block}#notice{color:#225997}label{display:block;margin-top:15px}input{accent-color:#165fed}
+</style>
+<header><svg width="40" height="40" viewBox="0 0 40 40"><rect x="14" y="13" width="23" height="26" rx="5" fill="#175be0" transform="skewX(-5)"/><rect x="4" y="3" width="22" height="26" rx="5" fill="#68c5ff" transform="skewX(-5)"/><path d="M17 13l7 8-7 8" stroke="white" stroke-width="4" fill="none"/></svg><b>MoveLook　/　Cục bộ</b></header>
+<h1>Sao chép và kiểm tra tệp</h1><p>Chọn tệp trên máy tính và nơi lưu. Mỗi lần chạy tạo thư mục mới. Bản gốc được giữ nguyên. Không gửi dữ liệu qua mạng.</p>
+<input hidden id="folder" type=file webkitdirectory multiple><input hidden id="individual" type=file multiple>
+<section><button id="source">Chọn thư mục</button><button id="files">Chọn tệp</button><button id="target">Chọn nơi lưu</button></section>
+<small id="locationText">Chưa chọn nơi lưu</small>
+<select id="layout" aria-label="Cách sắp xếp"><option value="original">Giữ cấu trúc thư mục</option><option value="category">Phân loại rồi giữ cây thư mục</option></select>
+<label><input id="priority" type="checkbox" checked> Ưu tiên danh bạ, lịch và tài liệu nhỏ</label>
+<div id="total"><div id="stage" role="status">Chưa chọn tệp</div><progress id="bar" max="1" value="0"></progress><small id="facts"></small><small id="statusLine"></small></div>
+<section><button id="begin" disabled>Bắt đầu</button><button id="pause" disabled>Tạm dừng</button><button id="stop" disabled>Dừng</button></section>
+<p id="notice"></p><details><summary>Chi tiết xử lý</summary><ol id="errors"></ol><ol id="log"></ol></details>
+<small>Giữ trang này mở đến khi kiểm tra xong. Đối chiếu từng byte sau khi ghi. Tệp trùng tên được đổi tên, không tự xóa bản trùng. Chỉ sao chép tệp được chọn, không chuyển quyền, thuộc tính hệ thống, ứng dụng hoặc thư mục trống.</small>
+<script>
+const $=id=>document.getElementById(id),unit=1024*1024
+let jobs=[],base=null,out=null,active=false,hold=false,abort=false,start=0,elapsed=0,pauseAt=0,verified=0,num=0,total=0,seq=0,timer,slots=new Map()
+const pretty=n=>n>=1e9?(n/1e9).toFixed(2)+' GB':n>=1e6?(n/1e6).toFixed(2)+' MB':n.toLocaleString('vi-VN')+' byte'
+function group(f){let e=f.name.split('.').pop().toLowerCase();return /^(vcf|ics|vcard)$/.test(e)?'Danh bạ và lịch':/^(pdf|txt|csv|docx?|xlsx?|pptx?|md|rtf)$/.test(e)?'Tài liệu':f.type.startsWith('image/')?'Ảnh':f.type.startsWith('video/')?'Video':f.type.startsWith('audio/')?'Âm thanh':'Tệp khác'}
+function select(files){
+ if(active)return
+ jobs=Array.from(files).map(f=>({file:f,path:(f.webkitRelativePath||f.name).split('/'),type:group(f),done:false,copy:null}))
+ total=jobs.reduce((a,b)=>a+b.file.size,0);out=null;reset()
+}
+function reset(){verified=num=elapsed=0;slots.clear();$('errors').replaceChildren();$('log').replaceChildren();$('statusLine').textContent='';$('notice').textContent='';$('stage').textContent=jobs.length?jobs.length+' tệp · '+pretty(total):'Chưa chọn tệp';$('begin').textContent='Bắt đầu';refresh()}
+function refresh(){
+ $('bar').value=total?verified/total:num/(jobs.length||1)
+ $('facts').textContent=num+' / '+jobs.length+' tệp đã xác minh · '+pretty(verified)+' / '+pretty(total)
+ $('begin').disabled=active||!base||!jobs.length||num===jobs.length
+ $('pause').disabled=$('stop').disabled=!active||abort
+ $('layout').disabled=active||!!out
+ for(let id of ['source','files','target','priority'])$(id).disabled=active
+ let ms=active?elapsed+(hold?pauseAt:performance.now())-start:elapsed
+ if(ms>0)$('statusLine').textContent=(ms/1000).toFixed(1)+' giây · '+(verified/1000/ms).toFixed(2)+' MB/s đã kiểm tra'
+}
+function log(id,s){let li=document.createElement('li');li.textContent=s;$(id).prepend(li);if(id==='log'&&$(id).children.length>80)$(id).lastChild.remove()}
+async function checkpoint(){while(hold&&!abort)await new Promise(r=>setTimeout(r,80));if(abort)throw Error('Đã dừng')}
+async function same(file,copy){
+ let other=await copy.getFile()
+ if(other.size!==file.size)return false
+ for(let p=0;p<file.size;p+=unit*2){
+  await checkpoint()
+  let [a,b]=await Promise.all([file,other].map(async f=>new Uint8Array(await f.slice(p,p+unit*2).arrayBuffer())))
+  if(a.length!==b.length)return false
+  for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false
+ }
+ return true
+}
+async function exists(dir,name){try{await dir.getFileHandle(name);return true}catch(e){if(e.name==='NotFoundError')return false;if(e.name==='TypeMismatchError')return true;throw e}}
+async function allocate(j){
+ let dirs=j.path.slice(0,-1);if($('layout').value==='category')dirs.unshift(j.type)
+ let handle=out
+ for(let n of dirs){if(!n||n==='.'||n==='..'||/[\\/]/.test(n))throw Error('Đường dẫn không hợp lệ');handle=await handle.getDirectoryHandle(n,{create:true})}
+ let name=j.file.name,stem=name.lastIndexOf('.'),v=name,k=1
+ while(await exists(handle,v)){let split=stem>0?stem:name.length;v=name.slice(0,split)+' ('+(k++)+')'+name.slice(split)}
+ return handle.getFileHandle(v,{create:true})
+}
+async function processJob(j){
+ await checkpoint()
+ if(j.copy&&await same(j.file,j.copy))return
+ const target=await allocate(j),stream=await target.createWritable()
+ try{
+  for(let p=0;p<j.file.size;p+=unit*2){await checkpoint();await stream.write(await j.file.slice(p,p+unit*2).arrayBuffer())}
+  await checkpoint();await stream.close();j.copy=target
+ }catch(e){try{await stream.abort()}catch{}throw e}
+ if(!await same(j.file,j.copy))throw Error('Nội dung chưa khớp')
+}
+async function run(){
+ if(active||!base||!jobs.length)return
+ active=true;abort=hold=false;start=performance.now();$('errors').replaceChildren();$('stage').textContent='Đang sao chép và kiểm tra';refresh();timer=setInterval(refresh,250)
+ try{
+  if(!out){
+   let n='MoveLook-'+Date.now()+'-'+crypto.randomUUID().slice(0,8)
+   out=await base.getDirectoryHandle(n,{create:true});$('locationText').textContent=base.name+' / '+out.name
+  }
+  let list=jobs.filter(j=>!j.done)
+  if($('priority').checked){
+   let rank=j=>j.type==='Danh bạ và lịch'?0:j.type==='Tài liệu'?1:2
+   list.sort((a,b)=>rank(a)-rank(b)||a.file.size-b.file.size)
+  }
+  let ix=0,lock=Promise.resolve()
+  async function worker(){
+   while(ix<list.length&&!abort){
+    let j=list[ix++],path=j.path.join('/')
+    try{
+     let key=path.normalize('NFC').toLowerCase(),prev=slots.get(key)||Promise.resolve()
+     let work=prev.catch(()=>{}).then(()=>processJob(j));slots.set(key,work);await work
+     j.done=true;verified+=j.file.size;num++;log('log','✓ '+path+' → '+j.copy.name)
+    }catch(e){log('errors',path+' · '+e.message)}
+   }
+  }
+  await Promise.all([worker(),worker()])
+ }catch(e){$('notice').textContent=e.message}
+ finally{
+  clearInterval(timer);elapsed+=(hold?pauseAt:performance.now())-start;active=false;hold=false;$('pause').textContent='Tạm dừng'
+  $('stage').textContent=num===jobs.length?'Đã đối chiếu toàn bộ':(abort?'Đã dừng':'Còn '+(jobs.length-num)+' tệp cần kiểm tra')
+  $('begin').textContent='Tiếp tục phần còn thiếu';refresh()
+ }
+}
+$('source').onclick=()=>$('folder').click();$('files').onclick=()=>$('individual').click()
+for(let id of ['folder','individual'])$(id).onchange=e=>{if(e.target.files.length)select(e.target.files);e.target.value=''}
+$('target').onclick=async()=>{try{let h=await window.showDirectoryPicker({mode:'readwrite'});base=h;out=null;for(let j of jobs){j.done=false;j.copy=null}reset();$('locationText').textContent=h.name}catch(e){if(e.name!=='AbortError')$('notice').textContent='Không mở được thư mục đích. Dùng trình duyệt hỗ trợ chọn thư mục ghi.'}}
+$('begin').onclick=run
+$('pause').onclick=()=>{if(hold){start+=performance.now()-pauseAt;hold=false}else{pauseAt=performance.now();hold=true}$('pause').textContent=hold?'Tiếp tục':'Tạm dừng';$('stage').textContent=hold?'Tạm dừng sau khối hiện tại':'Đang sao chép và kiểm tra'}
+$('stop').onclick=()=>{abort=true;refresh()}
+if(!window.showDirectoryPicker){$('notice').textContent='Trình duyệt này thiếu chức năng chọn thư mục ghi. Hãy mở tệp trong Chrome hoặc Edge trên máy tính.';$('target').disabled=true}
+window.addEventListener('beforeunload',e=>{if(active){e.preventDefault();e.returnValue=''}})
+</script></html>

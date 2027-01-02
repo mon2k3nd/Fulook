@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.15)
+project(movelook_core C)
+add_library(movelook_core STATIC ml_copy.c)
+target_include_directories(movelook_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(movelook_core PUBLIC c_std_99)
+set_target_properties(movelook_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

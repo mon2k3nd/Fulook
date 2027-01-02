@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "sessionId": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 128
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ack": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "type": {
+      "enum": [
+        "HELLO",
+        "CAPABILITIES",
+        "MANIFEST_PAGE",
+        "MANIFEST_END",
+        "PLAN",
+        "APPROVAL",
+        "READY",
+        "CHUNK_ACK",
+        "PAUSE",
+        "RESUME",
+        "CANCEL",
+        "VERIFY_RESULT",
+        "SOURCE_RELEASE",
+        "SOURCE_RELEASE_ACK",
+        "ERROR"
+      ]
+    },
+    "payloadLength": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1048576
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "version",
+    "sessionId",
+    "seq",
+    "ack",
+    "revision",
+    "type",
+    "payloadLength",
+    "payload"
+  ]
+}

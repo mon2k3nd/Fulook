@@ -1,0 +1,367 @@
+{
+  "groups": [
+    [
+      "photo",
+      "Ảnh",
+      1480,
+      3580
+    ],
+    [
+      "video",
+      "Video",
+      42,
+      8220
+    ],
+    [
+      "user",
+      "Danh bạ",
+      800,
+      4
+    ],
+    [
+      "file",
+      "Tài liệu",
+      45,
+      856
+    ],
+    [
+      "apps",
+      "Ứng dụng",
+      4,
+      0
+    ],
+    [
+      "music",
+      "Nhạc",
+      24,
+      186
+    ],
+    [
+      "record",
+      "Ghi âm",
+      12,
+      65
+    ],
+    [
+      "notes",
+      "Ghi chú đã xuất",
+      8,
+      3
+    ],
+    [
+      "wallpaper",
+      "Hình nền",
+      2,
+      6
+    ],
+    [
+      "calendar",
+      "Lịch",
+      34,
+      2
+    ]
+  ],
+  "rights25": [
+    [
+      [
+        "net",
+        "Kết nối gần",
+        "Ghép và truyền trực tiếp",
+        "wifi"
+      ],
+      [
+        "media",
+        "Ảnh và video",
+        "Đọc thư viện được phép",
+        "photo"
+      ],
+      [
+        "people",
+        "Danh bạ",
+        "Đọc liên hệ được phép",
+        "user"
+      ],
+      [
+        "calendar",
+        "Lịch",
+        "Đọc sự kiện",
+        "file"
+      ],
+      [
+        "docs",
+        "Tài liệu",
+        "Đọc thư mục đã cấp quyền",
+        "file"
+      ],
+      [
+        "notify",
+        "Thông báo",
+        "Tiến độ và sự cố",
+        "bell"
+      ]
+    ],
+    [
+      [
+        "cam",
+        "Camera",
+        "Quét mã trên máy gửi",
+        "video"
+      ],
+      [
+        "net",
+        "Kết nối gần",
+        "Tìm máy gửi trên mạng",
+        "wifi"
+      ],
+      [
+        "media",
+        "Ảnh và video",
+        "Lưu vào thư viện",
+        "photo"
+      ],
+      [
+        "people",
+        "Danh bạ",
+        "Thêm liên hệ đã chọn",
+        "user"
+      ],
+      [
+        "calendar",
+        "Lịch",
+        "Ghi sự kiện",
+        "file"
+      ],
+      [
+        "docs",
+        "Tài liệu",
+        "Ghi vào thư mục được phép",
+        "file"
+      ],
+      [
+        "notify",
+        "Thông báo",
+        "Tiến độ và kết quả",
+        "bell"
+      ]
+    ]
+  ],
+  "limits25": [
+    [
+      "Màn hình chính",
+      "phone",
+      "Cần tự sắp xếp",
+      "MoveLook không đọc được vị trí từng biểu tượng trên máy gửi.",
+      "Giữ một ảnh chụp màn hình để sắp xếp lại."
+    ],
+    [
+      "Widget",
+      "phone",
+      "Không tương thích",
+      "Widget phụ thuộc ứng dụng và trình khởi chạy trên máy nhận.",
+      "Cài lại ứng dụng rồi thêm widget trên máy nhận."
+    ],
+    [
+      "Cài đặt hệ thống",
+      "file",
+      "Hệ thống quản lý",
+      "MoveLook không được ghi toàn bộ tùy chỉnh hệ thống của điện thoại khác.",
+      "Kiểm tra công cụ chuyển máy chính thức khi thiết lập thiết bị."
+    ],
+    [
+      "Mạng và mật khẩu Wi-Fi",
+      "wifi",
+      "Dữ liệu được bảo vệ",
+      "MoveLook không đọc hay xuất mật khẩu đã lưu.",
+      "Dùng tính năng chia sẻ Wi-Fi của thiết bị nếu có."
+    ],
+    [
+      "Tin nhắn SMS",
+      "file",
+      "Thiếu hỗ trợ hệ thống",
+      "Cặp thiết bị mẫu này không có luồng nhập tin nhắn được cấp phép.",
+      "Kiểm tra công cụ chuyển máy tích hợp của hệ điều hành."
+    ],
+    [
+      "Nhật ký cuộc gọi",
+      "phone",
+      "Quyền hệ thống",
+      "Phiên này không có quyền nhập lịch sử cuộc gọi vào máy nhận.",
+      "Dùng tính năng khôi phục của thiết bị nếu được hỗ trợ."
+    ],
+    [
+      "Dữ liệu trong ứng dụng",
+      "file",
+      "Vùng lưu trữ riêng",
+      "Ứng dụng khác quản lý nội dung, phiên đăng nhập và bản sao lưu của họ.",
+      "Dùng tính năng đồng bộ hoặc xuất dữ liệu trong ứng dụng đó."
+    ],
+    [
+      "Thư mục bảo mật",
+      "file",
+      "Vùng lưu trữ riêng",
+      "Không thể rà soát nội dung bảo mật của máy gửi từ phiên này.",
+      "Kiểm tra phương thức xuất được hệ thống hỗ trợ trên máy gửi."
+    ],
+    [
+      "Thiết bị Bluetooth",
+      "wifi",
+      "Cần ghép lại",
+      "Khóa ghép nối không chuyển qua phiên này.",
+      "Kết nối lại phụ kiện trên máy nhận."
+    ],
+    [
+      "Báo thức",
+      "file",
+      "Không có đích ghi",
+      "Không thể ghi trực tiếp vào ứng dụng đồng hồ của máy nhận trong bản mẫu này.",
+      "Tạo lại các báo thức cần dùng trên máy nhận."
+    ],
+    [
+      "eSIM",
+      "phone",
+      "Nhà mạng quản lý",
+      "Hồ sơ eSIM không phải là tệp có thể sao chép.",
+      "Sử dụng quy trình chuyển eSIM của nhà mạng hoặc thiết bị."
+    ],
+    [
+      "Mật khẩu và khóa đăng nhập",
+      "user",
+      "Dữ liệu được bảo vệ",
+      "Không đọc mật khẩu, mã xác thực hay phiên đăng nhập.",
+      "Dùng trình quản lý mật khẩu và xác minh trên máy nhận."
+    ],
+    [
+      "Ứng dụng không có bản phù hợp",
+      "phone",
+      "Không tương thích",
+      "Không tìm được bản cài tương thích cho một ứng dụng mẫu trên máy nhận.",
+      "Kiểm tra cửa hàng ứng dụng chính thức."
+    ],
+    [
+      "Video được bảo vệ",
+      "video",
+      "Nội dung có bản quyền",
+      "Tệp ngoại tuyến mẫu bị giới hạn bởi ứng dụng phát video.",
+      "Mở dịch vụ trên máy nhận để tải lại nếu giấy phép cho phép."
+    ]
+  ],
+  "devices26": [
+    [
+      "Galaxy S24",
+      "iPhone 15"
+    ],
+    [
+      "Galaxy S24",
+      "Galaxy S25"
+    ],
+    [
+      "iPhone 15",
+      "Galaxy S24"
+    ],
+    [
+      "iPhone 15",
+      "iPhone 16"
+    ]
+  ],
+  "acc25": [
+    "Google · Gmail",
+    "Microsoft · Outlook"
+  ],
+  "reasons28": [
+    {
+      "net": "Kết nối với máy nhận ở gần.",
+      "media": "Tìm ảnh và video để gửi.",
+      "people": "Đọc các liên hệ bạn muốn chuyển.",
+      "calendar": "Đọc các sự kiện để gửi.",
+      "docs": "Chọn thư mục có tệp cần gửi.",
+      "notify": "Báo khi gửi xong hoặc mất kết nối."
+    },
+    {
+      "net": "Tìm máy gửi ở gần.",
+      "cam": "Quét mã QR trên máy gửi.",
+      "media": "Thêm ảnh và video vào thư viện.",
+      "people": "Thêm liên hệ vào danh bạ.",
+      "calendar": "Thêm sự kiện vào lịch.",
+      "docs": "Chọn thư mục để lưu tệp.",
+      "notify": "Báo khi cần bạn xử lý hoặc khi nhận xong."
+    }
+  ],
+  "map28": {
+    "media": [
+      0,
+      1,
+      8
+    ],
+    "people": [
+      2
+    ],
+    "calendar": [
+      9
+    ],
+    "docs": [
+      3,
+      5,
+      6,
+      7
+    ]
+  },
+  "help28": [
+    [
+      "Chụp từng trang màn hình chính trên máy gửi.",
+      "Trên máy nhận, nhấn giữ và kéo từng biểu tượng đến vị trí tương ứng."
+    ],
+    [
+      "Cài ứng dụng đi kèm tiện ích.",
+      "Nhấn giữ vùng trống trên màn hình chính, tìm mục thêm tiện ích.",
+      "Chọn kích thước và đặt vào vị trí mong muốn."
+    ],
+    [
+      "Trên máy gửi, ghi lại cỡ chữ, âm thanh, chế độ tập trung và giao diện đang dùng.",
+      "Mở Cài đặt trên máy nhận, tìm từng mục để áp dụng lại."
+    ],
+    [
+      "Mở thông tin mạng trên máy đã kết nối.",
+      "Nếu có nút Chia sẻ, dùng tính năng đó với máy nhận. Nếu không, nhập mật khẩu trực tiếp trên máy nhận."
+    ],
+    [
+      "Kiểm tra công cụ chuyển dữ liệu chính thức khi thiết lập máy nhận.",
+      "Nếu máy đã thiết lập xong, kiểm tra lựa chọn đồng bộ của nhà cung cấp. Không xóa máy chỉ để thử lại."
+    ],
+    [
+      "Kiểm tra bản sao lưu do hệ điều hành hỗ trợ.",
+      "Nếu không có tùy chọn nhập, giữ lại lịch sử trên máy gửi."
+    ],
+    [
+      "Mở ứng dụng trên máy gửi. Tìm Sao lưu, Đồng bộ hoặc Chuyển thiết bị.",
+      "Làm theo hướng dẫn riêng của ứng dụng. Kiểm tra nội dung trên máy nhận trước khi đăng xuất ở máy gửi."
+    ],
+    [
+      "Mở vùng bảo mật bằng phương thức xác thực của thiết bị.",
+      "Chỉ dùng công cụ sao lưu hoặc chuyển được nhà sản xuất hỗ trợ. Không đưa tệp riêng tư vào thư mục công khai."
+    ],
+    [
+      "Đưa phụ kiện vào chế độ ghép đôi.",
+      "Mở Bluetooth trên máy nhận, chọn đúng phụ kiện rồi xác nhận."
+    ],
+    [
+      "Ghi lại giờ, các ngày lặp và âm báo.",
+      "Mở Đồng hồ trên máy nhận, tạo báo thức rồi kiểm tra lần đổ chuông tiếp theo."
+    ],
+    [
+      "Kiểm tra nhà mạng có hỗ trợ chuyển eSIM trên cặp máy này không.",
+      "Dùng mục thêm eSIM hoặc liên hệ nhà mạng. Kiểm tra nghe gọi trước khi gỡ cấu hình cũ."
+    ],
+    [
+      "Mở trình quản lý mật khẩu bạn đang sử dụng.",
+      "Đăng nhập trên máy nhận và xác thực bằng phương thức chính thức. Không gửi mật khẩu hoặc mã xác nhận qua MoveLook."
+    ],
+    [
+      "Kiểm tra tên ứng dụng và nhà phát hành trong cửa hàng chính thức.",
+      "Nếu chưa hỗ trợ, tìm bản web chính thức hoặc xuất nội dung trên máy gửi."
+    ],
+    [
+      "Mở dịch vụ đã cung cấp video.",
+      "Đăng nhập đúng tài khoản và kiểm tra nút tải xuống. Một số nội dung chỉ cho xem trực tuyến."
+    ]
+  ]
+}

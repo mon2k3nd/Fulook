@@ -1,0 +1,1751 @@
+{
+  "H01": [
+    "Bắt đầu",
+    "Cả hai",
+    "logo",
+    "Chuyển dữ liệu",
+    "Kiểm tra quyền theo vai trò trước khi ghép.",
+    "Gửi>U01",
+    "Nhận>U02",
+    "Trợ giúp>F01"
+  ],
+  "H02": [
+    "Bắt đầu",
+    "Gửi",
+    "qr",
+    "Gửi",
+    "Để máy nhận quét mã này.",
+    "Đã quét>K03",
+    "Dùng cáp USB>K10",
+    "Mã hết hạn>K04"
+  ],
+  "H03": [
+    "Bắt đầu",
+    "Nhận",
+    "video",
+    "Quét mã QR",
+    "Đặt mã trên máy gửi vào khung.",
+    "Quét thành công>K03",
+    "Mã không hợp lệ>K05",
+    "Dùng cáp USB>K10"
+  ],
+  "H04": [
+    "Bắt đầu",
+    "Nhận",
+    "phone",
+    "Mở bằng MoveLook",
+    "Cài ứng dụng rồi quét lại nếu phiên đã hết hạn.",
+    "Đã cài ứng dụng>P01",
+    "Không mở được cửa hàng>H05"
+  ],
+  "H05": [
+    "Bắt đầu",
+    "Nhận",
+    "wifi",
+    "Chưa thể cài ứng dụng",
+    "Kiểm tra mạng để tải MoveLook từ cửa hàng chính thức.",
+    "Thử lại>H04",
+    "Đóng>H01"
+  ],
+  "H06": [
+    "Bắt đầu",
+    "Cả hai",
+    "pause",
+    "Tiếp tục phiên trước?",
+    "Đã kiểm tra 5,2 GB. Mở MoveLook trên máy còn lại.",
+    "Kết nối lại>T06",
+    "Bỏ phiên>T09",
+    "Hết hạn>B08"
+  ],
+  "H07": [
+    "Bắt đầu",
+    "Cả hai",
+    "phone",
+    "Hai máy cùng chọn gửi",
+    "Đổi một máy sang Nhận để quét mã.",
+    "Chuyển sang Nhận>P01",
+    "Giữ vai trò gửi>H02"
+  ],
+  "H08": [
+    "Bắt đầu",
+    "Cả hai",
+    "phone",
+    "Phiên bản chưa tương thích",
+    "Cập nhật MoveLook trên máy có phiên bản cũ hơn.",
+    "Đã cập nhật>H01",
+    "Kết thúc>H01"
+  ],
+  "P01": [
+    "Quyền truy cập",
+    "Nhận",
+    "video",
+    "Quét mã bằng camera",
+    "Camera chỉ dùng để đọc mã ghép máy.",
+    "Tiếp tục>P02",
+    "Dùng cáp USB>K10"
+  ],
+  "P02": [
+    "Quyền truy cập",
+    "Nhận · Hệ thống",
+    "video",
+    "Camera",
+    "Hệ điều hành hỏi quyền dùng camera. Không lưu hình ảnh.",
+    "Cho phép>H03",
+    "Từ chối>P03",
+    "Không hỏi lại>P04"
+  ],
+  "P03": [
+    "Quyền truy cập",
+    "Nhận",
+    "video",
+    "Không thể quét mã",
+    "Cần camera để quét mã QR.",
+    "Thử lại>P02",
+    "Mở Cài đặt>P04",
+    "Dùng cáp USB>K10"
+  ],
+  "P04": [
+    "Quyền truy cập",
+    "Nhận",
+    "video",
+    "Bật camera trong Cài đặt",
+    "Mở quyền của MoveLook rồi bật Camera.",
+    "Đã bật, quét mã>H03",
+    "Vẫn tắt>P03"
+  ],
+  "P05": [
+    "Quyền truy cập",
+    "iOS · Hệ thống",
+    "wifi",
+    "Mạng cục bộ",
+    "Tìm máy đã ghép trên cùng mạng để gửi trực tiếp.",
+    "Cho phép>K07",
+    "Từ chối>P06"
+  ],
+  "P06": [
+    "Quyền truy cập",
+    "iOS",
+    "wifi",
+    "Không thấy máy còn lại",
+    "Bật Mạng cục bộ cho MoveLook trong Cài đặt.",
+    "Đã bật>K07",
+    "Đổi cách kết nối>K10"
+  ],
+  "P07": [
+    "Quyền truy cập",
+    "Android · Hệ thống",
+    "wifi",
+    "Thiết bị ở gần",
+    "Cấp quyền cho kết nối trực tiếp khi thiết bị yêu cầu.",
+    "Cho phép>K07",
+    "Từ chối>K08"
+  ],
+  "P08": [
+    "Quyền truy cập",
+    "Android · Hệ thống",
+    "wifi",
+    "Vị trí khi dùng ứng dụng",
+    "Thiết bị này cần quyền vị trí để tìm máy qua Wi-Fi Direct.",
+    "Cho phép>K07",
+    "Dùng mạng chung>K08"
+  ],
+  "P09": [
+    "Quyền truy cập",
+    "Gửi",
+    "file",
+    "Chuẩn bị gửi",
+    "Hệ thống sẽ hỏi quyền cần thiết.",
+    "Tiếp theo>P10",
+    "Hủy>H01"
+  ],
+  "P10": [
+    "Quyền truy cập",
+    "Gửi · Hệ thống",
+    "photo",
+    "Quyền thư viện",
+    "Cần quyền đọc thư viện để rà soát ảnh và video được phép.",
+    "Cho phép>P19",
+    "Giới hạn>P11",
+    "Từ chối>U03"
+  ],
+  "P11": [
+    "Quyền truy cập",
+    "Gửi",
+    "photo",
+    "Thư viện bị giới hạn",
+    "Chỉ đọc được một phần. Mở quyền thư viện trước khi tiếp tục.",
+    "Thử lại>P10",
+    "Mở Cài đặt>U04"
+  ],
+  "P12": [
+    "Quyền truy cập",
+    "Gửi · Hệ thống",
+    "file",
+    "Tệp và thư mục",
+    "Chỉ chọn tệp hoặc thư mục hệ thống cho phép.",
+    "Đã chọn>P19",
+    "Hủy>P09",
+    "Mất quyền>P17"
+  ],
+  "P13": [
+    "Quyền truy cập",
+    "Gửi",
+    "user",
+    "Quyền đọc dữ liệu",
+    "Kiểm tra quyền còn thiếu.",
+    "Danh bạ>P14",
+    "Lịch>P15",
+    "Kiểm tra lại>U01"
+  ],
+  "P14": [
+    "Quyền truy cập",
+    "Gửi · Hệ thống",
+    "user",
+    "Cho phép đọc danh bạ?",
+    "Tên và số điện thoại chỉ được chia sẻ với máy đã ghép.",
+    "Cho phép>P19",
+    "Chỉ một số liên hệ>P16",
+    "Từ chối>P18"
+  ],
+  "P15": [
+    "Quyền truy cập",
+    "Gửi · Hệ thống",
+    "file",
+    "Cho phép đọc lịch?",
+    "Chỉ đọc sự kiện thuộc lịch bạn chọn.",
+    "Cho phép>P19",
+    "Từ chối>P18"
+  ],
+  "P16": [
+    "Quyền truy cập",
+    "Gửi",
+    "user",
+    "Chỉ một số liên hệ",
+    "Chưa đủ quyền để đọc toàn bộ liên hệ có thể chia sẻ.",
+    "Thử lại>P14",
+    "Cài đặt>U04"
+  ],
+  "P17": [
+    "Quyền truy cập",
+    "Cả hai",
+    "file",
+    "Quyền truy cập đã thay đổi",
+    "Tạm dừng nhóm bị ảnh hưởng. Kiểm tra lại trước khi tiếp tục.",
+    "Chọn lại>P09",
+    "Loại nhóm này>D08"
+  ],
+  "P18": [
+    "Quyền truy cập",
+    "Gửi",
+    "file",
+    "Chưa thể đọc ảnh",
+    "Cho phép MoveLook đọc ảnh để chuyển sang máy nhận.",
+    "Thử lại>P10",
+    "Mở Cài đặt>U04"
+  ],
+  "P19": [
+    "Quyền truy cập",
+    "Gửi",
+    "check",
+    "Đã có quyền",
+    "Tự động chuyển sang mã QR.",
+    "Tiếp theo>H02"
+  ],
+  "P20": [
+    "Quyền truy cập",
+    "Nhận · Hệ thống",
+    "photo",
+    "Thêm vào thư viện ảnh",
+    "Chỉ cần quyền thêm nếu hệ thống hỗ trợ.",
+    "Cho phép>U02",
+    "Từ chối>U03"
+  ],
+  "P21": [
+    "Quyền truy cập",
+    "Nhận · Hệ thống",
+    "user",
+    "Lưu liên hệ",
+    "Cần quyền ghi để thêm liên hệ đã chọn.",
+    "Cho phép>U02",
+    "Từ chối>U03"
+  ],
+  "P22": [
+    "Quyền truy cập",
+    "Nhận",
+    "file",
+    "Không thể lưu vào Ảnh",
+    "Bạn có thể lưu bản gốc dưới dạng tệp.",
+    "Cho phép>U02",
+    "Từ chối>U03"
+  ],
+  "P23": [
+    "Quyền truy cập",
+    "Nhận · Hệ thống",
+    "file",
+    "Chọn thư mục đích",
+    "Vị trí ban đầu không thể ghi. Chọn nơi lưu cho nhóm bị ảnh hưởng.",
+    "Cho phép>U02",
+    "Từ chối>U03"
+  ],
+  "P24": [
+    "Quyền truy cập",
+    "Nhận · Hệ thống",
+    "file",
+    "Thêm sự kiện vào lịch",
+    "Dùng quyền chỉ ghi nếu không cần đối chiếu lịch.",
+    "Cho phép>U02",
+    "Từ chối>U03"
+  ],
+  "P25": [
+    "Quyền truy cập",
+    "Cả hai",
+    "phone",
+    "Nhận thông báo?",
+    "Có thể theo dõi trong app nếu không bật thông báo.",
+    "Bật thông báo>P26",
+    "Để sau>P27"
+  ],
+  "P26": [
+    "Quyền truy cập",
+    "Cả hai · Hệ thống",
+    "phone",
+    "Thông báo",
+    "Cho phép theo dõi phiên và các sự cố.",
+    "Cho phép>U02",
+    "Từ chối>P27"
+  ],
+  "P27": [
+    "Quyền truy cập",
+    "Cả hai",
+    "phone",
+    "Thông báo đang tắt",
+    "Bạn vẫn có thể theo dõi trong app.",
+    "Thử lại>P26",
+    "Để sau>U02"
+  ],
+  "P28": [
+    "Quyền truy cập",
+    "Cả hai",
+    "phone",
+    "Thiết bị bị quản lý",
+    "Quản trị viên đã chặn quyền này.",
+    "Xem mục bị chặn>D08"
+  ],
+  "P29": [
+    "Quyền truy cập",
+    "Gửi · Hệ thống",
+    "music",
+    "Nhạc và ghi âm",
+    "Chọn tệp âm thanh có sẵn. Không cần quyền micro để đọc bản ghi.",
+    "Chọn tệp>P12",
+    "Bỏ qua>P09"
+  ],
+  "K03": [
+    "Kết nối",
+    "Cả hai",
+    "loop",
+    "Đang kết nối",
+    "Galaxy S24 · iPhone 15",
+    "Cùng mạng>K07",
+    "iOS cần quyền>P05",
+    "Android cần quyền>P07"
+  ],
+  "K04": [
+    "Kết nối",
+    "Gửi",
+    "qr",
+    "Mã đã hết hạn",
+    "Mã trước không còn dùng được.",
+    "Tạo mã mới>H02",
+    "Đóng>H01"
+  ],
+  "K05": [
+    "Kết nối",
+    "Nhận",
+    "video",
+    "Mã không hợp lệ",
+    "Quét mã MoveLook đang hiển thị trên máy gửi.",
+    "Quét lại>H03",
+    "Trợ giúp>F01"
+  ],
+  "K06": [
+    "Kết nối",
+    "Cả hai",
+    "phone",
+    "Đúng hai máy này?",
+    "Chỉ tiếp tục khi cả hai màn hình cùng hiển thị 428 163.",
+    "Trùng khớp>K07",
+    "Không khớp>K15"
+  ],
+  "K07": [
+    "Kết nối",
+    "Cả hai",
+    "check",
+    "Đã kết nối",
+    "Máy nhận tự rà soát. Máy gửi chỉ chờ.",
+    "Máy nhận>S01",
+    "Máy gửi>S02"
+  ],
+  "K08": [
+    "Kết nối",
+    "Cả hai",
+    "wifi",
+    "Dùng cùng một mạng",
+    "Kết nối hai máy với cùng mạng Wi-Fi rồi thử lại.",
+    "Tìm lại>K03",
+    "Không thấy máy>K09",
+    "Dùng cáp>K10"
+  ],
+  "K09": [
+    "Kết nối",
+    "Cả hai",
+    "wifi",
+    "Không tìm thấy máy",
+    "Mạng khách có thể chặn liên lạc giữa hai thiết bị.",
+    "Đổi mạng>K08",
+    "Quét lại>H03"
+  ],
+  "K10": [
+    "Kết nối",
+    "Cả hai",
+    "usb",
+    "Nối cáp dữ liệu",
+    "Mở khóa hai điện thoại. Cắm cáp vào cả hai máy.",
+    "Phát hiện thiết bị>K11",
+    "Chỉ sạc>K12",
+    "Dùng mã QR>H01"
+  ],
+  "K11": [
+    "Kết nối",
+    "Android · Hệ thống",
+    "usb",
+    "Cho phép kết nối USB?",
+    "Kiểm tra tên thiết bị trước khi đồng ý.",
+    "Có kênh hỗ trợ>K06",
+    "Từ chối>K10",
+    "Không hỗ trợ>K13"
+  ],
+  "K12": [
+    "Kết nối",
+    "Cả hai",
+    "usb",
+    "Cáp chỉ đang sạc",
+    "Thử cáp có truyền dữ liệu và kiểm tra lại đầu nối.",
+    "Thử lại>K10",
+    "Dùng mã QR>H01"
+  ],
+  "K13": [
+    "Kết nối",
+    "Cả hai",
+    "usb",
+    "Chưa hỗ trợ cáp trên hai máy này",
+    "Chuyển sang kết nối không dây.",
+    "Dùng mã QR>H01",
+    "Trợ giúp>F01"
+  ],
+  "K14": [
+    "Kết nối",
+    "Gửi",
+    "phone",
+    "Đang có một máy nhận",
+    "Ngắt phiên hiện tại trước khi ghép máy khác.",
+    "Giữ phiên>S02",
+    "Ngắt phiên>T09"
+  ],
+  "K15": [
+    "Kết nối",
+    "Cả hai",
+    "pause",
+    "Đã ngắt để bảo vệ dữ liệu",
+    "Tạo mã mới và chỉ cho người nhận quét.",
+    "Ghép lại>H01"
+  ],
+  "S01": [
+    "Rà soát",
+    "Nhận",
+    "38",
+    "Đang tìm dữ liệu",
+    "Ảnh · 914 / 1.480",
+    "Đã rà xong>D01",
+    "Tạm dừng>S03",
+    "Mất quyền>P17"
+  ],
+  "S02": [
+    "Rà soát",
+    "Gửi",
+    "loop",
+    "Đã kết nối với iPhone 15",
+    "Chọn dữ liệu trên máy nhận.",
+    "Tạm dừng>S03",
+    "Hủy>T09"
+  ],
+  "S03": [
+    "Rà soát",
+    "Cả hai",
+    "pause",
+    "Đã dừng rà soát",
+    "Các mục đã kiểm tra được giữ trong phiên này.",
+    "Tiếp tục>S01",
+    "Hủy>T09"
+  ],
+  "S04": [
+    "Rà soát",
+    "Nhận",
+    "loop",
+    "Đang đếm tệp",
+    "Đã tìm thấy 316 mục. Đang kiểm tra thư mục tiếp theo.",
+    "Đã có tổng>S01",
+    "Không có dữ liệu>S06",
+    "Dừng>S03"
+  ],
+  "S05": [
+    "Rà soát",
+    "Gửi",
+    "photo",
+    "12 ảnh chưa tải về",
+    "Cần Internet để lấy bản gốc từ thư viện đám mây.",
+    "Tải qua Wi-Fi>P11",
+    "Bỏ qua>D08"
+  ],
+  "S06": [
+    "Rà soát",
+    "Nhận",
+    "file",
+    "Chưa có mục nào",
+    "Kiểm tra phạm vi đã chọn trên máy gửi.",
+    "Chọn lại trên máy gửi>P09",
+    "Kết thúc>H01"
+  ],
+  "S07": [
+    "Rà soát",
+    "Nhận",
+    "file",
+    "3 tệp không đọc được",
+    "Các tệp này có thể đã đổi tên hoặc bị xóa.",
+    "Rà soát lại>S04",
+    "Xem phần còn lại>D08"
+  ],
+  "D01": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "logo",
+    "Chọn dữ liệu",
+    "2.367 mục · 12,66 GB · khoảng 7 phút",
+    "Chuyển hết>D07",
+    "Cơ bản>D02",
+    "Tùy chọn>D03"
+  ],
+  "D02": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "check",
+    "Cơ bản",
+    "Ảnh, danh bạ và tài liệu đã được cấp quyền.",
+    "Tiếp tục>D07",
+    "Chỉnh lựa chọn>D03"
+  ],
+  "D03": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "file",
+    "Tùy chọn",
+    "Chọn nhóm để xem từng mục.",
+    "Ảnh>L01",
+    "Video>L05",
+    "Danh bạ>L07",
+    "Tài liệu>L09",
+    "Ứng dụng>L15",
+    "Nhạc>L12",
+    "Lịch>L13",
+    "Ghi chú>L14",
+    "Hình nền>L18",
+    "Xong>D07",
+    "Giới hạn>U05",
+    "Tài khoản>U07"
+  ],
+  "D04": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "photo",
+    "Ảnh và video",
+    "24 mục đã chọn · 3 album",
+    "Giữ lựa chọn>D03",
+    "Bỏ chọn hết>D06",
+    "Không có kết quả>D15"
+  ],
+  "D05": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "phone",
+    "Ứng dụng đã đối chiếu",
+    "4 gợi ý cài lại từ danh sách đã chia sẻ. Dữ liệu riêng không đi kèm.",
+    "Xem giới hạn>D08",
+    "Bỏ nhóm này>D03"
+  ],
+  "D06": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "file",
+    "Chưa chọn mục nào",
+    "Chọn một nhóm hoặc quay về gói Cơ bản.",
+    "Chọn lại>D03",
+    "Cơ bản>D02"
+  ],
+  "D07": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "file",
+    "Kiểm tra trước khi nhận",
+    "2.367 mục · 12,66 GB · 22 mục không tương thích",
+    "Xem giới hạn>D08",
+    "Thiếu dung lượng>D10",
+    "Có bản trùng>D12",
+    "Trùng tên>D13",
+    "Nguồn thay đổi>D16"
+  ],
+  "D08": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "phone",
+    "Không thể chuyển",
+    "Nhấn ! để xem lý do. Các mục này không tính vào tổng.",
+    "Đã hiểu>D09",
+    "Chọn lại>D03"
+  ],
+  "D09": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "check",
+    "Sẵn sàng nhận",
+    "Chỉ chuyển các mục đã chọn và được phép. Bản gốc được giữ nguyên.",
+    "Có tài khoản>A01",
+    "Không có tài khoản>T01",
+    "Chọn lại>D03"
+  ],
+  "D10": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "file",
+    "Thiếu 1,4 GB",
+    "Cần thêm dung lượng cho tệp và vùng lưu tạm.",
+    "Xem gợi ý>D11",
+    "Kiểm tra lại>D07",
+    "Tùy chọn>D03"
+  ],
+  "D11": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "video",
+    "Bỏ 3 video lớn?",
+    "Giảm 1,8 GB trong lần chuyển này. Không xóa bản gốc.",
+    "Áp dụng>D07",
+    "Giữ lựa chọn>D10"
+  ],
+  "D12": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "photo",
+    "36 bản trùng khớp",
+    "Nội dung đã có trong đích được phép đọc.",
+    "Bỏ qua bản trùng>D07",
+    "Giữ cả hai>D07"
+  ],
+  "D13": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "file",
+    "Tệp trùng tên",
+    "Nội dung khác nhau. Đổi tên bản nhận để giữ cả hai.",
+    "Tự đổi tên>D07",
+    "Bỏ qua>D08"
+  ],
+  "D14": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "phone",
+    "Khác hệ điều hành",
+    "Có thể chuyển ảnh nền dưới dạng ảnh. Vị trí biểu tượng và widget không được sao chép.",
+    "Quay lại>D08"
+  ],
+  "D15": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "file",
+    "Không tìm thấy mục phù hợp",
+    "Thử tên ngắn hơn hoặc bỏ bộ lọc.",
+    "Xóa bộ lọc>D04"
+  ],
+  "D16": [
+    "Chọn và xác nhận",
+    "Nhận",
+    "file",
+    "Danh sách đã thay đổi",
+    "Có 2 mục không còn khả dụng. Hãy kiểm tra lại trước khi nhận.",
+    "Xem lại>D07",
+    "Rà soát lại>S04"
+  ],
+  "A01": [
+    "Xác minh",
+    "Nhận",
+    "loop",
+    "Chờ máy gửi xác nhận",
+    "Chưa bắt đầu truyền dữ liệu.",
+    "Xem máy gửi>A02",
+    "Hết thời gian>A04",
+    "Hủy>T09"
+  ],
+  "A02": [
+    "Xác minh",
+    "Gửi",
+    "user",
+    "Xác nhận yêu cầu",
+    "Xác nhận với MoveLook trước khi chuyển. Đăng nhập thật do nhà cung cấp xử lý.",
+    "Xác nhận>T01",
+    "Còn tài khoản>U09",
+    "Từ chối>A03"
+  ],
+  "A03": [
+    "Xác minh",
+    "Nhận",
+    "user",
+    "Chưa được xác nhận",
+    "Không chuyển dữ liệu cần xác minh.",
+    "Thử lại>A01",
+    "Bỏ phần này>D08"
+  ],
+  "A04": [
+    "Xác minh",
+    "Nhận",
+    "pause",
+    "Yêu cầu đã hết hạn",
+    "Máy gửi chưa phản hồi. Yêu cầu cũ đã đóng.",
+    "Gửi lại>A01",
+    "Quay lại>D03"
+  ],
+  "A05": [
+    "Xác minh",
+    "Nhận",
+    "user",
+    "Đăng nhập trên máy này",
+    "Việc đăng nhập được thực hiện trong ứng dụng hoặc cài đặt của nhà cung cấp.",
+    "Đã hiểu>R06",
+    "Để sau>R05"
+  ],
+  "T01": [
+    "Truyền và phục hồi",
+    "Nhận",
+    "41",
+    "Đang nhận",
+    "Video · 8 / 42 · 5,2 / 12,66 GB",
+    "Đã nhận đủ>T11",
+    "Tạm dừng>T03",
+    "Mất kết nối>T05"
+  ],
+  "T02": [
+    "Truyền và phục hồi",
+    "Gửi",
+    "41",
+    "Đang gửi",
+    "Video · 8 / 42 · 5,2 / 12,66 GB",
+    "Tạm dừng>T03",
+    "Hủy chuyển>T09",
+    "Đã kiểm tra>R01"
+  ],
+  "T03": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "pause",
+    "Đã tạm dừng",
+    "Giữ mốc đã xác minh trên cả hai máy.",
+    "Tiếp tục>T01",
+    "Hủy chuyển>T09",
+    "Mất kết nối>T05"
+  ],
+  "T04": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "usb",
+    "Cáp đã rút",
+    "Đã giữ phần nhận được kiểm tra thành công.",
+    "Cắm lại>T06",
+    "Đổi sang Wi-Fi>T07",
+    "Hủy>T09"
+  ],
+  "T05": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "wifi",
+    "Mất kết nối",
+    "Giữ hai máy ở gần. Đã lưu tiến độ.",
+    "Kết nối lại>T06",
+    "Đổi đường truyền>T07",
+    "Hủy>T09"
+  ],
+  "T06": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "loop",
+    "Đang nối lại",
+    "Đối chiếu máy và dữ liệu đã nhận.",
+    "Đúng phiên>T01",
+    "Trước đó đã dừng>T03",
+    "Sai phiên>K15"
+  ],
+  "T07": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "wifi",
+    "Đổi đường truyền?",
+    "Tiếp tục với cùng máy sau khi kiểm tra lại kết nối.",
+    "Đổi kết nối>T06",
+    "Giữ kết nối cũ>T05"
+  ],
+  "T08": [
+    "Truyền và phục hồi",
+    "Nhận",
+    "file",
+    "Hết dung lượng khi nhận",
+    "Giải phóng dung lượng rồi kiểm tra lại. Phần đã nhận vẫn được giữ.",
+    "Kiểm tra lại>T06",
+    "Hủy>T09"
+  ],
+  "T09": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "pause",
+    "Hủy phiên này?",
+    "Dừng trên cả hai máy. Bản gốc và các mục đã lưu vẫn còn.",
+    "Tiếp tục phiên>BACK",
+    "Hủy phiên>T10"
+  ],
+  "T10": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "check",
+    "Đã hủy",
+    "Phiên đã đóng. Tệp tạm của phiên đã được dọn.",
+    "Xong>H01"
+  ],
+  "T11": [
+    "Truyền và phục hồi",
+    "Nhận",
+    "loop",
+    "Đang kiểm tra dữ liệu",
+    "2.340 / 2.367 mục đã xác minh. Chưa ngắt kết nối.",
+    "Đã kiểm tra>R02",
+    "Sai nội dung>T12",
+    "Tạm dừng>T14"
+  ],
+  "T12": [
+    "Truyền và phục hồi",
+    "Nhận",
+    "file",
+    "2 tệp cần gửi lại",
+    "Nội dung nhận được chưa khớp bản gốc.",
+    "Chỉ gửi lại 2 tệp>T11",
+    "Cần máy gửi>G08"
+  ],
+  "T13": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "pause",
+    "Thiết bị quá nóng",
+    "Đã giảm tốc độ. Để máy nguội rồi tiếp tục.",
+    "Đã ổn định>T01",
+    "Tạm dừng>T03"
+  ],
+  "T14": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "pause",
+    "Đã dừng kiểm tra",
+    "Giữ hai máy kết nối để hoàn tất đối chiếu.",
+    "Tiếp tục>T11",
+    "Hủy>T09"
+  ],
+  "T15": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "phone",
+    "Pin còn 8%",
+    "Nên cắm sạc trước khi tiếp tục.",
+    "Đã cắm sạc>T01",
+    "Tạm dừng>T03"
+  ],
+  "T16": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "phone",
+    "Mở lại MoveLook",
+    "Hệ thống đã tạm ngưng phiên khi ứng dụng chạy nền.",
+    "Kiểm tra phiên>T06",
+    "Hủy>T09"
+  ],
+  "T17": [
+    "Truyền và phục hồi",
+    "Cả hai",
+    "loop",
+    "Đang đo tốc độ",
+    "Đã nhận 268 MB. Thời gian còn lại sẽ hiện khi tốc độ ổn định.",
+    "Đã đủ mẫu>T01",
+    "Tạm dừng>T03"
+  ],
+  "R01": [
+    "Sắp xếp và kết quả",
+    "Gửi",
+    "check",
+    "Đã gửi xong",
+    "Máy nhận đã xác minh dữ liệu. Bạn có thể ngắt kết nối.",
+    "Xong>H01"
+  ],
+  "R02": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "76",
+    "Đang sắp xếp",
+    "Đã lưu 1.799 / 2.367 mục · Danh bạ",
+    "Hoàn tất>R05",
+    "Có mục lỗi>R04",
+    "Chạy nền>N06"
+  ],
+  "R03": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "phone",
+    "Cài ứng dụng",
+    "Mở cửa hàng để cài bản tương thích. MoveLook chỉ tính khi có kết quả cài.",
+    "Mở cửa hàng>R09",
+    "Xem kết quả>R05"
+  ],
+  "R04": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "file",
+    "Còn 2 mục chưa lưu",
+    "2.365 mục đã lưu. Kiểm tra lý do trước khi kết thúc.",
+    "Thử lại>R07",
+    "Xem lỗi>G07",
+    "Kết thúc>R10"
+  ],
+  "R05": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "logo",
+    "Đã nhận dữ liệu",
+    "Xem dữ liệu đã lưu và những việc cần làm.",
+    "Việc cần làm>R11",
+    "Chi tiết>R06",
+    "Đóng>H01"
+  ],
+  "R06": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "check",
+    "Chi tiết phiên",
+    "Ảnh và video 1.522 · Liên hệ 800 · Tài liệu 45",
+    "Bản trùng>G05",
+    "Bỏ qua>G06",
+    "Xuất báo cáo>G09",
+    "Tổng kết>R05"
+  ],
+  "R07": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "loop",
+    "Đang lưu lại",
+    "Chỉ xử lý 2 mục còn thiếu từ bộ nhớ tạm.",
+    "Đã lưu>R05",
+    "Cần máy gửi>T06",
+    "Vẫn lỗi>R08"
+  ],
+  "R08": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "file",
+    "Không thể ghi 2 tệp",
+    "Quyền ghi thư mục đã hết hạn.",
+    "Đã cấp lại quyền>R07",
+    "Đóng>R04"
+  ],
+  "R09": [
+    "Sắp xếp và kết quả",
+    "Nhận · Hệ thống",
+    "phone",
+    "Cửa hàng ứng dụng",
+    "Kiểm tra nhà phát hành rồi cài ứng dụng từ cửa hàng chính thức.",
+    "Quay về MoveLook>R03"
+  ],
+  "R10": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "pause",
+    "Kết thúc khi còn thiếu 2 mục?",
+    "Để lấy lại các mục chưa lưu sau khi dọn tệp tạm, bạn cần máy gửi.",
+    "Thử lại>R07",
+    "Kết thúc>R12"
+  ],
+  "R11": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "user",
+    "Việc cần làm",
+    "Một số thao tác chỉ bạn mới thực hiện được trên máy nhận.",
+    "Đăng nhập>A05",
+    "Đặt hình nền>L18",
+    "Xếp biểu tượng>U08",
+    "Quay lại>R05"
+  ],
+  "R12": [
+    "Sắp xếp và kết quả",
+    "Nhận",
+    "check",
+    "Đã kết thúc một phần",
+    "2.365 mục đã lưu · 2 mục chưa chuyển.",
+    "Xong>H01"
+  ],
+  "N01": [
+    "Thông báo",
+    "Android · Thông báo",
+    "41",
+    "Đang nhận · 41%",
+    "Còn khoảng 4 phút",
+    "Mở>T01",
+    "Tạm dừng>T03"
+  ],
+  "N02": [
+    "Thông báo",
+    "Cả hai · Thông báo",
+    "pause",
+    "Đã tạm dừng",
+    "Mở MoveLook để tiếp tục.",
+    "Mở>T03"
+  ],
+  "N03": [
+    "Thông báo",
+    "Cả hai · Thông báo",
+    "wifi",
+    "Mất kết nối",
+    "Đã giữ tiến độ. Mở ứng dụng để kết nối lại.",
+    "Mở>T05"
+  ],
+  "N04": [
+    "Thông báo",
+    "Nhận · Thông báo",
+    "file",
+    "Cần thêm dung lượng",
+    "Phiên nhận đã tạm dừng.",
+    "Kiểm tra>T08"
+  ],
+  "N05": [
+    "Thông báo",
+    "Gửi · Thông báo",
+    "check",
+    "Đã gửi xong",
+    "Bạn có thể ngắt kết nối.",
+    "Mở>R01"
+  ],
+  "N06": [
+    "Thông báo",
+    "Nhận · Thông báo",
+    "76",
+    "Đang sắp xếp · 76%",
+    "Đang lưu dữ liệu trên thiết bị này.",
+    "Mở>R02"
+  ],
+  "N07": [
+    "Thông báo",
+    "Nhận · Thông báo",
+    "check",
+    "Đã nhận dữ liệu",
+    "Mở MoveLook để xem kết quả.",
+    "Xem kết quả>R05"
+  ],
+  "N08": [
+    "Thông báo",
+    "Nhận · Thông báo",
+    "file",
+    "Cần kiểm tra",
+    "Một số mục chưa được lưu.",
+    "Xem chi tiết>R04"
+  ],
+  "N09": [
+    "Thông báo",
+    "Khóa màn hình · Thông báo",
+    "phone",
+    "MoveLook đang hoạt động",
+    "Mở khóa để xem chi tiết.",
+    "Đã mở khóa>T01"
+  ],
+  "N10": [
+    "Thông báo",
+    "Cả hai · Thông báo",
+    "pause",
+    "Phiên đã đóng",
+    "Thông báo này không còn hiệu lực.",
+    "Về trang chính>H01"
+  ],
+  "N11": [
+    "Thông báo",
+    "iOS · Thông báo",
+    "phone",
+    "Mở MoveLook để tiếp tục",
+    "Phiên cần được kiểm tra lại.",
+    "Mở>T16"
+  ],
+  "N12": [
+    "Thông báo",
+    "Gửi · Thông báo",
+    "user",
+    "Cần bạn xác nhận",
+    "Mở MoveLook để kiểm tra yêu cầu.",
+    "Mở>A02"
+  ],
+  "F01": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "phone",
+    "Trợ giúp",
+    "Chọn vấn đề bạn đang gặp.",
+    "Máy gửi khó chạm>F02",
+    "Chẩn đoán>X09",
+    "Phản hồi>X10",
+    "Cài đặt>F03"
+  ],
+  "F02": [
+    "Trợ giúp và riêng tư",
+    "Gửi",
+    "phone",
+    "Máy gửi khó thao tác",
+    "Mở Gửi và cấp quyền cần thiết. Sau đó chọn dữ liệu trên máy nhận. Nếu không mở khóa được, dùng bản sao lưu chính thức.",
+    "Bắt đầu>U01",
+    "Quay lại>F01"
+  ],
+  "F03": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "phone",
+    "Cài đặt",
+    "Quyền và thông báo do hệ điều hành quản lý.",
+    "Thông báo>X04",
+    "Hiển thị>X01",
+    "Quyền riêng tư>F05",
+    "Lịch sử>F06",
+    "Về MoveLook>X07"
+  ],
+  "F04": [
+    "Trợ giúp và riêng tư",
+    "Cả hai · Hệ thống",
+    "phone",
+    "Thông báo MoveLook",
+    "Kiểm tra quyền thông báo, âm thanh và hiển thị khi khóa màn hình.",
+    "Quay lại>F03"
+  ],
+  "F05": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "file",
+    "Dữ liệu của bạn",
+    "Bản gốc được giữ nguyên. Mã ghép chỉ dùng cho một phiên. Bạn có thể thu hồi quyền trong Cài đặt.",
+    "Quản lý quyền>F10",
+    "Bộ nhớ tạm>X05",
+    "Lưu báo cáo>X06",
+    "Quay lại>F03"
+  ],
+  "F06": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "file",
+    "Phiên gần đây",
+    "Hôm nay · 12,66 GB · Đã nhận dữ liệu",
+    "Xem báo cáo>R06",
+    "Xóa lịch sử>F07",
+    "Quay lại>F03"
+  ],
+  "F07": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "pause",
+    "Xóa lịch sử trên máy này?",
+    "Chỉ xóa báo cáo. Tệp đã nhận vẫn còn.",
+    "Giữ lại>F06",
+    "Xóa lịch sử>F09"
+  ],
+  "F08": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "file",
+    "Dọn 84 MB tệp tạm?",
+    "Chỉ dọn phần dư của các phiên đã đóng.",
+    "Dọn tệp tạm>F11",
+    "Quay lại>F05"
+  ],
+  "F09": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "file",
+    "Chưa có lịch sử",
+    "Báo cáo mới sẽ xuất hiện tại đây.",
+    "Về trang chính>H01"
+  ],
+  "F10": [
+    "Trợ giúp và riêng tư",
+    "Cả hai · Hệ thống",
+    "phone",
+    "Quyền của MoveLook",
+    "Kiểm tra từng quyền trong Cài đặt hệ thống.",
+    "Quay lại>F05"
+  ],
+  "F11": [
+    "Trợ giúp và riêng tư",
+    "Cả hai",
+    "check",
+    "Đã dọn 84 MB",
+    "Các phiên đang chuyển được giữ nguyên.",
+    "Xong>F05"
+  ],
+  "L01": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "photo",
+    "Album ảnh",
+    "Chọn từng album hoặc mở để xem ảnh.",
+    "Camera>L02",
+    "Ảnh chụp màn hình>L03",
+    "Đã chọn>D03"
+  ],
+  "L02": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "photo",
+    "Camera",
+    "Chọn ảnh cần chuyển.",
+    "Xem ảnh>L04",
+    "Album khác>L01",
+    "Xong>D03"
+  ],
+  "L03": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "photo",
+    "Ảnh chụp màn hình",
+    "Kiểm tra nội dung riêng tư trước khi chia sẻ.",
+    "Xem ảnh>L04",
+    "Quay lại>L01"
+  ],
+  "L04": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "photo",
+    "Thông tin ảnh",
+    "IMG_0205.HEIC · 3,8 MB · Ảnh gốc",
+    "Giữ lựa chọn>L02",
+    "Ảnh chưa tải về>S05"
+  ],
+  "L05": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "video",
+    "Video",
+    "Chọn video theo kích thước.",
+    "Chi tiết video>L06",
+    "Bộ lọc>L17",
+    "Xong>D03"
+  ],
+  "L06": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "video",
+    "Thông tin video",
+    "VID_0072.MOV · 842 MB · 04:12",
+    "Quay lại>L05",
+    "Định dạng không hỗ trợ>L19"
+  ],
+  "L07": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "user",
+    "Danh bạ",
+    "Chọn liên hệ cần thêm vào máy nhận.",
+    "Kiểm tra liên hệ trùng>L08",
+    "Xong>D03"
+  ],
+  "L08": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "user",
+    "Liên hệ có thể trùng",
+    "Cùng tên nhưng khác số. Không tự gộp hai liên hệ.",
+    "Giữ cả hai>L07",
+    "Bỏ bản nhận>L07"
+  ],
+  "L09": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "file",
+    "Tài liệu",
+    "Thư mục tương đối được giữ khi có quyền ghi.",
+    "Mở thư mục>L10",
+    "Tìm tệp>L16",
+    "Xong>D03"
+  ],
+  "L10": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "file",
+    "Documents",
+    "Các tệp trong thư mục đã chia sẻ.",
+    "Chi tiết tệp>L11",
+    "Quay lại>L09"
+  ],
+  "L11": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "file",
+    "Thông tin tệp",
+    "Lịch trình.pdf · 2,4 MB · Documents",
+    "Trở về thư mục>L10",
+    "Tên đã tồn tại>D13"
+  ],
+  "L12": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "music",
+    "Nhạc và bản ghi",
+    "Chỉ tệp âm thanh được phép xuất.",
+    "Quản lý quyền>P29",
+    "Xong>D03"
+  ],
+  "L13": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "file",
+    "Lịch",
+    "Giữ múi giờ và quy tắc lặp khi định dạng hỗ trợ.",
+    "Quyền ghi lịch>P24",
+    "Xong>D03"
+  ],
+  "L14": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "file",
+    "Ghi chú đã xuất",
+    "Chọn tệp đã xuất từ ứng dụng ghi chú.",
+    "Chọn nguồn>P12",
+    "Xong>D03"
+  ],
+  "L15": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "phone",
+    "Chọn ứng dụng",
+    "Gợi ý cài lại, không gồm tài khoản và dữ liệu riêng.",
+    "Chi tiết tương thích>L20",
+    "Xong>D03"
+  ],
+  "L16": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "file",
+    "Tìm trong dữ liệu",
+    "Tìm theo tên trong danh sách đã được phép chia sẻ.",
+    "Bộ lọc>L17",
+    "Quay lại>D03"
+  ],
+  "L17": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "file",
+    "Lọc và sắp xếp",
+    "Chọn tiêu chí cho danh sách hiện tại.",
+    "Áp dụng>L16",
+    "Bỏ bộ lọc>L16"
+  ],
+  "L18": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "photo",
+    "Hình nền",
+    "Lưu ảnh gốc nếu có. Cài đặt hình nền cần thao tác trên máy nhận.",
+    "Giữ ảnh>D03",
+    "Xem giới hạn>D14"
+  ],
+  "L19": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "video",
+    "Không phát được bản gốc",
+    "Có thể lưu tệp gốc mà không chuyển đổi.",
+    "Giữ bản gốc>D07",
+    "Bỏ qua>D08"
+  ],
+  "L20": [
+    "Chọn theo nội dung",
+    "Nhận",
+    "phone",
+    "Đối chiếu ứng dụng",
+    "Kiểm tra nhà phát hành trước khi mở cửa hàng.",
+    "Quay lại>L15",
+    "Bỏ ứng dụng này>D03"
+  ],
+  "B01": [
+    "Thiết bị và kết nối nâng cao",
+    "Nhận",
+    "phone",
+    "Máy gửi dùng hệ nào?",
+    "Chọn khi không nhận diện được tự động.",
+    "Android>B02",
+    "iPhone>B03",
+    "Quay lại>H01"
+  ],
+  "B02": [
+    "Thiết bị và kết nối nâng cao",
+    "Nhận",
+    "wifi",
+    "Từ Android",
+    "Mở MoveLook trên máy gửi và chọn Gửi.",
+    "Quét mã>U02",
+    "Thử cáp>K10",
+    "Chưa có app>H04"
+  ],
+  "B03": [
+    "Thiết bị và kết nối nâng cao",
+    "Nhận",
+    "wifi",
+    "Từ iPhone",
+    "Mở MoveLook trên iPhone và chọn Gửi.",
+    "Quét mã>U02",
+    "Chưa có app>H04",
+    "Dữ liệu iCloud>B04"
+  ],
+  "B04": [
+    "Thiết bị và kết nối nâng cao",
+    "Gửi",
+    "photo",
+    "Ảnh đang ở iCloud",
+    "Chọn ảnh trong thư viện. Hệ thống tải bản gốc khi có mạng.",
+    "Chọn ảnh>P10",
+    "Chưa có mạng>B05"
+  ],
+  "B05": [
+    "Thiết bị và kết nối nâng cao",
+    "Gửi",
+    "wifi",
+    "Đang chờ mạng",
+    "Các bản gốc chưa tải sẽ không được tính là đã gửi.",
+    "Thử lại>B04",
+    "Chỉ dùng tệp có sẵn>P19"
+  ],
+  "B06": [
+    "Thiết bị và kết nối nâng cao",
+    "Cả hai",
+    "wifi",
+    "Đang chọn đường truyền",
+    "Đối chiếu khả năng kết nối trên cả hai máy.",
+    "Có mạng chung>K07",
+    "Android trực tiếp>P07",
+    "Không có tuyến>K08"
+  ],
+  "B07": [
+    "Thiết bị và kết nối nâng cao",
+    "Cả hai",
+    "phone",
+    "Cần mở khóa thiết bị",
+    "Mở khóa bằng phương thức của hệ điều hành.",
+    "Đã mở khóa>T06",
+    "Cần hỗ trợ>F02"
+  ],
+  "B08": [
+    "Thiết bị và kết nối nâng cao",
+    "Cả hai",
+    "pause",
+    "Phiên khôi phục đã hết hạn",
+    "Cần ghép lại để tiếp tục với cùng thiết bị.",
+    "Ghép lại>H01",
+    "Dọn bản tạm>F08"
+  ],
+  "B09": [
+    "Thiết bị và kết nối nâng cao",
+    "Nhận",
+    "phone",
+    "Liên kết không còn hiệu lực",
+    "Yêu cầu máy gửi mở mã mới.",
+    "Quét lại>H03",
+    "Trợ giúp>F01"
+  ],
+  "B10": [
+    "Thiết bị và kết nối nâng cao",
+    "Cả hai",
+    "usb",
+    "Đổi sang cáp?",
+    "Chỉ đổi sau khi xác minh đúng máy đang chuyển.",
+    "Xác minh lại>T06",
+    "Giữ kết nối>T01"
+  ],
+  "G01": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "photo",
+    "Ảnh đã lưu",
+    "Kiểm tra tên và số lượng ảnh đã nhập.",
+    "Xem thông tin>L04",
+    "Báo cáo>R05"
+  ],
+  "G02": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "video",
+    "Video đã lưu",
+    "Đối chiếu video theo kích thước.",
+    "Xem thông tin>L06",
+    "Báo cáo>R05"
+  ],
+  "G03": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "user",
+    "Liên hệ đã thêm",
+    "Kiểm tra các liên hệ đã được ghi.",
+    "Báo cáo>R05"
+  ],
+  "G04": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "file",
+    "Tệp đã lưu",
+    "Các tệp đã được ghi thành công.",
+    "Chi tiết tệp>L11",
+    "Báo cáo>R05"
+  ],
+  "G05": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "file",
+    "Đã giữ bản có sẵn",
+    "Các bản có nội dung giống nhau được bỏ qua theo lựa chọn.",
+    "Báo cáo>R06"
+  ],
+  "G06": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "file",
+    "Mục bị bỏ qua",
+    "Các mục này ở ngoài phạm vi chuyển.",
+    "Xem giới hạn>D14",
+    "Báo cáo>R06"
+  ],
+  "G07": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "file",
+    "Lỗi theo từng mục",
+    "Chỉ thử lại các mục chưa hoàn tất.",
+    "Thử lại>R07",
+    "Cần quyền ghi>R08",
+    "Báo cáo>R04"
+  ],
+  "G08": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "phone",
+    "Cần máy gửi để thử lại",
+    "Dữ liệu tạm không còn trên máy nhận.",
+    "Ghép lại>T06",
+    "Kết thúc>R10"
+  ],
+  "G09": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "file",
+    "Xuất báo cáo",
+    "Chỉ gồm tổng số và trạng thái, không có tên tệp hay tài khoản.",
+    "Lưu bản tóm tắt>G10",
+    "Hủy>R06"
+  ],
+  "G10": [
+    "Đối soát sau chuyển",
+    "Nhận",
+    "check",
+    "Đã tạo bản tóm tắt",
+    "Bản xem thử không ghi tệp ra thiết bị.",
+    "Báo cáo>R06",
+    "Xong>H01"
+  ],
+  "X01": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "phone",
+    "Hiển thị và thao tác",
+    "Tùy chỉnh cách xem tiến độ.",
+    "Chuyển động>X02",
+    "Trợ năng>X03",
+    "Cài đặt>F03"
+  ],
+  "X02": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "phone",
+    "Chuyển động",
+    "Thiết lập giảm chuyển động của hệ thống luôn được ưu tiên.",
+    "Quay lại>X01"
+  ],
+  "X03": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "user",
+    "Hỗ trợ thao tác",
+    "Dùng cỡ chữ và trình đọc của hệ thống.",
+    "Máy gửi khó chạm>F02",
+    "Quay lại>X01"
+  ],
+  "X04": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "phone",
+    "Loại thông báo",
+    "Quyền hệ thống quyết định thông báo có hiển thị hay không.",
+    "Mở Cài đặt>F04",
+    "Quay lại>F03"
+  ],
+  "X05": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "file",
+    "Dữ liệu tạm",
+    "Không dọn dữ liệu của phiên đang hoạt động.",
+    "Dọn phần còn dư>F08",
+    "Quay lại>F05"
+  ],
+  "X06": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "file",
+    "Lưu báo cáo trên máy",
+    "Chỉ lưu thông tin tóm tắt. Có thể xóa lịch sử bất cứ lúc nào.",
+    "Xem lịch sử>F06",
+    "Quay lại>F05"
+  ],
+  "X07": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "phone",
+    "Về MoveLook",
+    "Bản thiết kế V24 · Dữ liệu thử nghiệm.",
+    "Khả năng chuyển>X08",
+    "Trợ giúp>F01"
+  ],
+  "X08": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "file",
+    "Có thể chuyển gì?",
+    "Bảng minh họa phụ thuộc quyền và hệ điều hành.",
+    "Khác hệ điều hành>D14",
+    "Quay lại>X07"
+  ],
+  "X09": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "file",
+    "Chẩn đoán kết nối",
+    "Kiểm tra điện thoại, đường truyền và quyền truy cập.",
+    "Xem hướng dẫn>K09",
+    "Quay lại>F01"
+  ],
+  "X10": [
+    "Cá nhân hóa và hỗ trợ",
+    "Cả hai",
+    "file",
+    "Gửi phản hồi",
+    "Bản mẫu không gửi báo cáo hoặc thông tin cá nhân ra ngoài.",
+    "Kiểm tra nội dung>X09",
+    "Hủy>F01"
+  ],
+  "U01": [
+    "Quyền và giới hạn",
+    "Gửi",
+    "phone",
+    "Chuẩn bị gửi",
+    "Quyền đọc trước khi hiện mã.",
+    "Đã cấp đủ>P19",
+    "Từ chối>U03"
+  ],
+  "U02": [
+    "Quyền và giới hạn",
+    "Nhận",
+    "phone",
+    "Chuẩn bị nhận",
+    "Quyền lưu và ghép máy.",
+    "Đã cấp đủ>H03",
+    "Từ chối>U03"
+  ],
+  "U03": [
+    "Quyền và giới hạn",
+    "Cả hai",
+    "user",
+    "Thiếu quyền truy cập",
+    "Chỉ hiện Thử lại nếu hệ thống còn cho phép yêu cầu.",
+    "Thử lại>P10",
+    "Mở Cài đặt>U04",
+    "Hủy>H01"
+  ],
+  "U04": [
+    "Quyền và giới hạn",
+    "Cả hai · Hệ thống",
+    "phone",
+    "Bật lại trong Cài đặt",
+    "Mở quyền của MoveLook và kiểm tra khi quay về.",
+    "Đã bật>U10",
+    "Vẫn tắt>U03"
+  ],
+  "U05": [
+    "Quyền và giới hạn",
+    "Nhận",
+    "file",
+    "Cần lưu ý",
+    "Chạm dấu ! để xem lý do.",
+    "Quay lại>D03"
+  ],
+  "U06": [
+    "Quyền và giới hạn",
+    "Nhận",
+    "check",
+    "Có thể chuyển",
+    "Chỉ gồm nhóm có định dạng hoặc cách xuất phù hợp.",
+    "Quay lại>D03"
+  ],
+  "U07": [
+    "Quyền và giới hạn",
+    "Nhận",
+    "user",
+    "Tài khoản",
+    "Google · Gmail và Microsoft · Outlook là ví dụ. Máy gửi xác nhận từng yêu cầu.",
+    "Tiếp tục>D07",
+    "Quay lại>D03"
+  ],
+  "U08": [
+    "Quyền và giới hạn",
+    "Nhận",
+    "phone",
+    "Màn hình chính",
+    "Không áp dụng bố cục giữa hai hệ điều hành. Có thể giữ ảnh chụp bố cục để tham khảo.",
+    "Đã hiểu>D03"
+  ],
+  "U09": [
+    "Quyền và giới hạn",
+    "Gửi",
+    "user",
+    "Xác nhận tiếp theo",
+    "Microsoft · Outlook. Chưa truyền dữ liệu trước khi đủ xác nhận.",
+    "Xác nhận>T01",
+    "Từ chối>A03"
+  ],
+  "U10": [
+    "Quyền và giới hạn",
+    "Cả hai",
+    "check",
+    "Kiểm tra quyền",
+    "Ứng dụng tự kiểm tra khi bạn quay lại.",
+    "Đã cấp>H02",
+    "Vẫn bị chặn>U04"
+  ]
+}

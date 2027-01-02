@@ -1,0 +1,10 @@
+<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MoveLook · 31</title>
+<link rel="stylesheet" href="ui.css">
+<body data-role="0"><div class=bar><b>MoveLook</b><span>Bản mô phỏng · Hai thiết bị</span></div>
+<main><section id=a class=device></section><section id=b class=device></section></main>
+<div class=tools id=tools></div><div id=overlay></div>
+<div id=studio hidden>
+<div class="rail left24"><div class=top><h2>190 màn & trạng thái</h2><button onclick="exit24()" aria-label="Đóng">✕</button></div>
+<input id=q24 placeholder="Tìm tên hoặc mã…" oninput="filter24()"><select id=cat24 onchange="filter24()"></select><button class=alt onclick="exit24();guide24()">17 luồng xử lý</button><div id=results></div></div>
+<div id=center24><div class=bar><button onclick="studio.className='index'">Mục lục</button><b id=id24></b><button onclick="step24(-1)">‹</button><button onclick="step24(1)">›</button><button class=small24 onclick="studio.className='info'">Luồng</button><button onclick="exit24()">Đóng</button></div><div class=device id=view24></div></div>
+<div class="rail right24" id=info24></div></div><script src="app.js"></script></body></html>

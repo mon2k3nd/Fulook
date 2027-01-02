@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "sessionId": "fixture-session-0001",
+  "seq": 1,
+  "ack": 0,
+  "revision": 1,
+  "type": "MANIFEST_PAGE",
+  "payloadLength": 61,
+  "payload": {
+    "page": 1,
+    "items": [
+      {
+        "id": "a01",
+        "bytes": 1600,
+        "kind": "photo"
+      }
+    ]
+  }
+}

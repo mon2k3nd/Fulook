@@ -1,0 +1,11 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name=viewport content="width=device-width,initial-scale=1"><title>MoveLook · Chuyển động</title>
+<style>*{box-sizing:border-box}body{margin:0;min-height:100dvh;background:#eef5fc;display:grid;place-content:center;color:#112545;font:15px system-ui}main{display:grid;justify-items:center;gap:12px}iframe{height:min(73dvh,810px);aspect-ratio:390/810;border:0;border-radius:30px;background:white}button,select{font:inherit;border:0;padding:10px 14px;border-radius:16px;color:#13469b;background:white}button[aria-pressed=true]{color:white;background:#155fe8}input{width:90%;accent-color:#155fe8}output{font-variant-numeric:tabular-nums}div{display:flex;gap:5px}</style>
+<main><iframe title="Mẫu chuyển động"></iframe><div><button>Intro</button><button>Chờ</button><button>Outro</button></div><input aria-label="Thời gian" type="range" min=0 value=0><div><button id=play>Phát</button><select aria-label="Tốc độ"><option>1</option><option>0.5</option><option>0.25</option></select><output></output></div></main>
+<script>
+const q=s=>document.querySelector(s),frame=q('iframe'),rng=q('input'),p=q('#play'),modes=[...document.querySelectorAll('div:first-of-type button')];let win,kind=0,pos=0,run=false,prev=0,duration=1600
+function paint(){win.postMessage({kind,pos},'*');rng.value=pos;q('output').textContent=Math.round(pos)+' ms'}
+function setMode(i){kind=i;duration=[1600,1650,900][i];pos=0;rng.max=duration;modes.forEach((b,j)=>b.setAttribute('aria-pressed',j===i));run=!matchMedia('(prefers-reduced-motion:reduce)').matches;if(!run)pos=duration;p.textContent=run?'Dừng':'Phát';paint()}
+frame.onload=()=>{win=frame.contentWindow;setMode(0);requestAnimationFrame(loop)}
+function loop(t){if(run){pos+=Math.min(50,t-prev)*Number(q('select').value);if(pos>=duration){if(kind===1)pos%=duration;else{pos=duration;run=false;p.textContent='Phát'}}paint()}prev=t;requestAnimationFrame(loop)}
+modes.forEach((b,j)=>b.onclick=()=>setMode(j));p.onclick=()=>{if(pos>=duration)pos=0;run=!run;p.textContent=run?'Dừng':'Phát'};rng.oninput=()=>{run=false;pos=+rng.value;p.textContent='Phát';paint()};frame.src='stage.html'
+</script></html>

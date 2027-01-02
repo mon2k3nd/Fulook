@@ -1,0 +1,23 @@
+# Android / Gradle
+apps/android/.gradle/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+*.iml
+.idea/
+*.keystore
+*.jks
+
+# iOS / Xcode
+apps/ios/build/
+apps/ios/DerivedData/
+apps/ios/*.xcodeproj/xcuserdata/
+apps/ios/*.xcodeproj/project.xcworkspace/xcuserdata/
+.swiftpm/
+.build/
+
+# OS / Temp
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
